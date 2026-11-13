@@ -1,0 +1,19 @@
+#!/command/with-contenv sh
+# shellcheck shell=sh
+# Re-tests the models every 6 hours (the probe itself skips work while its result is fresh and the set of
+# keys is unchanged), then re-applies Pixin's managed config when models.json changed.
+export HERMES_HOME="${HERMES_HOME:-/opt/data}"
+export PIXIN_DATA_DIR="${PIXIN_DATA_DIR:-$HERMES_HOME/pixin}"
+export PYTHONPATH="/opt/hermes-webui/.pydeps${PYTHONPATH:+:$PYTHONPATH}"
+PY=/opt/hermes/.venv/bin/python
+M="$PIXIN_DATA_DIR/models.json"
+
+while true; do
+    before=$(stat -c %Y "$M" 2>/dev/null || echo 0)
+    s6-setuidgid hermes "$PY" /opt/pixin/probe_models.py || echo "[pixin-probe] probe failed; will retry"
+    after=$(stat -c %Y "$M" 2>/dev/null || echo 0)
+    if [ "$before" != "$after" ]; then
+        "$PY" /opt/pixin/apply_config.py || echo "[pixin-probe] apply_config failed"
+    fi
+    sleep 900
+done

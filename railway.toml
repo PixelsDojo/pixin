@@ -1,0 +1,11 @@
+# Railway config-as-code for Pixin (Hermes Agent + Hermes WebUI in one container, one volume at /opt/data).
+# No secrets here: keys, tokens and HERMES_WEBUI_PASSWORD are Railway variables.
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+
+[deploy]
+numReplicas = 1
+restartPolicyType = "ON_FAILURE"
+healthcheckPath = "/health"
+healthcheckTimeout = 120

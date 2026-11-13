@@ -1,0 +1,5 @@
+.git
+tests
+scripts
+*.md
+!pixin/SOUL.md

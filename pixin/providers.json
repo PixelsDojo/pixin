@@ -1,0 +1,36 @@
+{
+  "_readme": "Language-model providers Pixin may use. Same idea as the pixelsdojo site probe: a provider is used only when its key variable is set in Railway. Model names are NEVER listed here: the probe asks each provider what it has, tests the models, and keeps the ones that answer correctly. 'agent' says how Hermes Agent v0.22.5 addresses the provider (checked inside the pinned image). include/exclude are optional regexes on model ids.",
+  "providers": [
+    {
+      "name": "groq",
+      "kind": "openai",
+      "baseUrl": "https://api.groq.com/openai/v1",
+      "keyEnv": "GROQ_API_KEY",
+      "agent": { "provider": "groq", "custom": true }
+    },
+    {
+      "name": "gemini",
+      "kind": "gemini",
+      "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
+      "keyEnv": "GEMINI_API_KEY",
+      "altKeyEnv": "GOOGLE_API_KEY",
+      "maxTestCalls": 6,
+      "agent": { "provider": "gemini" }
+    },
+    {
+      "name": "openrouter",
+      "kind": "openai",
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "keyEnv": "OPENROUTER_API_KEY",
+      "freeOnly": true,
+      "agent": { "provider": "openrouter" }
+    },
+    {
+      "name": "nvidia",
+      "kind": "openai",
+      "baseUrl": "https://integrate.api.nvidia.com/v1",
+      "keyEnv": "NVIDIA_API_KEY",
+      "agent": { "provider": "nvidia" }
+    }
+  ]
+}

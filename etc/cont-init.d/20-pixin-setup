@@ -1,0 +1,23 @@
+#!/command/with-contenv sh
+# shellcheck shell=sh
+# Pixin boot step. Runs as root after Hermes' own 01-hermes-setup (volume chowned, files seeded)
+# and before the services start.
+#   1. first boot only: probe the models now (bounded) so Pixin has a model when the WebUI first opens
+#   2. every boot: put Pixin's managed settings back (toolsets, model, fallbacks) and install SOUL.md read-only
+# Nothing here can stop the container from starting: a failure is logged and the boot continues.
+export HERMES_HOME="${HERMES_HOME:-/opt/data}"
+export PIXIN_DATA_DIR="${PIXIN_DATA_DIR:-$HERMES_HOME/pixin}"
+export PYTHONPATH="/opt/hermes-webui/.pydeps${PYTHONPATH:+:$PYTHONPATH}"
+PY=/opt/hermes/.venv/bin/python
+
+mkdir -p "$PIXIN_DATA_DIR"
+chown hermes:hermes "$PIXIN_DATA_DIR" 2>/dev/null || true
+
+if [ ! -s "$PIXIN_DATA_DIR/models.json" ]; then
+    echo "[pixin] first boot: probing models (up to 120s)"
+    timeout 120 s6-setuidgid hermes "$PY" /opt/pixin/probe_models.py \
+        || echo "[pixin] model probe did not finish; the 6-hourly probe will retry"
+fi
+
+"$PY" /opt/pixin/apply_config.py || echo "[pixin] WARNING: apply_config failed; Hermes keeps its current config"
+exit 0
