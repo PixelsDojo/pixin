@@ -47,9 +47,19 @@ RUN set -eu; \
 COPY pixin/ /opt/pixin/
 RUN chown -R root:root /opt/pixin && chmod -R a+rX,go-w /opt/pixin
 
-# boot step: probe on first boot, then enforce Pixin's managed settings and install SOUL.md read-only
+# boot steps: 005 writes the stamped config + read-only SOUL.md BEFORE Hermes' own setup (no schema migration);
+# 20 probes the models on first boot and re-applies Pixin's managed settings
+COPY etc/cont-init.d/005-pixin-seed /etc/cont-init.d/005-pixin-seed
 COPY etc/cont-init.d/20-pixin-setup /etc/cont-init.d/20-pixin-setup
-RUN chmod 0755 /etc/cont-init.d/20-pixin-setup
+RUN chmod 0755 /etc/cont-init.d/005-pixin-seed /etc/cont-init.d/20-pixin-setup
+
+# ---- No bundled skills, no dashboard ----
+# Hermes' boot step copies its ~58 bundled skills into the volume only if /opt/hermes/skills exists. Pixin gets
+# only his own skills (/opt/pixin/skills, none yet), so the directory is removed from the image.
+# The agent's dashboard service is taken out of the active s6 bundle (it was already idle without
+# HERMES_DASHBOARD, but its supervisor process still started).
+RUN rm -rf /opt/hermes/skills \
+ && rm -f /etc/s6-overlay/s6-rc.d/user/contents.d/dashboard
 
 # ---- s6 services: hermes-webui (the chat) and pixin-probe (re-tests models every 6 hours) ----
 COPY railway/s6/hermes-webui/ /etc/s6-overlay/s6-rc.d/hermes-webui/
@@ -69,6 +79,7 @@ ENV HERMES_WEBUI_HOST=0.0.0.0 \
     HERMES_WEBUI_STATE_DIR=/opt/data/webui \
     HERMES_WEBUI_SKIP_ONBOARDING=1 \
     HERMES_WEBUI_BOT_NAME=Pixin \
+    HERMES_DASHBOARD=0 \
     PIXIN_DATA_DIR=/opt/data/pixin
 
 EXPOSE 8787

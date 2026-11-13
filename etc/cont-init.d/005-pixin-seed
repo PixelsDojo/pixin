@@ -1,0 +1,15 @@
+#!/command/with-contenv sh
+# shellcheck shell=sh
+# Runs BEFORE Hermes' own 01-hermes-setup (cont-init scripts run in name order: 005 < 01 < 02 < 20).
+# Writes Pixin's config.yaml, already stamped with the agent's current schema version, plus the read-only
+# SOUL.md. Why first: Hermes' boot step migrates any config without that stamp ("schema 0 -> N") and also seeds
+# a 1,400-line example file when none exists. With ours in place first, neither happens.
+# Nothing here can stop the container from starting.
+export HERMES_HOME="${HERMES_HOME:-/opt/data}"
+export PIXIN_DATA_DIR="${PIXIN_DATA_DIR:-$HERMES_HOME/pixin}"
+export PYTHONPATH="/opt/hermes-webui/.pydeps${PYTHONPATH:+:$PYTHONPATH}"
+
+mkdir -p "$HERMES_HOME"
+/opt/hermes/.venv/bin/python /opt/pixin/apply_config.py \
+    || echo "[pixin] WARNING: early apply_config failed; Hermes will seed its own config this boot"
+exit 0

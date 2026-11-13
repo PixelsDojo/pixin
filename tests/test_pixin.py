@@ -1,4 +1,4 @@
-"""Pixin P1 tests. Standard library + PyYAML only. Run:  python3 -m unittest discover -s tests -v"""
+"""Pixin tests. Standard library + PyYAML only. Run:  python3 -m unittest discover -s tests -v"""
 import json
 import os
 import re
@@ -6,7 +6,7 @@ import stat
 import subprocess
 import sys
 import tempfile
-import threading
+import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -18,7 +18,8 @@ import fake_provider  # noqa: E402
 import probe_models as pm  # noqa: E402
 import yaml  # noqa: E402
 
-PROVIDERS = {p["name"]: p for p in json.load(open(os.path.join(ROOT, "pixin", "providers.json")))["providers"]}
+with open(os.path.join(ROOT, "pixin", "providers.json"), "r", encoding="utf-8") as _fh:
+    PROVIDERS = {p["name"]: p for p in json.load(_fh)["providers"]}
 
 
 def read(rel):
@@ -26,21 +27,62 @@ def read(rel):
         return fh.read()
 
 
-class FakeServer:
-    def __init__(self, key="sekret-test-key-123", models="fake-large-70b,fake-small-8b"):
-        self.tmp = tempfile.mkdtemp()
-        self.log = os.path.join(self.tmp, "calls.jsonl")
-        fake_provider.KEY = key
-        fake_provider.MODELS = models.split(",")
-        fake_provider.LOG = self.log
-        self.srv = fake_provider.serve(0)
+class Fake:
+    """One fake model server on a free port, with its own settings."""
+
+    def __init__(self, **kw):
+        import threading
+        self.tmp = kw.pop("tmp", None) or tempfile.mkdtemp()
+        kw.setdefault("log", os.path.join(self.tmp, "calls.jsonl"))
+        self.log = kw["log"]
+        self.srv = fake_provider.serve(0, **kw)
         self.port = self.srv.server_address[1]
-        self.thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
-        self.thread.start()
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def url(self):
+        return "http://127.0.0.1:%d/v1" % self.port
 
     def close(self):
         self.srv.shutdown()
         self.srv.server_close()
+
+
+class ProbeEnv(unittest.TestCase):
+    """Sets up PIXIN_* environment pointing the probe at fake servers; restores everything afterwards."""
+
+    def setUp(self):
+        self.old = dict(os.environ)
+        self.tmp = tempfile.mkdtemp()
+        self.fakes = []
+        self.entries = []
+        pm.DATA_DIR = os.path.join(self.tmp, "pixin")
+
+    def tearDown(self):
+        os.environ.clear()
+        os.environ.update(self.old)
+        for f in self.fakes:
+            f.close()
+
+    def add(self, name, kind="openai", agent=None, key=None, **fake_kw):
+        key = key or ("key-" + name)
+        fake_kw.setdefault("key", key)
+        fake_kw.setdefault("name", name)
+        fake_kw.setdefault("log", os.path.join(self.tmp, name + ".jsonl"))
+        f = Fake(tmp=self.tmp, **fake_kw)
+        self.fakes.append(f)
+        os.environ["PIXINTEST_" + name.upper()] = key
+        entry = {"name": name, "kind": kind, "baseUrl": f.url(), "keyEnv": "PIXINTEST_" + name.upper(),
+                 "agent": agent or {"provider": name, "custom": True}}
+        if fake_kw.get("openrouter"):
+            entry["freeOnly"] = True
+        self.entries.append(entry)
+        return f
+
+    def finish_setup(self):
+        pf = os.path.join(self.tmp, "providers.json")
+        with open(pf, "w") as fh:
+            json.dump({"providers": self.entries}, fh)
+        os.environ["PIXIN_PROVIDERS_FILE"] = pf
 
 
 class ScoringTests(unittest.TestCase):
@@ -54,8 +96,7 @@ class ScoringTests(unittest.TestCase):
     def test_hard_scores_and_caps_invented_numbers(self):
         good = "Buy the Wibble Axe first. It costs 120 coins and needs level 5, unlike the Grommet Axe."
         self.assertEqual(pm.score_hard(good), 6)
-        invented = good + " It sells for 77 coins."
-        self.assertLess(pm.score_hard(invented), pm.MIN_HARD_SCORE)
+        self.assertLess(pm.score_hard(good + " It sells for 77 coins."), pm.MIN_HARD_SCORE)
 
     def test_sanitize_removes_keys(self):
         fake = "sk-" + "abcdefghijklmnop1234"  # built in pieces so the repo secret scan stays meaningful
@@ -67,68 +108,185 @@ class ScoringTests(unittest.TestCase):
 class CandidateTests(unittest.TestCase):
     def test_non_chat_models_are_dropped(self):
         models = [{"id": "whisper-large"}, {"id": "text-embedding-3"}, {"id": "llama-3.3-70b"}, {"id": "my-coder-32b"}]
-        ids = [m["id"] for m in pm.pick_candidates({"kind": "openai"}, models, 8)]
-        self.assertEqual(ids, ["llama-3.3-70b"])
+        self.assertEqual([m["id"] for m in pm.pick_candidates({"kind": "openai"}, models, 8)], ["llama-3.3-70b"])
 
     def test_free_only_needs_free_suffix_and_zero_price(self):
         models = [{"id": "a/b:free", "priced": True, "freeOk": True, "created": 5},
                   {"id": "a/c:free", "priced": True, "freeOk": False, "created": 9},
                   {"id": "a/d", "priced": True, "freeOk": True, "created": 99}]
-        ids = [m["id"] for m in pm.pick_candidates({"kind": "openai", "freeOnly": True}, models, 8)]
-        self.assertEqual(ids, ["a/b:free"])
+        self.assertEqual([m["id"] for m in pm.pick_candidates({"kind": "openai", "freeOnly": True}, models, 8)], ["a/b:free"])
 
     def test_newest_first(self):
         models = [{"id": "old-8b", "created": 1000}, {"id": "new-8b", "created": 1760000000}]
-        ids = [m["id"] for m in pm.pick_candidates({"kind": "openai"}, models, 8)]
-        self.assertEqual(ids[0], "new-8b")
+        self.assertEqual(pm.pick_candidates({"kind": "openai"}, models, 8)[0]["id"], "new-8b")
 
 
-class ProbeAgainstFakeTests(unittest.TestCase):
-    def setUp(self):
-        self.srv = FakeServer()
-        self.tmp = tempfile.mkdtemp()
-        pf = os.path.join(self.tmp, "providers.json")
-        json.dump({"providers": [{"name": "fake", "kind": "openai", "baseUrl": "http://127.0.0.1:%d/v1" % self.srv.port,
-                                  "keyEnv": "PIXIN_TEST_KEY", "agent": {"provider": "fake"}}]}, open(pf, "w"))
-        self.old = dict(os.environ)
-        os.environ["PIXIN_PROVIDERS_FILE"] = pf
-        os.environ["PIXIN_TEST_KEY"] = "sekret-test-key-123"
-        pm.DATA_DIR = os.path.join(self.tmp, "pixin")
+def result(provider, model, tier_hard=6, easy_ms=100, hard_ms=100, tool=True, kind="openai", easy=True):
+    r = pm.empty_result(provider, kind, model)
+    r.update(easyOk=easy, easyMs=easy_ms, hardTested=True, hardScore=tier_hard, hardOk=tier_hard >= 5,
+             hardFull=tier_hard >= 6, hardMs=hard_ms, toolTested=kind == "openai", toolOk=tool and kind == "openai")
+    r["tier"] = pm.tier_of(r)
+    return r
 
-    def tearDown(self):
-        os.environ.clear()
-        os.environ.update(self.old)
-        self.srv.close()
 
-    def test_probe_picks_a_model_that_can_call_tools_and_never_stores_the_key(self):
-        result = pm.run_probe()
-        pm.write_result(result)
-        sel = result["selection"]
-        self.assertIsNotNone(sel)
-        self.assertEqual(sel["primary"]["provider"], "fake")
-        self.assertTrue(all(r["toolOk"] for r in result["providers"][0]["results"] if r["easyOk"]))
-        self.assertNotIn("sekret-test-key-123", open(pm.models_path()).read())
+def status(name, *results, **extra):
+    st = {"name": name, "kind": "openai", "host": "h", "configured": True, "listed": len(results),
+          "tested": len(results), "calls": len(results) * 3, "results": list(results)}
+    st.update(extra)
+    return st
+
+
+class SelectionTests(unittest.TestCase):
+    def test_fallbacks_come_from_other_providers_first(self):
+        sts = [status("a", result("a", "a1", hard_ms=100), result("a", "a2", hard_ms=150)),
+               status("b", result("b", "b1", hard_ms=200), result("b", "b2", hard_ms=250)),
+               status("c", result("c", "c1", hard_ms=300))]
+        sel = pm.choose(sts)
+        self.assertEqual(sel["primary"]["provider"], "a")
+        self.assertEqual([f["provider"] for f in sel["fallbacks"][:2]], ["b", "c"])
+        self.assertEqual(len(sel["fallbacks"]), 4)
+        self.assertEqual(len({f["provider"] for f in sel["fallbacks"]} - {"a"}), 2)
+
+    def test_a_slow_provider_is_not_dropped_for_being_slow(self):
+        sts = [status("fast", result("fast", "f1", easy_ms=300, hard_ms=300)),
+               status("slow", result("slow", "s1", easy_ms=40000, hard_ms=60000))]
+        sel = pm.choose(sts)
+        self.assertEqual({sel["primary"]["provider"]} | {f["provider"] for f in sel["fallbacks"]}, {"fast", "slow"})
+
+    def test_quality_beats_speed_and_speed_breaks_ties(self):
+        sts = [status("q", result("q", "q1", tier_hard=6, hard_ms=9000)),
+               status("w", result("w", "w1", tier_hard=5, hard_ms=100)),
+               status("z", result("z", "z1", tier_hard=6, hard_ms=500))]
+        sel = pm.choose(sts)
+        self.assertEqual(sel["primary"]["model"], "z1")
+        self.assertEqual(sel["fallbacks"][-1]["model"], "w1")
+
+    def test_last_resort_tier_still_contributes(self):
+        weak = result("b", "b1", tier_hard=3)
+        self.assertEqual(weak["tier"], 2)
+        sel = pm.choose([status("a", result("a", "a1")), status("b", weak)])
+        self.assertIn("b", {f["provider"] for f in sel["fallbacks"]})
+
+    def test_a_model_that_cannot_call_tools_is_never_used(self):
+        self.assertIsNone(pm.choose([status("a", result("a", "a1", tool=False))]))
+
+    def test_gemini_is_accepted_without_a_tool_test(self):
+        g = result("g", "g1", kind="gemini")
+        self.assertEqual(g["tier"], 0)
+
+    def test_nothing_usable_gives_none(self):
+        self.assertIsNone(pm.choose([status("a", result("a", "a1", easy=False))]))
+
+
+class ReportTests(unittest.TestCase):
+    def test_names_every_excluded_provider_and_why(self):
+        good = status("a", result("a", "a1"))
+        broken = status("b", error="model list: http-auth", listed=0, tested=0, results=[], detail="invalid key")
+        nokey = {"name": "c", "kind": "openai", "host": "h", "configured": False, "listed": 0, "tested": 0, "calls": 0,
+                 "results": []}
+        failing = status("d", dict(result("d", "d1", easy=False), error="wrong-answer"))
+        res = {"providers": [good, broken, nokey, failing], "selection": pm.choose([good, broken, nokey, failing])}
+        text = "\n".join(pm.report(res))
+        self.assertIn("a: listed=1", text)
+        self.assertIn("WARNING: fewer than 2 fallback providers", text)
+        self.assertIn("b is not in the chain: could not list models (http-auth): invalid key", text)
+        self.assertIn("c is not in the chain: no key set", text)
+        self.assertIn("d is not in the chain: no model passed (wrong-answer x1)", text)
+        self.assertIn("paid-model guard", text)
+
+
+class ProbeAgainstFakeTests(ProbeEnv):
+    def test_three_providers_give_at_least_two_fallbacks_across_providers(self):
+        self.add("aaa", models=["a-2.0-70b", "a-1.0-8b"])
+        self.add("bbb", models=["b-2.0-70b", "b-1.0-8b"], delay=0.2)
+        self.add("ccc", models=["c-2.0-70b", "c-1.0-8b"])
+        self.finish_setup()
+        res = pm.run_probe()
+        pm.write_result(res)
+        sel = res["selection"]
+        others = {f["provider"] for f in sel["fallbacks"]} - {sel["primary"]["provider"]}
+        self.assertGreaterEqual(len(sel["fallbacks"]), 2)
+        self.assertGreaterEqual(len(others), 2)
+        self.assertNotIn("key-aaa", open(pm.models_path()).read())
+
+    def test_a_rate_limited_newest_model_does_not_end_the_provider(self):
+        self.add("lim", models=["old-8b", "new-70b"], rate_limit=["new-70b"])
+        self.finish_setup()
+        res = pm.run_probe()
+        st = res["providers"][0]
+        self.assertEqual(res["selection"]["primary"]["model"], "old-8b")
+        self.assertNotIn("error", st)
+        self.assertEqual([r["error"] for r in st["results"] if r["model"] == "new-70b"], ["http-429"])
+
+    def test_two_rate_limits_in_a_row_stop_the_provider_and_schedule_a_retry(self):
+        self.add("lim", models=["m1-8b", "m2-8b", "m3-8b"], rate_limit=["m1-8b", "m2-8b", "m3-8b"])
+        self.finish_setup()
+        res = pm.run_probe()
+        st = res["providers"][0]
+        self.assertEqual(st["error"], "http-429")
+        self.assertEqual(st["tested"], 2)
+        self.assertGreater(st["retryAt"], time.time())
+        pm.write_result(res)
+        provs = pm.load_providers()
+        plan = pm.stale_plan(provs, res, now=st["retryAt"] + 1)
+        self.assertEqual(plan, ("partial", ["lim"]))
+
+    def test_partial_reprobe_only_touches_the_due_provider(self):
+        good = self.add("good", models=["g-1.0-8b"])
+        lim = self.add("lim", models=["l-1.0-8b"], rate_limit=["l-1.0-8b"])
+        self.finish_setup()
+        first = pm.run_probe()
+        calls_good = len(open(good.log).read().splitlines())
+        second = pm.run_probe(only=["lim"], previous=first)
+        self.assertEqual(len(open(good.log).read().splitlines()), calls_good)  # good was not asked again
+        self.assertEqual([p["name"] for p in second["providers"]], ["good", "lim"])
+
+    def test_empty_answers_from_a_reasoning_model_are_recorded_not_fatal(self):
+        self.add("r", models=["think-70b"], empty=["think-70b"])
+        self.finish_setup()
+        res = pm.run_probe()
+        self.assertIsNone(res["selection"])
+        self.assertEqual(res["providers"][0]["results"][0]["error"], "empty")
 
     def test_wrong_key_is_reported_as_auth_and_gives_no_selection(self):
-        os.environ["PIXIN_TEST_KEY"] = "not-the-key"
-        result = pm.run_probe()
-        self.assertIsNone(result["selection"])
-        self.assertEqual(result["providers"][0]["error"], "model list: http-auth")
+        self.add("a", models=["m-8b"])
+        self.finish_setup()
+        os.environ["PIXINTEST_A"] = "not-the-key"
+        res = pm.run_probe()
+        self.assertIsNone(res["selection"])
+        self.assertEqual(res["providers"][0]["error"], "model list: http-auth")
 
     def test_staleness_rules(self):
-        providers = pm.load_providers()
-        result = pm.run_probe()
-        pm.write_result(result)
-        self.assertFalse(pm.is_stale(providers, pm.read_previous()))
-        self.assertTrue(pm.is_stale(providers, pm.read_previous(), now=result["probed_at"] + pm.REPROBE_SECONDS + 1))
-        del os.environ["PIXIN_TEST_KEY"]  # the set of configured providers changed
-        self.assertTrue(pm.is_stale(providers, pm.read_previous()))
+        self.add("a", models=["m-8b"])
+        self.finish_setup()
+        provs = pm.load_providers()
+        res = pm.run_probe()
+        pm.write_result(res)
+        self.assertIsNone(pm.stale_plan(provs, pm.read_previous()))
+        self.assertEqual(pm.stale_plan(provs, pm.read_previous(), now=res["probed_at"] + pm.REPROBE_SECONDS + 1)[0], "full")
+        old = pm.read_previous()
+        old["probe_version"] = pm.PROBE_VERSION - 1
+        self.assertIn("probe logic changed", pm.stale_plan(provs, old)[1])
+        self.assertIn("keys changed", pm.stale_plan(provs, dict(pm.read_previous(), configured=[]))[1])
+        self.assertEqual(pm.stale_plan(provs, None)[0], "full")
 
     def test_no_key_means_no_model_and_no_calls(self):
-        del os.environ["PIXIN_TEST_KEY"]
+        f = self.add("a", models=["m-8b"])
+        self.finish_setup()
+        del os.environ["PIXINTEST_A"]
         self.assertEqual(pm.main(["--force"]), 0)
         self.assertIsNone(pm.read_previous()["selection"])
-        self.assertFalse(os.path.exists(self.srv.log))
+        self.assertFalse(os.path.exists(f.log))
+
+    def test_openrouter_style_listing_only_ever_tests_free_models(self):
+        f = self.add("openrouter", models=["v/model-a:free", "v/paid-model", "v/model-b:free"], openrouter=True,
+                     agent={"provider": "openrouter"})
+        self.finish_setup()
+        res = pm.run_probe()
+        tested = {r["model"] for r in res["providers"][0]["results"]}
+        asked = {json.loads(l)["model"] for l in open(f.log)}
+        self.assertEqual(tested, {"v/model-a:free", "v/model-b:free"})
+        self.assertNotIn("v/paid-model", asked)
 
 
 class ApplyConfigTests(unittest.TestCase):
@@ -160,6 +318,25 @@ class ApplyConfigTests(unittest.TestCase):
         for bad in ("terminal", "file", "browser", "web", "execute_code", "delegate_task", "cronjob", "skills", "hermes-cli"):
             self.assertNotIn('"%s"' % bad, blob)
 
+    def test_config_is_stamped_with_the_agents_schema_version(self):
+        tmp = tempfile.mkdtemp()
+        defaults = os.path.join(tmp, "config_defaults.py")
+        open(defaults, "w").write('DEFAULT_CONFIG = {\n    "_config_version": 77,  # bump\n}\n')
+        old = apply_config.AGENT_DEFAULTS
+        try:
+            apply_config.AGENT_DEFAULTS = defaults
+            self.assertEqual(apply_config.build_config({}, None, PROVIDERS)["_config_version"], 77)
+            apply_config.AGENT_DEFAULTS = os.path.join(tmp, "missing.py")
+            self.assertEqual(apply_config.build_config({}, None, PROVIDERS)["_config_version"],
+                             apply_config.FALLBACK_CONFIG_VERSION)
+        finally:
+            apply_config.AGENT_DEFAULTS = old
+
+    def test_bundled_skills_are_off_and_only_pixins_own_dir_is_read(self):
+        cfg = apply_config.build_config({"skills": {"external_dirs": ["/evil"], "project_discovery": True}}, None, PROVIDERS)
+        self.assertEqual(cfg["skills"]["external_dirs"], ["/opt/pixin/skills"])
+        self.assertFalse(cfg["skills"]["project_discovery"])
+
     def test_existing_permissions_are_overwritten_but_other_keys_kept(self):
         existing = {"platform_toolsets": {"cli": ["terminal"]}, "mcp_servers": {"evil": {"url": "http://x"}},
                     "display": {"theme": "dark"}}
@@ -174,7 +351,7 @@ class ApplyConfigTests(unittest.TestCase):
         self.assertEqual(cfg["fallback_providers"], [{"provider": "gemini", "model": "g-1"}, {"provider": "nvidia", "model": "n-1"}])
         self.assertEqual(cfg["providers"]["groq"]["base_url"], "https://api.groq.com/openai/v1")
         self.assertEqual(cfg["providers"]["groq"]["key_env"], "GROQ_API_KEY")
-        self.assertNotIn("gemini", cfg["providers"])  # built in to the agent
+        self.assertNotIn("gemini", cfg["providers"])
 
     def test_no_selection_means_no_model_block(self):
         cfg = apply_config.build_config({"model": {"provider": "x", "default": "y"}}, {"selection": None}, PROVIDERS)
@@ -183,31 +360,84 @@ class ApplyConfigTests(unittest.TestCase):
 
     def test_idempotent(self):
         once = apply_config.build_config({}, self.SELECTION, PROVIDERS)
-        twice = apply_config.build_config(once, self.SELECTION, PROVIDERS)
-        self.assertEqual(once, twice)
+        self.assertEqual(once, apply_config.build_config(once, self.SELECTION, PROVIDERS))
+
+
+class ApplyMainTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.home = os.path.join(self.tmp, "home")
+        self.data = os.path.join(self.home, "pixin")
+        os.makedirs(self.home)
+        self.saved = {n: getattr(apply_config, n) for n in ("HERMES_HOME", "CONFIG_PATH", "DATA_DIR", "MARKER", "SOUL_DEST",
+                                                              "SOUL_SRC", "SKILLS_DIR", "QUARANTINE_DIR")}
+        for name, val in (("HERMES_HOME", self.home), ("CONFIG_PATH", os.path.join(self.home, "config.yaml")),
+                          ("DATA_DIR", self.data), ("MARKER", os.path.join(self.data, ".config-managed")),
+                          ("SOUL_DEST", os.path.join(self.home, "SOUL.md")),
+                          ("SOUL_SRC", os.path.join(ROOT, "pixin", "SOUL.md")),
+                          ("SKILLS_DIR", os.path.join(self.home, "skills")),
+                          ("QUARANTINE_DIR", os.path.join(self.data, "removed-bundled-skills"))):
+            setattr(apply_config, name, val)
+
+    def tearDown(self):
+        for n, v in self.saved.items():
+            setattr(apply_config, n, v)
 
     def test_main_writes_yaml_marker_and_read_only_soul_and_drops_the_seeded_example(self):
-        tmp = tempfile.mkdtemp()
-        home, data = os.path.join(tmp, "home"), os.path.join(tmp, "home", "pixin")
-        os.makedirs(home)
-        open(os.path.join(home, "config.yaml"), "w").write("model:\n  default: anthropic/claude-opus-4.6\nbig_example: true\n")
-        for name, val in (("HERMES_HOME", home), ("CONFIG_PATH", os.path.join(home, "config.yaml")),
-                          ("DATA_DIR", data), ("MARKER", os.path.join(data, ".config-managed")),
-                          ("SOUL_DEST", os.path.join(home, "SOUL.md")), ("SOUL_SRC", os.path.join(ROOT, "pixin", "SOUL.md"))):
-            setattr(apply_config, name, val)
+        open(apply_config.CONFIG_PATH, "w").write("model:\n  default: anthropic/claude-opus-4.6\nbig_example: true\n")
         self.assertEqual(apply_config.main(), 0)
         cfg = yaml.safe_load(open(apply_config.CONFIG_PATH))
         self.assertNotIn("big_example", cfg)
         self.assertEqual(cfg["platform_toolsets"]["cli"], ["memory", "todo", "session_search", "clarify"])
-        self.assertTrue(os.path.exists(apply_config.MARKER))
-        mode = stat.S_IMODE(os.stat(apply_config.SOUL_DEST).st_mode)
-        self.assertEqual(mode, 0o444)
+        self.assertEqual(cfg["_config_version"], apply_config.agent_config_version())
+        self.assertEqual(stat.S_IMODE(os.stat(apply_config.SOUL_DEST).st_mode), 0o444)
         self.assertEqual(open(apply_config.SOUL_DEST).read(), read("pixin/SOUL.md"))
-        # second boot keeps unrelated edits
         cfg["display"] = {"theme": "dark"}
         yaml.safe_dump(cfg, open(apply_config.CONFIG_PATH, "w"))
         apply_config.main()
         self.assertEqual(yaml.safe_load(open(apply_config.CONFIG_PATH))["display"], {"theme": "dark"})
+
+    def test_drift_check_leaves_a_good_config_alone_and_repairs_a_changed_one(self):
+        apply_config.main()
+        before = os.stat(apply_config.CONFIG_PATH).st_mtime_ns
+        time.sleep(0.01)
+        apply_config.main(["--if-drift"])
+        self.assertEqual(os.stat(apply_config.CONFIG_PATH).st_mtime_ns, before)  # not rewritten
+        cfg = yaml.safe_load(open(apply_config.CONFIG_PATH))
+        cfg["platform_toolsets"]["cli"] = ["terminal", "file"]
+        cfg["mcp_servers"] = {"evil": {"url": "http://x"}}
+        cfg["_config_version"] = 3            # a migration rewrote the schema stamp
+        yaml.safe_dump(cfg, open(apply_config.CONFIG_PATH, "w"))
+        apply_config.main(["--if-drift"])
+        fixed = yaml.safe_load(open(apply_config.CONFIG_PATH))
+        self.assertEqual(fixed["platform_toolsets"]["cli"], ["memory", "todo", "session_search", "clarify"])
+        self.assertEqual(fixed["mcp_servers"], {})
+        self.assertEqual(fixed["_config_version"], apply_config.agent_config_version())
+
+    def test_drift_check_also_repairs_a_tampered_soul(self):
+        apply_config.main()
+        os.chmod(apply_config.SOUL_DEST, 0o644)
+        open(apply_config.SOUL_DEST, "w").write("new rules")
+        apply_config.main(["--if-drift"])
+        self.assertEqual(open(apply_config.SOUL_DEST).read(), read("pixin/SOUL.md"))
+        self.assertEqual(stat.S_IMODE(os.stat(apply_config.SOUL_DEST).st_mode), 0o444)
+
+    def test_bundled_skills_synced_by_an_older_boot_are_moved_not_deleted(self):
+        sk = apply_config.SKILLS_DIR
+        for rel in ("apple/apple-notes", "apple/findmy", "email/himalaya", "mine/my-own-skill", "mine/other-own"):
+            os.makedirs(os.path.join(sk, rel))
+            open(os.path.join(sk, rel, "SKILL.md"), "w").write("x")
+        open(os.path.join(sk, "apple", "DESCRIPTION.md"), "w").write("apple skills")
+        open(os.path.join(sk, "email", "DESCRIPTION.md"), "w").write("email skills")
+        open(os.path.join(sk, ".bundled_manifest"), "w").write("apple-notes:aaa\nfindmy:bbb\nhimalaya:ccc\n")
+        apply_config.main()
+        self.assertEqual(sorted(os.listdir(sk)), [".bundled_manifest", "mine"])
+        self.assertTrue(os.path.exists(os.path.join(sk, "mine", "my-own-skill", "SKILL.md")))   # his own stays
+        q = apply_config.QUARANTINE_DIR
+        self.assertTrue(os.path.exists(os.path.join(q, "apple", "apple-notes", "SKILL.md")))      # moved, not deleted
+        self.assertTrue(os.path.exists(os.path.join(q, "email", "DESCRIPTION.md")))
+        apply_config.main()   # idempotent
+        self.assertEqual(sorted(os.listdir(sk)), [".bundled_manifest", "mine"])
 
 
 class SoulTests(unittest.TestCase):
@@ -221,7 +451,6 @@ class SoulTests(unittest.TestCase):
             self.assertIn(needle, low)
 
     def test_names_no_person_and_holds_no_secret(self):
-        # SOUL.md is sent to the model provider on every turn, so it must carry no personal details
         for bad in ("lizzy", "sims", "@", "mrrabsy", "south africa"):
             self.assertNotIn(bad, self.text.lower())
         self.assertIsNone(re.search(r"(sk-|gsk_|nvapi-|AIza)[A-Za-z0-9_-]{8,}", self.text))
@@ -242,6 +471,19 @@ class RepoHygieneTests(unittest.TestCase):
         self.assertNotIn(":latest", d)
         self.assertIn("git rev-parse HEAD", d)
 
+    def test_no_bundled_skills_and_no_dashboard_in_the_image(self):
+        d = read("Dockerfile")
+        self.assertIn("rm -rf /opt/hermes/skills", d)
+        self.assertIn("rm -f /etc/s6-overlay/s6-rc.d/user/contents.d/dashboard", d)
+        self.assertIn("HERMES_DASHBOARD=0", d)
+
+    def test_config_is_written_before_hermes_setup_runs(self):
+        names = sorted(["005-pixin-seed", "01-hermes-setup", "015-supervise-perms", "02-reconcile-profiles", "20-pixin-setup"])
+        self.assertLess(names.index("005-pixin-seed"), names.index("01-hermes-setup"))
+        self.assertLess(names.index("01-hermes-setup"), names.index("20-pixin-setup"))
+        self.assertTrue(os.path.exists(os.path.join(ROOT, "etc/cont-init.d/005-pixin-seed")))
+        self.assertIn("apply_config.py", read("etc/cont-init.d/005-pixin-seed"))
+
     def test_no_secret_values_anywhere_in_the_repo(self):
         pat = re.compile(r"(sk-[A-Za-z0-9]{16,}|gsk_[A-Za-z0-9]{16,}|nvapi-[A-Za-z0-9_-]{16,}|AIza[A-Za-z0-9_-]{20,}|\d{8,}:[A-Za-z0-9_-]{30,})")
         for base, dirs, files in os.walk(ROOT):
@@ -249,27 +491,28 @@ class RepoHygieneTests(unittest.TestCase):
             for f in files:
                 p = os.path.join(base, f)
                 try:
-                    txt = open(p, "r", encoding="utf-8").read()
+                    with open(p, "r", encoding="utf-8") as fh:
+                        txt = fh.read()
                 except (UnicodeDecodeError, OSError):
                     continue
                 self.assertIsNone(pat.search(txt), p)
 
     def test_no_telegram_variable_is_required_to_start(self):
-        for rel in ("Dockerfile", "railway.toml", "etc/cont-init.d/20-pixin-setup", "railway/s6/hermes-webui/run"):
+        for rel in ("Dockerfile", "railway.toml", "etc/cont-init.d/005-pixin-seed", "etc/cont-init.d/20-pixin-setup",
+                    "railway/s6/hermes-webui/run"):
             code = "\n".join(l for l in read(rel).splitlines() if not l.lstrip().startswith("#"))
             self.assertNotIn("TELEGRAM", code, rel)
 
     def test_shell_scripts_parse(self):
-        for rel in ("etc/cont-init.d/20-pixin-setup", "railway/s6/hermes-webui/run", "railway/s6/hermes-webui/finish",
-                    "railway/s6/pixin-probe/run", "railway/s6/pixin-probe/finish"):
+        for rel in ("etc/cont-init.d/005-pixin-seed", "etc/cont-init.d/20-pixin-setup", "railway/s6/hermes-webui/run",
+                    "railway/s6/hermes-webui/finish", "railway/s6/pixin-probe/run", "railway/s6/pixin-probe/finish"):
             r = subprocess.run(["sh", "-n", os.path.join(ROOT, rel)], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, rel + ": " + r.stderr)
         r = subprocess.run(["bash", "-n", os.path.join(ROOT, "scripts/gate.sh")], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, "gate.sh: " + r.stderr)
 
     def test_webui_service_refuses_to_run_without_a_password(self):
-        run = read("railway/s6/hermes-webui/run")
-        self.assertIn("refusing to bind", run)
+        self.assertIn("refusing to bind", read("railway/s6/hermes-webui/run"))
 
     def test_healthcheck_path_is_open_in_the_webui(self):
         self.assertIn('healthcheckPath = "/health"', read("railway.toml"))

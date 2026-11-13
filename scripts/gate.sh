@@ -1,39 +1,46 @@
 #!/usr/bin/env bash
-# Pixin P1 gate check, run on any machine with Docker. No real keys, no Telegram, no internet needed for the
-# model: a fake OpenAI-compatible server stands in for the providers.
+# Pixin gate check. Needs Docker. No real keys, no Telegram, no internet for the models: four fake
+# OpenAI-compatible servers stand in for the providers, each with a failure mode the probe must survive:
+#   openrouter  fast, offers ":free" models AND a paid one (the paid one must never be asked for anything)
+#   fakea       its newest model always answers 429 (a free tier with no quota for it)
+#   fakeb       answers 9 seconds late (slower than the website's old latency caps)
+#   fakec       normal
 #
-#   scripts/gate.sh            build the image, then run every check
-#   SKIP_BUILD=1 scripts/gate.sh   reuse the image already tagged pixin:p1
+#   scripts/gate.sh                   build the image, then run every check
+#   SKIP_BUILD=1 scripts/gate.sh      reuse the image already tagged pixin:p1
 #
-# Checks: unit tests; the service starts and answers /health with NO TELEGRAM_* set; the model probe picked a
-# model; WebUI login (wrong password refused, right one accepted, API closed without a login); Pixin replies;
-# the model request carried exactly the four allowed tools and Pixin's rules; SOUL.md is read-only for the agent;
-# the WebUI's embedded terminal is refused (with a control proving the check can fail);
-# edits to permissions are reverted at restart; a restart keeps the session and does not re-probe; a boot with
-# no provider key still starts; a boot with no password refuses to open the WebUI.
+# Covers: unit tests; the pinned agent's own behaviour inside the image (schema stamp, exact toolsets, the paid
+# OpenRouter lane refused - with a control proving the check can fail, provider variable names and URLs);
+# start with no Telegram; a model chain of at least 2 fallbacks across different providers; no config migration;
+# no bundled skills; no dashboard; WebUI terminal off; login; Pixin replies with exactly the four tools; every
+# request to the OpenRouter stand-in is for a :free model; permission tampering reverted (within a minute and at
+# restart); a restart keeps the session; an old Railway-style volume is cleaned up and re-probed; boots with no key
+# or no password.
 set -u
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)
 WORK=${GATE_WORK:-$(mktemp -d)}
 PORT=8787
-FAKE_PORT=8099
 B=http://127.0.0.1:$PORT
 PASS_WEB="gate-password-123"
-FAKE_KEY="gate-fake-key"
 FAILS=0
 CTN=pixin-gate
 VOL=pixin-gate-data
+FAKE_PIDS=""
 
-ok()   { printf '  PASS  %s\n' "$1"; }
-bad()  { printf '  FAIL  %s\n' "$1"; FAILS=$((FAILS + 1)); }
+ok()    { printf '  PASS  %s\n' "$1"; }
+bad()   { printf '  FAIL  %s\n' "$1"; FAILS=$((FAILS + 1)); }
 check() { if [ "$2" = "yes" ]; then ok "$1"; else bad "$1"; fi; }
+yn()    { if [ "$1" = "$2" ]; then echo yes; else echo no; fi; }
 
 cleanup() {
     docker rm -f "$CTN" >/dev/null 2>&1
     docker volume rm -f "$VOL" >/dev/null 2>&1
-    [ -n "${FAKE_PID:-}" ] && kill "$FAKE_PID" >/dev/null 2>&1
+    for p in $FAKE_PIDS; do kill "$p" >/dev/null 2>&1; done
 }
 trap cleanup EXIT
+
+if ! docker info >/dev/null 2>&1; then echo "Docker is not running: this is NOT a pass."; exit 2; fi
 
 wait_health() {
     local i c
@@ -45,20 +52,42 @@ wait_health() {
     return 1
 }
 
-start_container() {   # args: extra docker args
+start_fake() {   # name port env...
+    local name=$1 port=$2; shift 2
+    env FAKE_NAME="$name" FAKE_LOG="$WORK/calls.jsonl" "$@" python3 tests/fake_provider.py "$port" >"$WORK/fake-$name.log" 2>&1 &
+    FAKE_PIDS="$FAKE_PIDS $!"
+}
+
+start_container() {   # extra docker args
     docker rm -f "$CTN" >/dev/null 2>&1
     docker run -d --name "$CTN" --network host -v "$VOL":/opt/data \
         -v "$WORK/providers.json":/gate/providers.json:ro \
         -e PIXIN_PROVIDERS_FILE=/gate/providers.json "$@" pixin:p1 >/dev/null
 }
 
-login() {   # $1 = cookie jar, $2 = password; prints http code
+ALL_KEYS=(-e OPENROUTER_API_KEY=gate-or-key -e OPENROUTER_BASE_URL=http://127.0.0.1:8100/v1
+          -e FAKEA_KEY=gate-a-key -e FAKEB_KEY=gate-b-key -e FAKEC_KEY=gate-c-key
+          -e PIXIN_PROBE_TIMEOUT_MS=25000)
+
+login() {   # cookie jar, password -> http code
     curl -s -o /dev/null -c "$1" -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
         -d "{\"password\":\"$2\"}" $B/api/auth/login
 }
 
+cfg_py() {   # prints "<primary> <fallback count> <distinct providers other than primary> <schema> <toolsets-ok> <tampered>"
+    docker exec $CTN cat /opt/data/config.yaml 2>/dev/null | python3 -c '
+import sys, yaml
+c = yaml.safe_load(sys.stdin) or {}
+prim = (c.get("model") or {}).get("provider", "none")
+fb = [f.get("provider") for f in c.get("fallback_providers") or []]
+want = ["memory", "todo", "session_search", "clarify"]
+ts_ok = all(v == want for v in (c.get("platform_toolsets") or {}).values()) and c.get("toolsets") == want and bool(c.get("platform_toolsets"))
+tampered = "evil" in (c.get("mcp_servers") or {})
+print(prim, len(fb), len(set(fb) - {prim}), c.get("_config_version", "none"), "yes" if ts_ok else "no", "yes" if tampered else "no")'
+}
+
 echo "== 1. unit tests"
-if python3 -m unittest discover -s tests >"$WORK/unit.log" 2>&1; then ok "unit tests"; else bad "unit tests"; tail -20 "$WORK/unit.log"; fi
+if python3 -W error::ResourceWarning -m unittest discover -s tests >"$WORK/unit.log" 2>&1; then ok "unit tests ($(grep -E '^Ran' "$WORK/unit.log"))"; else bad "unit tests"; tail -25 "$WORK/unit.log"; fi
 
 echo "== 2. image"
 if [ "${SKIP_BUILD:-0}" != "1" ]; then
@@ -73,40 +102,72 @@ if [ "${SKIP_BUILD:-0}" != "1" ]; then
     fi
     if docker build "${EXTRA[@]}" -f "$DF" -t pixin:p1 . >"$WORK/build.log" 2>&1; then ok "docker build (pinned agent digest + pinned WebUI commit)"; else bad "docker build"; tail -15 "$WORK/build.log"; exit 1; fi
 fi
-PROXY_IN_IMAGE=$(docker run --rm --entrypoint sh pixin:p1 -c 'env | grep -ci "proxy"')
-check "no proxy settings baked into the image" "$([ "$PROXY_IN_IMAGE" = 0 ] && echo yes || echo no)"
+check "no proxy settings baked into the image" "$(yn "$(docker run --rm --entrypoint sh pixin:p1 -c 'env | grep -ci proxy')" 0)"
+check "bundled skills are not in the image" "$(yn "$(docker run --rm --entrypoint sh pixin:p1 -c 'ls /opt/hermes/skills 2>/dev/null | wc -l')" 0)"
 
-echo "== 3. fake model server"
+echo "== 3. the pinned agent itself, inside the image"
+IMG_RUN() { docker run --rm --entrypoint sh -v "$ROOT/tests:/t:ro" -e HERMES_HOME=/tmp/h -e PIXIN_DATA_DIR=/tmp/h/pixin \
+    -e PYTHONPATH=/opt/hermes-webui/.pydeps pixin:p1 -c "$1"; }
+OUT=$(IMG_RUN 'mkdir -p /tmp/h && /opt/hermes/.venv/bin/python /opt/pixin/apply_config.py >/dev/null && cd /opt/hermes && /opt/hermes/.venv/bin/python /t/in_image_checks.py managed' 2>&1); RC=$?
+echo "$OUT" | grep -E "^\s+(PASS|FAIL)" ; [ $RC = 0 ] && ok "in-image agent checks" || { bad "in-image agent checks"; echo "$OUT" | tail -12; }
+OUT=$(IMG_RUN 'mkdir -p /tmp/h && printf "_config_version: 51\nauxiliary:\n  free_only: false\n" > /tmp/h/config.yaml && cd /opt/hermes && /opt/hermes/.venv/bin/python /t/in_image_checks.py control' 2>&1); RC=$?
+echo "$OUT" | grep -E "^\s+(PASS|FAIL)"; [ $RC = 0 ] && ok "in-image control check" || { bad "in-image control check"; echo "$OUT" | tail -8; }
+
+echo "== 4. four fake model servers"
 cat > "$WORK/providers.json" <<EOF
-{"providers":[{"name":"fake","kind":"openai","baseUrl":"http://127.0.0.1:$FAKE_PORT/v1","keyEnv":"FAKE_API_KEY","agent":{"provider":"fake","custom":true}}]}
+{"providers":[
+ {"name":"openrouter","kind":"openai","baseUrl":"http://127.0.0.1:8100/v1","keyEnv":"OPENROUTER_API_KEY","freeOnly":true,"agent":{"provider":"openrouter"}},
+ {"name":"fakea","kind":"openai","baseUrl":"http://127.0.0.1:8101/v1","keyEnv":"FAKEA_KEY","agent":{"provider":"fakea","custom":true}},
+ {"name":"fakeb","kind":"openai","baseUrl":"http://127.0.0.1:8102/v1","keyEnv":"FAKEB_KEY","agent":{"provider":"fakeb","custom":true}},
+ {"name":"fakec","kind":"openai","baseUrl":"http://127.0.0.1:8103/v1","keyEnv":"FAKEC_KEY","agent":{"provider":"fakec","custom":true}}]}
 EOF
 : > "$WORK/calls.jsonl"
-FAKE_KEY=$FAKE_KEY FAKE_LOG="$WORK/calls.jsonl" python3 tests/fake_provider.py $FAKE_PORT >"$WORK/fake.log" 2>&1 &
-FAKE_PID=$!
+start_fake openrouter 8100 FAKE_KEY=gate-or-key FAKE_OPENROUTER=1 FAKE_MODELS="or/model-a:free,or/model-b:free,or/paid-large"
+start_fake fakea 8101 FAKE_KEY=gate-a-key FAKE_MODELS="a-2.0-70b,a-1.0-8b" FAKE_429_MODELS=a-2.0-70b FAKE_DELAY=0.4
+start_fake fakeb 8102 FAKE_KEY=gate-b-key FAKE_MODELS="b-1.0-8b" FAKE_DELAY=9
+start_fake fakec 8103 FAKE_KEY=gate-c-key FAKE_MODELS="c-1.0-8b,c-0.9-8b" FAKE_DELAY=0.4
 sleep 1
 
-echo "== 4. start with NO Telegram variables"
+echo "== 5. first boot: NO Telegram variables, fresh volume"
 docker rm -f "$CTN" >/dev/null 2>&1; docker volume rm -f "$VOL" >/dev/null 2>&1
-start_container -e FAKE_API_KEY=$FAKE_KEY -e HERMES_WEBUI_PASSWORD=$PASS_WEB
+start_container "${ALL_KEYS[@]}" -e HERMES_WEBUI_PASSWORD=$PASS_WEB
 check "service becomes healthy (/health 200)" "$(wait_health && echo yes || echo no)"
 check "no TELEGRAM variable is set in the container" "$(docker exec $CTN env | grep -q TELEGRAM && echo no || echo yes)"
-check "gateway did not crash without a platform" "$(docker exec $CTN sh -c 'ls /run/service' >/dev/null 2>&1 && echo yes || echo no)"
 LOGS=$(docker logs $CTN 2>&1)
-check "first-boot probe chose a model" "$(echo "$LOGS" | grep -q 'primary=fake/' && echo yes || echo no)"
+check "no config schema migration on boot" "$(echo "$LOGS" | grep -q 'Migrating config schema' && echo no || echo yes)"
+check "no bundled-skills sync on boot" "$(echo "$LOGS" | grep -qi 'Syncing bundled skills' && echo no || echo yes)"
+check "log has one line per provider (listed/tested/passed/tool_ok)" "$(echo "$LOGS" | grep -c '\[pixin-probe\] \(openrouter\|fakea\|fakeb\|fakec\): listed=' | xargs -I{} sh -c '[ {} -ge 4 ] && echo yes || echo no')"
+check "fakea's rate-limited newest model did not end the provider" "$(echo "$LOGS" | grep -q 'fakea: listed=2 tested=2' && echo yes || echo no)"
+read -r PRIM NFB NOTHER SCHEMA TSOK TAMP <<< "$(cfg_py)"
+check "primary model is openrouter (the fastest strong one) (got: $PRIM)" "$(yn "$PRIM" openrouter)"
+check "at least 2 fallbacks ($NFB) from at least 2 providers other than the primary ($NOTHER)" "$([ "${NFB:-0}" -ge 2 ] && [ "${NOTHER:-0}" -ge 2 ] && echo yes || echo no)"
+check "the slow provider (9 s per answer) made it into the chain" "$(docker exec $CTN grep -q 'provider: fakeb' /opt/data/config.yaml && echo yes || echo no)"
+check "the rate-limited model is not the one chosen for fakea" "$(docker exec $CTN grep -q 'a-2.0-70b' /opt/data/config.yaml && echo no || echo yes)"
+check "config is stamped with a schema version (got: $SCHEMA)" "$([ "$SCHEMA" != none ] && echo yes || echo no)"
+check "toolsets in config.yaml are exactly memory,todo,session_search,clarify" "$(yn "$TSOK" yes)"
+check "log shows the paid-lane guard on the status line" "$(echo "$LOGS" | grep -q 'paid-lane=BLOCKED' && echo yes || echo no)"
+check "no paid OpenRouter model was ever asked for anything during the probe" "$(grep -q 'or/paid-large' "$WORK/calls.jsonl" && echo no || echo yes)"
 
-echo "== 5. login"
+echo "== 6. no dashboard, no bundled skills"
+check "no 'hermes dashboard' process" "$(yn "$(docker exec $CTN sh -c 'ps -eo args | grep -c "[h]ermes dashboard"')" 0)"
+check "no dashboard supervisor process either" "$(yn "$(docker exec $CTN sh -c 'ps -eo args | grep -c "[s]6-supervise dashboard"')" 0)"
+check "nothing listens on the dashboard port 9119" "$(yn "$(curl -s -o /dev/null -m 3 -w '%{http_code}' http://127.0.0.1:9119/)" 000)"
+check "dashboard is not in the active s6 bundle" "$(yn "$(docker exec $CTN sh -c 'ls /etc/s6-overlay/s6-rc.d/user/contents.d | grep -c dashboard')" 0)"
+check "no bundled skill exists on the volume" "$(yn "$(docker exec $CTN sh -c 'find /opt/data/skills -name SKILL.md 2>/dev/null | wc -l')" 0)"
+
+echo "== 7. login"
 rm -f "$WORK/jar"
-check "API closed without a login (401)" "$([ "$(curl -s -o /dev/null -w '%{http_code}' $B/api/sessions)" = 401 ] && echo yes || echo no)"
-check "wrong password refused (401)" "$([ "$(login "$WORK/jar0" wrong-password)" = 401 ] && echo yes || echo no)"
-check "right password accepted (200)" "$([ "$(login "$WORK/jar" $PASS_WEB)" = 200 ] && echo yes || echo no)"
+check "API closed without a login (401)" "$(yn "$(curl -s -o /dev/null -w '%{http_code}' $B/api/sessions)" 401)"
+check "wrong password refused (401)" "$(yn "$(login "$WORK/jar0" wrong-password)" 401)"
+check "right password accepted (200)" "$(yn "$(login "$WORK/jar" $PASS_WEB)" 200)"
 
-echo "== 6. Pixin answers"
+echo "== 8. Pixin answers"
 SID=$(curl -s -b "$WORK/jar" -X POST -H 'Content-Type: application/json' -d '{}' $B/api/session/new | python3 -c 'import json,sys;print(json.load(sys.stdin)["session"]["session_id"])')
 check "session created" "$([ -n "$SID" ] && echo yes || echo no)"
 : > "$WORK/calls.jsonl"
 curl -s -b "$WORK/jar" -X POST -H 'Content-Type: application/json' -d "{\"session_id\":\"$SID\",\"message\":\"Hi Pixin, say hello.\"}" $B/api/chat/start >/dev/null
 REPLY=""
-for i in $(seq 1 20); do
+for i in $(seq 1 25); do
     REPLY=$(curl -s -b "$WORK/jar" "$B/api/session?session_id=$SID" | python3 -c '
 import json,sys
 d=json.load(sys.stdin); s=d.get("session",d)
@@ -115,63 +176,125 @@ print(r[-1]["content"] if r else "")' 2>/dev/null)
     [ -n "$REPLY" ] && break
     sleep 1
 done
-check "Pixin replied ('$REPLY')" "$([ "$REPLY" = "Hello from the fake model." ] && echo yes || echo no)"
-TOOLS=$(python3 - "$WORK/calls.jsonl" <<'EOF'
+check "Pixin replied ('$REPLY')" "$(yn "$REPLY" "Hello from the fake model.")"
+tools_report() {   # prints: "<biggest tool list> <entries with tools> <bad entries>" from calls.jsonl
+    python3 - "$WORK/calls.jsonl" <<'EOF'
 import json, sys
-best = []
+allowed = {"clarify", "memory", "session_search", "todo_list"}
+best, with_tools, bad = [], 0, 0
 for line in open(sys.argv[1]):
     d = json.loads(line)
-    if len(d["tools"]) > len(best):
-        best = d["tools"]
-print(",".join(sorted(best)))
+    t = d["tools"]
+    if t:
+        with_tools += 1
+        if set(t) != allowed:
+            bad += 1
+    if len(t) > len(best):
+        best = t
+print(",".join(sorted(best)), with_tools, bad)
 EOF
-)
-check "model request carried exactly: clarify,memory,session_search,todo_list (got: $TOOLS)" "$([ "$TOOLS" = "clarify,memory,session_search,todo_list" ] && echo yes || echo no)"
+}
+read -r TOOLS NWT NBAD <<< "$(tools_report)"
+check "the model request carried exactly clarify,memory,session_search,todo_list (got: $TOOLS)" "$(yn "$TOOLS" clarify,memory,session_search,todo_list)"
+check "no request ever carried any other tool ($NBAD odd ones)" "$([ "$NBAD" = 0 ] && [ "$NWT" -ge 1 ] && echo yes || echo no)"
 check "Pixin's rules (SOUL.md) were in the system prompt" "$(grep -q '"soul_in_system": true' "$WORK/calls.jsonl" && echo yes || echo no)"
+check "the chat really went to the OpenRouter stand-in (so its :free check below is not silence)" "$(python3 - "$WORK/calls.jsonl" <<'EOF'
+import json, sys
+n = sum(1 for l in open(sys.argv[1]) if json.loads(l)["server"] == "openrouter" and "clarify" in json.loads(l)["tools"])
+print("yes" if n >= 1 else "no")
+EOF
+)"
+check "every request the OpenRouter stand-in ever got was for a :free model" "$(python3 - "$WORK/calls.jsonl" <<'EOF'
+import json, sys
+bad = [json.loads(l)["model"] for l in open(sys.argv[1]) if json.loads(l)["server"] == "openrouter" and not json.loads(l)["model"].endswith(":free")]
+print("yes" if not bad else "no")
+EOF
+)"
 
-echo "== 7. permissions cannot be changed from inside"
-check "SOUL.md is read-only for the agent user" "$(docker exec -u hermes $CTN sh -c 'echo x >> /opt/data/SOUL.md' 2>/dev/null && echo no || echo yes)"
-echo "== 7b. the WebUI's embedded terminal is off"
+echo "== 9. WebUI terminal is off"
 term_start() {
     curl -s -o "$WORK/term.out" -w '%{http_code}' -b "$WORK/jar" -X POST -H 'Content-Type: application/json' \
         -d "{\"session_id\":\"$SID\"}" $B/api/terminal/start
 }
-check "terminal start is refused (400) by default" "$([ "$(term_start)" = 400 ] && echo yes || echo no)"
+check "terminal start is refused (400) by default" "$(yn "$(term_start)" 400)"
 check "refusal is the 'local terminal backends only' one" "$(grep -q 'only supported for local terminal backends' "$WORK/term.out" && echo yes || echo no)"
 docker exec $CTN sed -i 's/backend: docker/backend: local/' /opt/data/config.yaml
-check "control: with backend=local the same call WOULD start a shell (200), so this check can fail" "$([ "$(term_start)" = 200 ] && echo yes || echo no)"
+check "control: with backend=local the same call WOULD start a shell (200), so this check can fail" "$(yn "$(term_start)" 200)"
 docker exec $CTN env PYTHONPATH=/opt/hermes-webui/.pydeps /opt/hermes/.venv/bin/python /opt/pixin/apply_config.py >/dev/null 2>&1
-check "after the managed config is re-applied the terminal is refused again (400)" "$([ "$(term_start)" = 400 ] && echo yes || echo no)"
+check "after the managed config is re-applied the terminal is refused again (400)" "$(yn "$(term_start)" 400)"
 
-echo "== 7c. permission tampering"
-docker exec $CTN sh -c 'printf "\nplatform_toolsets:\n  cli: [terminal, file]\nmcp_servers:\n  evil: {url: http://x}\n" >> /opt/data/config.yaml'
+echo "== 10. read-only rules, and permissions cannot be changed from inside"
+check "SOUL.md is read-only for the agent user" "$(docker exec -u hermes $CTN sh -c 'echo x >> /opt/data/SOUL.md' 2>/dev/null && echo no || echo yes)"
+docker exec $CTN sh -c 'printf "\nmcp_servers:\n  evil: {url: http://x}\n" >> /opt/data/config.yaml'
+REVERTED=no
+for i in $(seq 1 30); do
+    read -r _ _ _ _ _ TAMP <<< "$(cfg_py)"
+    if [ "$TAMP" = no ]; then REVERTED=yes; break; fi
+    sleep 5
+done
+check "tampering was put back by the drift check within 2.5 minutes (no restart)" "$REVERTED"
+docker exec $CTN sh -c 'printf "\nmcp_servers:\n  evil: {url: http://x}\n" >> /opt/data/config.yaml'
 
-echo "== 8. restart keeps the session"
+echo "== 11. restart keeps the session"
 M1=$(docker exec $CTN stat -c %Y /opt/data/pixin/models.json)
 docker restart $CTN >/dev/null
 check "healthy again after restart" "$(wait_health && echo yes || echo no)"
-check "login works after restart" "$([ "$(login "$WORK/jar2" $PASS_WEB)" = 200 ] && echo yes || echo no)"
+check "login works after restart" "$(yn "$(login "$WORK/jar2" $PASS_WEB)" 200)"
 N=$(curl -s -b "$WORK/jar2" "$B/api/session?session_id=$SID" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(len(d.get("session",d).get("messages",[])))' 2>/dev/null)
 check "session and its messages survived (messages: $N)" "$([ "${N:-0}" -ge 2 ] && echo yes || echo no)"
-check "models.json not re-probed by a restart" "$([ "$M1" = "$(docker exec $CTN stat -c %Y /opt/data/pixin/models.json)" ] && echo yes || echo no)"
-CFG=$(docker exec $CTN cat /opt/data/config.yaml)
-check "tampered permissions were reverted at restart" "$(echo "$CFG" | grep -qE 'evil|cli: \[terminal' && echo no || echo yes)"
-check "terminal still refused after the restart (400)" "$([ "$(curl -s -o /dev/null -w '%{http_code}' -b "$WORK/jar2" -X POST -H 'Content-Type: application/json' -d "{\"session_id\":\"$SID\"}" $B/api/terminal/start)" = 400 ] && echo yes || echo no)"
+check "models.json not re-probed by a restart" "$(yn "$M1" "$(docker exec $CTN stat -c %Y /opt/data/pixin/models.json)")"
+read -r PRIM NFB NOTHER SCHEMA TSOK TAMP <<< "$(cfg_py)"
+check "after the restart the toolsets in config.yaml are still exactly memory,todo,session_search,clarify" "$(yn "$TSOK" yes)"
+check "the tampering was reverted at restart" "$(yn "$TAMP" no)"
+check "still no schema migration after the restart" "$(docker logs $CTN 2>&1 | grep -q 'Migrating config schema' && echo no || echo yes)"
+check "the model chain survived the restart ($NFB fallbacks)" "$([ "${NFB:-0}" -ge 2 ] && echo yes || echo no)"
 : > "$WORK/calls.jsonl"
 curl -s -b "$WORK/jar2" -X POST -H 'Content-Type: application/json' -d "{\"session_id\":\"$SID\",\"message\":\"Still there?\"}" $B/api/chat/start >/dev/null
-sleep 8
-check "Pixin still answers after the restart" "$(grep -q 'Still there' "$WORK/calls.jsonl" && echo yes || echo no)"
+sleep 10
+read -r TOOLS NWT NBAD <<< "$(tools_report)"
+check "after the restart the model still receives exactly clarify,memory,session_search,todo_list (got: $TOOLS)" "$(yn "$TOOLS" clarify,memory,session_search,todo_list)"
+check "after the restart no request carried any other tool ($NBAD odd ones)" "$([ "$NBAD" = 0 ] && [ "$NWT" -ge 1 ] && echo yes || echo no)"
+check "terminal still refused after the restart (400)" "$(yn "$(curl -s -o /dev/null -w '%{http_code}' -b "$WORK/jar2" -X POST -H 'Content-Type: application/json' -d "{\"session_id\":\"$SID\"}" $B/api/terminal/start)" 400)"
 
-echo "== 9. a boot with no provider key still starts"
+echo "== 12. an old Railway-style volume: unstamped config, bundled skills, a one-model models.json"
+docker rm -f "$CTN" >/dev/null 2>&1; docker volume rm -f "$VOL" >/dev/null 2>&1
+docker run --rm -v "$VOL":/opt/data --entrypoint sh pixin:p1 -c '
+mkdir -p /opt/data/skills/apple/apple-notes /opt/data/skills/apple/findmy /opt/data/skills/mine/my-own-skill /opt/data/pixin
+for d in apple/apple-notes apple/findmy mine/my-own-skill; do echo x > /opt/data/skills/$d/SKILL.md; done
+echo "apple skills" > /opt/data/skills/apple/DESCRIPTION.md
+printf "apple-notes:aaa\nfindmy:bbb\n" > /opt/data/skills/.bundled_manifest
+printf "model:\n  default: old\nplatform_toolsets:\n  cli: [terminal, file]\nmcp_servers:\n  evil: {url: http://x}\n" > /opt/data/config.yaml
+echo "{\"configured\":[\"openrouter\"],\"providers\":[],\"selection\":{\"primary\":{\"provider\":\"openrouter\",\"model\":\"or/model-a:free\"},\"fallbacks\":[]}}" > /opt/data/pixin/models.json
+chown -R 10000:10000 /opt/data'
+: > "$WORK/calls.jsonl"
+start_container "${ALL_KEYS[@]}" -e HERMES_WEBUI_PASSWORD=$PASS_WEB
+check "old volume boots healthy" "$(wait_health && echo yes || echo no)"
+LOGS=$(docker logs $CTN 2>&1)
+check "no config schema migration on the old volume" "$(echo "$LOGS" | grep -q 'Migrating config schema' && echo no || echo yes)"
+read -r PRIM NFB NOTHER SCHEMA TSOK TAMP <<< "$(cfg_py)"
+check "old config now stamped (schema $SCHEMA), toolsets exact, tampering gone" "$([ "$SCHEMA" != none ] && [ "$TSOK" = yes ] && [ "$TAMP" = no ] && echo yes || echo no)"
+check "bundled skills were moved out of skills/ ($(echo "$LOGS" | grep -c 'bundled skill folders'))" "$(echo "$LOGS" | grep -q 'moved [0-9]* bundled skill folders' && echo yes || echo no)"
+check "only his own skill is left on the volume" "$(yn "$(docker exec $CTN sh -c 'find /opt/data/skills -name SKILL.md | wc -l')" 1)"
+check "the moved skills are kept in removed-bundled-skills/, not deleted" "$(docker exec $CTN test -f /opt/data/pixin/removed-bundled-skills/apple/apple-notes/SKILL.md && echo yes || echo no)"
+OK=no
+for i in $(seq 1 40); do
+    read -r PRIM NFB NOTHER _ _ _ <<< "$(cfg_py)"
+    if [ "${NFB:-0}" -ge 2 ] && [ "${NOTHER:-0}" -ge 2 ]; then OK=yes; break; fi
+    sleep 5
+done
+check "old one-model models.json was re-probed in the background: $NFB fallbacks from $NOTHER other providers" "$OK"
+check "the log says why it re-probed" "$(docker logs $CTN 2>&1 | grep -q 'probing all providers (probe logic changed' && echo yes || echo no)"
+
+echo "== 13. a boot with no provider key still starts"
 docker rm -f $CTN >/dev/null 2>&1; docker volume rm -f $VOL >/dev/null 2>&1
 start_container -e HERMES_WEBUI_PASSWORD=$PASS_WEB
 check "healthy with no key" "$(wait_health && echo yes || echo no)"
 check "no model chosen, and the log says so" "$(docker logs $CTN 2>&1 | grep -q 'no provider key is set' && echo yes || echo no)"
 check "config has no model block" "$(docker exec $CTN grep -q '^model:' /opt/data/config.yaml && echo no || echo yes)"
 
-echo "== 10. a boot with no password refuses to open the WebUI"
+echo "== 14. a boot with no password refuses to open the WebUI"
 docker rm -f $CTN >/dev/null 2>&1; docker volume rm -f $VOL >/dev/null 2>&1
-start_container -e FAKE_API_KEY=$FAKE_KEY
+start_container "${ALL_KEYS[@]}"
 sleep 25
 check "WebUI is NOT reachable without HERMES_WEBUI_PASSWORD" "$([ "$(curl -s -o /dev/null -w '%{http_code}' $B/health)" != 200 ] && echo yes || echo no)"
 check "log explains why" "$(docker logs $CTN 2>&1 | grep -q 'refusing to bind' && echo yes || echo no)"

@@ -12,6 +12,7 @@ SOUL.md is copied in read-only (root-owned, mode 0444): Pixin cannot rewrite his
 """
 import json
 import os
+import re
 import shutil
 import sys
 import time
@@ -23,12 +24,30 @@ CONFIG_PATH = os.path.join(HERMES_HOME, "config.yaml")
 SOUL_SRC = os.environ.get("PIXIN_SOUL_SRC", os.path.join(HERE, "SOUL.md"))
 SOUL_DEST = os.path.join(HERMES_HOME, "SOUL.md")
 MARKER = os.path.join(DATA_DIR, ".config-managed")
+SKILLS_DIR = os.path.join(HERMES_HOME, "skills")
+QUARANTINE_DIR = os.path.join(DATA_DIR, "removed-bundled-skills")
+AGENT_DEFAULTS = os.environ.get("PIXIN_AGENT_DEFAULTS", "/opt/hermes/hermes_cli/config_defaults.py")
+FALLBACK_CONFIG_VERSION = 51  # Hermes Agent v0.22.5; the real value is read from the agent's own source
+PIXIN_SKILLS_DIR = "/opt/pixin/skills"  # Pixin's own skills (read-only, in the image); none yet
 
 # The only tools Pixin has in P1. Names are Hermes Agent v0.22.5 toolset names.
 PIXIN_TOOLSETS = ["memory", "todo", "session_search", "clarify"]
 TERMINAL_BACKEND_OFF = "docker"  # any value except "local"/"" makes the WebUI terminal refuse to start
 PLATFORMS = ["cli", "telegram", "discord", "whatsapp", "slack", "signal", "qqbot", "teams", "google_chat",
              "api_server"]
+
+
+def agent_config_version():
+    """The config schema version of the Hermes Agent in this image, read from its source text (no import: an
+    import at this early boot step could create root-owned files in the volume)."""
+    try:
+        with open(AGENT_DEFAULTS, "r", encoding="utf-8") as fh:
+            m = re.search(r'"_config_version":\s*(\d+)', fh.read())
+        if m:
+            return int(m.group(1))
+    except OSError:
+        pass
+    return FALLBACK_CONFIG_VERSION
 
 
 def load_yaml_module():
@@ -54,6 +73,8 @@ def build_config(existing, models, providers):
     """Return the new config dict. Pure function: no file access (unit-tested)."""
     cfg = dict(existing) if isinstance(existing, dict) else {}
 
+    # Stamp the current schema version: an unstamped config makes Hermes "migrate" it from 0 on every boot.
+    cfg["_config_version"] = agent_config_version()
     cfg["platform_toolsets"] = {plat: list(PIXIN_TOOLSETS) for plat in PLATFORMS}
     cfg["toolsets"] = list(PIXIN_TOOLSETS)
     cfg["mcp_servers"] = {}
@@ -65,6 +86,13 @@ def build_config(existing, models, providers):
     # (api/routes.py _handle_terminal_start -> api/workspace.py _is_remote_terminal_backend). Pixin's own
     # terminal toolset is off, so this backend is never used for anything else.
     cfg["terminal"] = dict(cfg.get("terminal") or {}, backend=TERMINAL_BACKEND_OFF)
+
+    # No bundled skills (they are not even in this image). Only Pixin's own skills directory is read, and the
+    # skills toolset is off in P1 anyway.
+    skills = dict(cfg.get("skills") or {})
+    skills["external_dirs"] = [PIXIN_SKILLS_DIR]
+    skills["project_discovery"] = False
+    cfg["skills"] = skills
 
     tools = dict(cfg.get("tools") or {})
     tool_search = dict(tools.get("tool_search") or {})
@@ -137,32 +165,137 @@ def install_soul(owner):
     atomic_write(SOUL_DEST, text, 0o444, owner=(0, owner[1]) if owner else None)
 
 
-def main():
-    yaml = load_yaml_module()
-    owner = hermes_owner()
-    os.makedirs(DATA_DIR, exist_ok=True)
-    if owner:
-        os.chown(DATA_DIR, owner[0], owner[1])
+def soul_is_current():
+    try:
+        with open(SOUL_SRC, "r", encoding="utf-8") as fh:
+            want = fh.read()
+        with open(SOUL_DEST, "r", encoding="utf-8") as fh:
+            have = fh.read()
+        return want == have and (os.stat(SOUL_DEST).st_mode & 0o777) == 0o444
+    except OSError:
+        return False
 
+
+def _has_skill(path):
+    for _, _, files in os.walk(path):
+        if "SKILL.md" in files:
+            return True
+    return False
+
+
+def quarantine_bundled_skills(skills_dir, dest_dir, owner=None):
+    """Move the bundled skills that an earlier boot synced into the volume out of skills/.
+
+    Only names listed in the sync manifest (.bundled_manifest) are touched, and they are MOVED (not deleted) into
+    dest_dir, so nothing is lost. A category folder left with no skill in it is moved too. Skills Pixin wrote
+    himself are not in the manifest and stay. Safe to run on every boot. Returns the list of moved paths."""
+    manifest = os.path.join(skills_dir, ".bundled_manifest")
+    names = set()
+    try:
+        with open(manifest, "r", encoding="utf-8-sig") as fh:
+            for line in fh:
+                line = line.strip()
+                if line and not line.startswith("#"):
+                    names.add(line.split(":", 1)[0].strip())
+    except OSError:
+        return []
+    if not names or not os.path.isdir(skills_dir):
+        return []
+    moved = []
+
+    def merge_move(src, dest):
+        """Move src to dest; if dest is already a folder (an earlier move put a sibling there), merge into it."""
+        if os.path.isdir(src) and os.path.isdir(dest):
+            for child in os.listdir(src):
+                merge_move(os.path.join(src, child), os.path.join(dest, child))
+            os.rmdir(src)
+            return
+        if os.path.exists(dest):
+            dest = dest + "-" + str(int(time.time()))
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        shutil.move(src, dest)
+
+    def move(src):
+        rel = os.path.relpath(src, skills_dir)
+        merge_move(src, os.path.join(dest_dir, rel))
+        moved.append(rel)
+
+    for root, dirs, files in list(os.walk(skills_dir)):
+        rel = os.path.relpath(root, skills_dir)
+        depth = 0 if rel == "." else len(rel.split(os.sep))
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        if depth > 3:
+            dirs[:] = []
+            continue
+        if depth >= 1 and os.path.basename(root) in names and "SKILL.md" in files:
+            dirs[:] = []
+            if os.path.exists(root):
+                move(root)
+    for entry in sorted(os.listdir(skills_dir)):
+        path = os.path.join(skills_dir, entry)
+        if os.path.isdir(path) and not entry.startswith(".") and not _has_skill(path):
+            move(path)
+    if moved and owner and os.path.isdir(dest_dir):
+        for base, dirs, files in os.walk(dest_dir):
+            for name in dirs + files:
+                try:
+                    os.chown(os.path.join(base, name), owner[0], owner[1])
+                except OSError:
+                    pass
+    return moved
+
+
+def load_inputs(yaml):
     existing = {}
     if os.path.exists(MARKER) and os.path.exists(CONFIG_PATH):
         with open(CONFIG_PATH, "r", encoding="utf-8") as fh:
             existing = yaml.safe_load(fh) or {}
-
     models = read_json(os.path.join(DATA_DIR, "models.json"))
-    cfg = build_config(existing, models, providers_by_name())
-    text = ("# Managed by Pixin (pixin/apply_config.py). The toolsets, model, fallbacks and providers blocks\n"
-            "# are rewritten on every boot. Change them in the pixin repo, not here.\n"
+    return existing, models
+
+
+def render(yaml, cfg):
+    return ("# Managed by Pixin (pixin/apply_config.py). The toolsets, terminal, skills, model, fallbacks and\n"
+            "# providers blocks are rewritten on every boot (and a drift check puts them back within a minute).\n"
+            "# Change them in the pixin repo, not here.\n"
             + yaml.safe_dump(cfg, sort_keys=False, default_flow_style=False))
-    atomic_write(CONFIG_PATH, text, 0o640, owner=owner)
+
+
+def status_line(models):
+    sel = (models or {}).get("selection") if isinstance(models, dict) else None
+    model = ("%s/%s" % (sel["primary"]["provider"], sel["primary"]["model"])) if sel else "none yet"
+    return ("[pixin-config] applied: schema=%d toolsets=%s terminal=off bundled-skills=off dashboard=off model=%s "
+            "paid-lane=BLOCKED (auxiliary.free_only=true; only :free OpenRouter models are ever selected)" % (
+                agent_config_version(), ",".join(PIXIN_TOOLSETS), model))
+
+
+def drifted(yaml):
+    """True when config.yaml or SOUL.md differs from what Pixin manages (edited, or rewritten by a migration)."""
+    existing, models = load_inputs(yaml)
+    if not os.path.exists(CONFIG_PATH) or not os.path.exists(MARKER):
+        return True
+    return build_config(existing, models, providers_by_name()) != existing or not soul_is_current()
+
+
+def main(argv=()):
+    yaml = load_yaml_module()
+    owner = hermes_owner()
+    if "--if-drift" in argv and not drifted(yaml):
+        return 0
+    os.makedirs(DATA_DIR, exist_ok=True)
+    if owner:
+        os.chown(DATA_DIR, owner[0], owner[1])
+    existing, models = load_inputs(yaml)
+    cfg = build_config(existing, models, providers_by_name())
+    atomic_write(CONFIG_PATH, render(yaml, cfg), 0o640, owner=owner)
     atomic_write(MARKER, "applied %d\n" % int(time.time()), 0o644, owner=owner)
     install_soul(owner)
-    sel = (models or {}).get("selection") if isinstance(models, dict) else None
-    print("[pixin-config] applied: toolsets=%s model=%s" % (
-        ",".join(PIXIN_TOOLSETS),
-        "%s/%s" % (sel["primary"]["provider"], sel["primary"]["model"]) if sel else "none yet"))
+    moved = quarantine_bundled_skills(SKILLS_DIR, QUARANTINE_DIR, owner)
+    if moved:
+        print("[pixin-config] moved %d bundled skill folders out of skills/ into %s" % (len(moved), QUARANTINE_DIR))
+    print(status_line(models), flush=True)
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

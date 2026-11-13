@@ -25,10 +25,13 @@ from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("PIXIN_DATA_DIR", "/opt/data/pixin")
+PROBE_VERSION = 2          # bump when the probe logic changes: an older models.json then counts as stale
 REPROBE_SECONDS = 6 * 3600
-TIER_SIZE = 6
+RETRY_SECONDS = 15 * 60    # a rate-limited / unfinished provider is probed again after this
 HARD_CHECKS = 6
 MIN_HARD_SCORE = 5
+MAX_FALLBACKS = 4
+TIER_NAMES = {0: "strong", 1: "good", 2: "last-resort"}
 
 
 def env_int(name, default, minimum=1):
@@ -40,7 +43,12 @@ def env_int(name, default, minimum=1):
 
 
 def timeout_s():
-    return env_int("PIXIN_PROBE_TIMEOUT_MS", 15000, 100) / 1000.0
+    # Pixin is not an interactive website: a slow answer is fine, a hung one is not
+    return env_int("PIXIN_PROBE_TIMEOUT_MS", 25000, 100) / 1000.0
+
+
+def provider_deadline_s():
+    return env_int("PIXIN_PROBE_PROVIDER_DEADLINE_S", 150, 5)
 
 
 # ---------------------------------------------------------------------------
@@ -361,10 +369,10 @@ def score_hard(reply):
 # Probe
 # ---------------------------------------------------------------------------
 
-def empty_result(provider, model):
-    return {"provider": provider, "model": model, "easyOk": False, "easyMs": 0, "hardTested": False,
+def empty_result(provider, kind, model):
+    return {"provider": provider, "kind": kind, "model": model, "easyOk": False, "easyMs": 0, "hardTested": False,
             "hardScore": 0, "hardOk": False, "hardFull": False, "hardMs": 0, "toolTested": False,
-            "toolOk": False, "fast": False, "strong": False}
+            "toolOk": False, "tier": None}
 
 
 def timed(fn):
@@ -375,10 +383,13 @@ def timed(fn):
         return None, int((time.time() - t0) * 1000), err
 
 
-def probe_provider(p, previous):
+def probe_provider(p, previous, now=None):
+    """Test one provider. Never raises. A rate-limit answer skips that model (a free tier often has no quota
+    for its newest model) and only two in a row stop the provider, which is then re-probed after RETRY_SECONDS."""
+    now = now or time.time()
     key = provider_key(p)
-    status = {"name": p["name"], "host": host_of(p), "configured": bool(key), "listed": 0, "tested": 0,
-              "calls": 0, "results": []}
+    status = {"name": p["name"], "kind": p["kind"], "host": host_of(p), "configured": bool(key), "listed": 0,
+              "tested": 0, "calls": 0, "results": []}
     if not key:
         return status
     prev_by_model = {r["model"]: r for r in (previous or {}).get("results", [])}
@@ -388,133 +399,243 @@ def probe_provider(p, previous):
         status["error"] = "model list: " + err.cls
         if err.detail:
             status["detail"] = err.detail
+        if err.cls in ("http-429", "http-auth", "timeout", "network", "http-5xx"):
+            status["retryAt"] = int(now + RETRY_SECONDS)   # a transient problem, or a key fixed since
         status["results"] = [dict(r, carried=True) for r in (previous or {}).get("results", [])]
         return status
     status["listed"] = len(models)
-    candidates = pick_candidates(p, models, env_int("PIXIN_PROBE_MAX_PER_PROVIDER", 6))
+    candidates = pick_candidates(p, models, env_int("PIXIN_PROBE_MAX_PER_PROVIDER", 8))
     budget = int(p.get("maxTestCalls") or 10 ** 9)
-    if budget != 10 ** 9:
-        fresh = [m for m in candidates if m["id"] not in prev_by_model]
-        seen = [m for m in candidates if m["id"] in prev_by_model]
-        candidates = fresh + seen
+    # models never tested (or only rate-limited last time) go first, so repeated runs finish the list
+    fresh = [m for m in candidates if m["id"] not in prev_by_model or prev_by_model[m["id"]].get("error") == "http-429"]
+    seen = [m for m in candidates if m not in fresh]
+    candidates = fresh + seen
     candidate_ids = {m["id"] for m in candidates}
-    stopped_early = False
+    deadline = time.time() + provider_deadline_s()
+    unfinished = None
+    c429 = 0
 
     def spend():
-        nonlocal stopped_early
         if status["calls"] >= budget:
-            stopped_early = True
             return False
         status["calls"] += 1
         return True
 
+    def first_detail(err):
+        if err.detail and "detail" not in status:
+            status["detail"] = err.detail
+
     for m in candidates:
-        if stopped_early:
+        if time.time() > deadline:
+            unfinished = "time limit of %ds for this provider reached" % provider_deadline_s()
             break
-        r = empty_result(p["name"], m["id"])
+        r = empty_result(p["name"], p["kind"], m["id"])
         if not spend():
+            unfinished = "call limit of %d reached" % budget
             break
-        val, ms, err = timed(lambda: chat(p, key, m["id"], EASY_PROMPT, 200))
+        val, ms, err = timed(lambda: chat(p, key, m["id"], EASY_PROMPT, 512))
         r["easyMs"] = ms
-        if err:
-            if err.cls == "http-429":
-                status["error"] = err.cls
-                if err.detail:
-                    status["detail"] = err.detail
-                break
+        if err is None:
+            c429 = 0
+            r["easyOk"] = score_easy(val)
+            if not r["easyOk"]:
+                r["error"] = "wrong-answer"
+        else:
             r["error"] = err.cls
             if err.detail:
                 r["detail"] = err.detail
-            status["results"].append(r)
-            status["tested"] += 1
+            first_detail(err)
+            if err.cls == "http-429":
+                c429 += 1
             if err.cls == "http-auth":
                 status["error"] = err.cls
-                break
-            continue
-        r["easyOk"] = score_easy(val)
-        if not r["easyOk"]:
-            r["error"] = "wrong-answer"
-            status["results"].append(r)
-            status["tested"] += 1
-            continue
-        if not spend():
-            status["results"].append(r)
-            status["tested"] += 1
-            break
-        val, ms, err = timed(lambda: chat(p, key, m["id"], HARD_PROMPT, 300))
-        r["hardMs"] = ms
-        if err:
-            if err.cls == "http-429":
-                status["error"] = err.cls
+                status["retryAt"] = int(now + RETRY_SECONDS)
                 status["results"].append(r)
                 status["tested"] += 1
                 break
-            r["error"] = err.cls
+        if err is not None and err.cls == "http-429":
+            status["results"].append(r)
+            status["tested"] += 1
+            if c429 >= 2:
+                status["error"] = "http-429"
+                status["retryAt"] = int(now + RETRY_SECONDS)
+                break
+            continue
+        if not r["easyOk"]:
             status["results"].append(r)
             status["tested"] += 1
             continue
-        r["hardTested"] = True
-        r["hardScore"] = score_hard(val)
-        r["hardOk"] = r["hardScore"] >= MIN_HARD_SCORE
-        r["hardFull"] = r["hardScore"] >= HARD_CHECKS
-        if not r["hardOk"]:
-            r["error"] = "weak-answer"
-        elif p["kind"] == "openai":
-            # Pixin uses tools, so an openai-style model must be able to call one
-            if spend():
-                val, _, err = timed(lambda: chat(p, key, m["id"], TOOL_PROMPT, 200, tools=TOOLS))
-                r["toolTested"] = err is None
-                r["toolOk"] = bool(val and "save_note" in val["tool_calls"])
-                if err and err.cls == "http-429":
-                    status["error"] = err.cls
+
+        if not spend():
+            unfinished = "call limit of %d reached" % budget
+            status["results"].append(r)
+            status["tested"] += 1
+            break
+        val, ms, err = timed(lambda: chat(p, key, m["id"], HARD_PROMPT, 768))
+        r["hardMs"] = ms
+        if err is None:
+            c429 = 0
+            r["hardTested"] = True
+            r["hardScore"] = score_hard(val)
+            r["hardOk"] = r["hardScore"] >= MIN_HARD_SCORE
+            r["hardFull"] = r["hardScore"] >= HARD_CHECKS
+            if not r["hardOk"]:
+                r["error"] = "weak-answer"
+        else:
+            r["error"] = err.cls
+            first_detail(err)
+            if err.cls == "http-429":
+                c429 += 1
+                if c429 >= 2:
+                    status["error"] = "http-429"
+                    status["retryAt"] = int(now + RETRY_SECONDS)
+
+        # Pixin uses tools, so an openai-style model must show it can call one (a weak hard-test score is
+        # still worth knowing: the model may serve as a last resort)
+        if p["kind"] == "openai" and (err is None or err.cls != "http-429") and spend():
+            val, _, terr = timed(lambda: chat(p, key, m["id"], TOOL_PROMPT, 512, tools=TOOLS))
+            if terr is None:
+                r["toolTested"] = True
+                r["toolOk"] = "save_note" in val["tool_calls"]
+            elif terr.cls == "http-429":
+                c429 += 1
         status["results"].append(r)
         status["tested"] += 1
         if status.get("error") == "http-429":
             break
+
     done = {r["model"] for r in status["results"]}
     for mid, old in prev_by_model.items():
-        if mid not in done and (mid in candidate_ids or status.get("error") == "http-429"):
+        if mid not in done and old.get("error") != "http-429" and (mid in candidate_ids or status.get("error") == "http-429"):
             status["results"].append(dict(old, carried=True))
-    if stopped_early and "error" not in status:
-        status["note"] = "call limit of %d reached; the rest is tested next time" % budget
+    if unfinished and "error" not in status:
+        status["note"] = unfinished + "; the rest is tested on the next pass"
+        status["retryAt"] = int(now + RETRY_SECONDS)
+    for r in status["results"]:
+        r["tier"] = tier_of(r)
     return status
 
 
-def rank(providers):
-    allr = [r for p in providers for r in p["results"]]
-    fast_max = env_int("PIXIN_FAST_MAX_MS", 6000, 100)
-    strong_max = env_int("PIXIN_STRONG_MAX_MS", 8000, 100)
-    fast = sorted([r for r in allr if r["easyOk"] and (not r["hardTested"] or r["hardOk"]) and r["easyMs"] <= fast_max],
-                  key=lambda r: r["easyMs"])[:TIER_SIZE]
-    strong = sorted([r for r in allr if r["hardTested"] and r["hardFull"] and r["hardMs"] <= strong_max],
-                    key=lambda r: r["hardMs"])[:TIER_SIZE]
-    for r in allr:
-        r["fast"] = any(f is r for f in fast)
-        r["strong"] = any(s is r for s in strong)
-    brief = lambda lst, k: [{"provider": r["provider"], "model": r["model"], "ms": r[k]} for r in lst]
-    return brief(fast, "easyMs"), brief(strong, "hardMs"), allr
+def tool_ok(r):
+    # a Gemini model is accepted without the tool test: its tool path is the agent's own
+    return bool(r.get("toolOk")) or r.get("kind") == "gemini"
 
 
-def choose(strong, fast, all_results, max_fallbacks=4):
-    """One primary and a short fallback list. Strong (6/6) first, then fast. An openai-style model must
-    have passed the tool-calling test; a Gemini model is accepted without it (its tool path is the agent's own)."""
-    by_key = {(r["provider"], r["model"]): r for r in all_results}
-
-    def usable(entry):
-        r = by_key[(entry["provider"], entry["model"])]
-        return bool(r["toolOk"]) or r["provider"] == "gemini"
-
-    ordered, seen = [], set()
-    for entry in list(strong) + list(fast):
-        k = (entry["provider"], entry["model"])
-        if k in seen:
-            continue
-        seen.add(k)
-        if usable(entry):
-            ordered.append({"provider": entry["provider"], "model": entry["model"]})
-    if not ordered:
+def tier_of(r):
+    """0 strong (6/6 on the hard canary + tools), 1 good (5/6 + tools), 2 last resort (easy canary + tools)."""
+    if not r.get("easyOk") or not tool_ok(r):
         return None
-    return {"primary": ordered[0], "fallbacks": ordered[1: 1 + max_fallbacks]}
+    if r.get("hardFull"):
+        return 0
+    if r.get("hardOk"):
+        return 1
+    return 2
+
+
+def sort_key(r):
+    # quality first, speed only as the tie-break (Pixin is not an interactive website)
+    return (r["tier"], -r.get("hardScore", 0), r.get("hardMs") or r.get("easyMs") or 0)
+
+
+def choose(statuses, max_fallbacks=MAX_FALLBACKS):
+    """One primary and fallbacks that spread across providers: the best model of every OTHER provider first,
+    then the next best of each, up to max_fallbacks. Returns None when nothing is usable."""
+    per_provider = {}
+    for st in statuses:
+        usable = sorted([r for r in st["results"] if r.get("tier") is not None], key=sort_key)
+        if usable:
+            per_provider[st["name"]] = usable
+    if not per_provider:
+        return None
+    ranked = sorted(per_provider.items(), key=lambda kv: sort_key(kv[1][0]))
+    primary_provider, primary_list = ranked[0]
+    primary = primary_list[0]
+    fallbacks = []
+    queues = [(name, list(lst)) for name, lst in ranked]
+    queues[0][1].pop(0)  # the primary itself
+    # round 1: the best model of every OTHER provider. Later rounds fill up, again other providers first.
+    order = queues[1:] + queues[:1]
+    while len(fallbacks) < max_fallbacks and any(q for _, q in order):
+        for name, q in order:
+            if len(fallbacks) >= max_fallbacks:
+                break
+            if q:
+                fallbacks.append(q.pop(0))
+    brief = lambda r: {"provider": r["provider"], "model": r["model"], "tier": TIER_NAMES[r["tier"]]}
+    return {"primary": brief(primary), "fallbacks": [brief(r) for r in fallbacks]}
+
+
+# ---------------------------------------------------------------------------
+# What happened, in words (this is the line the owner reads in the Railway logs)
+# ---------------------------------------------------------------------------
+
+def provider_line(st):
+    if not st.get("configured"):
+        return "%s: no key set" % st["name"]
+    res = st.get("results", [])
+    passed = sum(1 for r in res if r.get("easyOk"))
+    toolok = sum(1 for r in res if tool_ok(r) and r.get("easyOk"))
+    usable = sum(1 for r in res if r.get("tier") is not None)
+    errs = {}
+    for r in res:
+        if r.get("error"):
+            errs[r["error"]] = errs.get(r["error"], 0) + 1
+    parts = ["%s: listed=%d tested=%d passed=%d tool_ok=%d usable=%d calls=%d" % (
+        st["name"], st.get("listed", 0), st.get("tested", 0), passed, toolok, usable, st.get("calls", 0))]
+    if errs:
+        parts.append("failures: " + ", ".join("%s x%d" % (k, v) for k, v in sorted(errs.items())))
+    if st.get("error"):
+        parts.append("stopped: " + st["error"])
+    if st.get("note"):
+        parts.append(st["note"])
+    if st.get("detail"):
+        parts.append("provider said: " + st["detail"])
+    return " | ".join(parts)
+
+
+def exclusion_reason(st):
+    if not st.get("configured"):
+        return "no key set"
+    if st.get("error", "").startswith("model list"):
+        return "could not list models (%s)%s" % (st["error"].split(": ", 1)[1],
+                                                 ": " + st["detail"] if st.get("detail") else "")
+    if st.get("listed", 0) == 0:
+        return "listed no models"
+    if not st.get("results"):
+        return "no model could be tested%s" % (" (" + st["error"] + ")" if st.get("error") else "")
+    errs = {}
+    for r in st["results"]:
+        k = r.get("error") or ("no tool call" if r.get("easyOk") and not tool_ok(r) else "unknown")
+        errs[k] = errs.get(k, 0) + 1
+    return "no model passed (" + ", ".join("%s x%d" % kv for kv in sorted(errs.items())) + ")"
+
+
+def report(result):
+    """Log lines for one finished probe. Returns the list of lines (also printed)."""
+    lines = []
+    for st in result["providers"]:
+        lines.append("[pixin-probe] " + provider_line(st))
+    sel = result.get("selection")
+    if sel:
+        chain = [sel["primary"]] + sel["fallbacks"]
+        lines.append("[pixin-probe] done: primary=%s/%s (%s) fallbacks=%d providers_in_chain=%s" % (
+            sel["primary"]["provider"], sel["primary"]["model"], sel["primary"]["tier"], len(sel["fallbacks"]),
+            ",".join(sorted({c["provider"] for c in chain}))))
+        used = {c["provider"] for c in chain}
+        other = {f["provider"] for f in sel["fallbacks"]} - {sel["primary"]["provider"]}
+        if len(other) < 2:
+            lines.append("[pixin-probe] WARNING: fewer than 2 fallback providers besides the primary.")
+        for st in result["providers"]:
+            if st["name"] not in used:
+                lines.append("[pixin-probe] WARNING: %s is not in the chain: %s" % (st["name"], exclusion_reason(st)))
+    else:
+        lines.append("[pixin-probe] done: primary=NONE fallbacks=0")
+        for st in result["providers"]:
+            lines.append("[pixin-probe] WARNING: %s is not usable: %s" % (st["name"], exclusion_reason(st)))
+    lines.append("[pixin-probe] paid-model guard: OpenRouter candidates must end in :free and be priced at zero")
+    for line in lines:
+        print(line, flush=True)
+    return lines
 
 
 def load_providers():
@@ -546,28 +667,50 @@ def read_previous():
         return None
 
 
-def is_stale(providers, previous, now=None):
+def stale_plan(providers, previous, now=None):
+    """What to do: ("full", why), ("partial", [provider names]) or None when models.json is fresh."""
     now = now or time.time()
-    if not previous or not previous.get("selection"):
-        return True
+    if not previous:
+        return ("full", "no models.json yet")
+    if previous.get("probe_version") != PROBE_VERSION:
+        return ("full", "probe logic changed (v%s -> v%d)" % (previous.get("probe_version"), PROBE_VERSION))
     if now - previous.get("probed_at", 0) >= REPROBE_SECONDS:
-        return True
+        return ("full", "older than 6 hours")
     configured = sorted(p["name"] for p in providers if provider_key(p))
-    return configured != sorted(previous.get("configured", []))
+    if configured != sorted(previous.get("configured", [])):
+        return ("full", "the set of keys changed")
+    due = [st["name"] for st in previous.get("providers", [])
+           if st.get("retryAt") and st["retryAt"] <= now and st["name"] in configured]
+    if due:
+        return ("partial", due)
+    return None
 
 
-def run_probe():
+def run_probe(only=None, previous=None, now=None):
+    now = now or time.time()
     providers = load_providers()
-    previous = read_previous()
+    if previous is None:
+        previous = read_previous()
     prev_by_name = {p["name"]: p for p in (previous or {}).get("providers", [])}
-    with ThreadPoolExecutor(max_workers=max(1, len(providers))) as ex:
-        statuses = list(ex.map(lambda p: probe_provider(p, prev_by_name.get(p["name"])), providers))
-    fast, strong, allr = rank(statuses)
-    selection = choose(strong, fast, allr)
+    todo = [p for p in providers if only is None or p["name"] in only]
+    with ThreadPoolExecutor(max_workers=max(1, len(todo))) as ex:
+        fresh = list(ex.map(lambda p: probe_provider(p, prev_by_name.get(p["name"]), now), todo))
+    by_name = {st["name"]: st for st in fresh}
+    statuses = []
+    for p in providers:
+        if p["name"] in by_name:
+            statuses.append(by_name[p["name"]])
+        elif p["name"] in prev_by_name:
+            statuses.append(prev_by_name[p["name"]])
+    for st in statuses:
+        for r in st.get("results", []):
+            r["tier"] = tier_of(r)
     return {
-        "probed_at": int(time.time()),
+        "probe_version": PROBE_VERSION,
+        "probed_at": int(now) if only is None else int((previous or {}).get("probed_at", now)),
         "configured": sorted(p["name"] for p in providers if provider_key(p)),
-        "providers": statuses, "fast": fast, "strong": strong, "selection": selection,
+        "providers": statuses,
+        "selection": choose(statuses),
     }
 
 
@@ -583,20 +726,23 @@ def main(argv):
     force = "--force" in argv
     providers = load_providers()
     previous = read_previous()
-    if not force and not is_stale(providers, previous):
-        print("[pixin-probe] models.json is fresh; nothing to do")
+    plan = ("full", "forced") if force else stale_plan(providers, previous)
+    if plan is None:
+        print("[pixin-probe] models.json is fresh; nothing to do", flush=True)
         return 0
     if not any(provider_key(p) for p in providers):
-        print("[pixin-probe] no provider key is set; Pixin has no model until one is added")
-        write_result({"probed_at": int(time.time()), "configured": [], "providers": [], "fast": [], "strong": [],
-                      "selection": None})
+        print("[pixin-probe] no provider key is set; Pixin has no model until one is added", flush=True)
+        write_result({"probe_version": PROBE_VERSION, "probed_at": int(time.time()), "configured": [],
+                      "providers": [], "selection": None})
         return 0
-    result = run_probe()
+    if plan[0] == "full":
+        print("[pixin-probe] probing all providers (%s)" % plan[1], flush=True)
+        result = run_probe()
+    else:
+        print("[pixin-probe] re-probing %s (rate limit or unfinished last time)" % ", ".join(plan[1]), flush=True)
+        result = run_probe(only=plan[1], previous=previous)
     write_result(result)
-    sel = result["selection"]
-    print("[pixin-probe] done: primary=%s fallbacks=%d" % (
-        "%s/%s" % (sel["primary"]["provider"], sel["primary"]["model"]) if sel else "NONE",
-        len(sel["fallbacks"]) if sel else 0))
+    report(result)
     return 0
 
 
