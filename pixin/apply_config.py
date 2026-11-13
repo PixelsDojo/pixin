@@ -26,6 +26,7 @@ MARKER = os.path.join(DATA_DIR, ".config-managed")
 
 # The only tools Pixin has in P1. Names are Hermes Agent v0.22.5 toolset names.
 PIXIN_TOOLSETS = ["memory", "todo", "session_search", "clarify"]
+TERMINAL_BACKEND_OFF = "docker"  # any value except "local"/"" makes the WebUI terminal refuse to start
 PLATFORMS = ["cli", "telegram", "discord", "whatsapp", "slack", "signal", "qqbot", "teams", "google_chat",
              "api_server"]
 
@@ -58,6 +59,12 @@ def build_config(existing, models, providers):
     cfg["mcp_servers"] = {}
     cfg["memory"] = dict(cfg.get("memory") or {}, memory_enabled=True, user_profile_enabled=True)
     cfg["curator"] = dict(cfg.get("curator") or {}, enabled=False)
+
+    # Switch off the WebUI's embedded terminal. The pinned WebUI (01af020) refuses to start it, with HTTP 400 and
+    # no shell spawned, whenever terminal.backend is anything other than "local"
+    # (api/routes.py _handle_terminal_start -> api/workspace.py _is_remote_terminal_backend). Pixin's own
+    # terminal toolset is off, so this backend is never used for anything else.
+    cfg["terminal"] = dict(cfg.get("terminal") or {}, backend=TERMINAL_BACKEND_OFF)
 
     tools = dict(cfg.get("tools") or {})
     tool_search = dict(tools.get("tool_search") or {})

@@ -8,6 +8,7 @@
 # Checks: unit tests; the service starts and answers /health with NO TELEGRAM_* set; the model probe picked a
 # model; WebUI login (wrong password refused, right one accepted, API closed without a login); Pixin replies;
 # the model request carried exactly the four allowed tools and Pixin's rules; SOUL.md is read-only for the agent;
+# the WebUI's embedded terminal is refused (with a control proving the check can fail);
 # edits to permissions are reverted at restart; a restart keeps the session and does not re-probe; a boot with
 # no provider key still starts; a boot with no password refuses to open the WebUI.
 set -u
@@ -130,6 +131,19 @@ check "Pixin's rules (SOUL.md) were in the system prompt" "$(grep -q '"soul_in_s
 
 echo "== 7. permissions cannot be changed from inside"
 check "SOUL.md is read-only for the agent user" "$(docker exec -u hermes $CTN sh -c 'echo x >> /opt/data/SOUL.md' 2>/dev/null && echo no || echo yes)"
+echo "== 7b. the WebUI's embedded terminal is off"
+term_start() {
+    curl -s -o "$WORK/term.out" -w '%{http_code}' -b "$WORK/jar" -X POST -H 'Content-Type: application/json' \
+        -d "{\"session_id\":\"$SID\"}" $B/api/terminal/start
+}
+check "terminal start is refused (400) by default" "$([ "$(term_start)" = 400 ] && echo yes || echo no)"
+check "refusal is the 'local terminal backends only' one" "$(grep -q 'only supported for local terminal backends' "$WORK/term.out" && echo yes || echo no)"
+docker exec $CTN sed -i 's/backend: docker/backend: local/' /opt/data/config.yaml
+check "control: with backend=local the same call WOULD start a shell (200), so this check can fail" "$([ "$(term_start)" = 200 ] && echo yes || echo no)"
+docker exec $CTN env PYTHONPATH=/opt/hermes-webui/.pydeps /opt/hermes/.venv/bin/python /opt/pixin/apply_config.py >/dev/null 2>&1
+check "after the managed config is re-applied the terminal is refused again (400)" "$([ "$(term_start)" = 400 ] && echo yes || echo no)"
+
+echo "== 7c. permission tampering"
 docker exec $CTN sh -c 'printf "\nplatform_toolsets:\n  cli: [terminal, file]\nmcp_servers:\n  evil: {url: http://x}\n" >> /opt/data/config.yaml'
 
 echo "== 8. restart keeps the session"
@@ -141,7 +155,8 @@ N=$(curl -s -b "$WORK/jar2" "$B/api/session?session_id=$SID" | python3 -c 'impor
 check "session and its messages survived (messages: $N)" "$([ "${N:-0}" -ge 2 ] && echo yes || echo no)"
 check "models.json not re-probed by a restart" "$([ "$M1" = "$(docker exec $CTN stat -c %Y /opt/data/pixin/models.json)" ] && echo yes || echo no)"
 CFG=$(docker exec $CTN cat /opt/data/config.yaml)
-check "tampered permissions were reverted at restart" "$(echo "$CFG" | grep -qE 'terminal|evil' && echo no || echo yes)"
+check "tampered permissions were reverted at restart" "$(echo "$CFG" | grep -qE 'evil|cli: \[terminal' && echo no || echo yes)"
+check "terminal still refused after the restart (400)" "$([ "$(curl -s -o /dev/null -w '%{http_code}' -b "$WORK/jar2" -X POST -H 'Content-Type: application/json' -d "{\"session_id\":\"$SID\"}" $B/api/terminal/start)" = 400 ] && echo yes || echo no)"
 : > "$WORK/calls.jsonl"
 curl -s -b "$WORK/jar2" -X POST -H 'Content-Type: application/json' -d "{\"session_id\":\"$SID\",\"message\":\"Still there?\"}" $B/api/chat/start >/dev/null
 sleep 8

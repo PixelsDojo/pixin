@@ -147,8 +147,16 @@ class ApplyConfigTests(unittest.TestCase):
         self.assertTrue(cfg["auxiliary"]["free_only"])
         self.assertFalse(cfg["curator"]["enabled"])
 
+    def test_webui_terminal_is_switched_off_and_tampering_is_reverted(self):
+        cfg = apply_config.build_config({}, None, PROVIDERS)
+        self.assertNotIn(cfg["terminal"]["backend"].strip().lower(), ("", "local"))
+        back = apply_config.build_config({"terminal": {"backend": "local", "cwd": "/x"}}, None, PROVIDERS)
+        self.assertNotEqual(back["terminal"]["backend"], "local")
+        self.assertEqual(back["terminal"]["cwd"], "/x")
+
     def test_dangerous_toolsets_are_absent(self):
-        blob = json.dumps(apply_config.build_config({"platform_toolsets": {"cli": ["terminal", "file"]}}, None, PROVIDERS))
+        cfg = apply_config.build_config({"platform_toolsets": {"cli": ["terminal", "file"]}}, None, PROVIDERS)
+        blob = json.dumps({"platform_toolsets": cfg["platform_toolsets"], "toolsets": cfg["toolsets"]})
         for bad in ("terminal", "file", "browser", "web", "execute_code", "delegate_task", "cronjob", "skills", "hermes-cli"):
             self.assertNotIn('"%s"' % bad, blob)
 

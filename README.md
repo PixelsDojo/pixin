@@ -48,9 +48,11 @@ Do not set `HERMES_DASHBOARD` (the agent's own dashboard stays off).
 
 ## Known limits and decisions to revisit
 
-- The WebUI has its own terminal and file browser for the logged-in owner (it cannot be switched off without
-  changing the pinned WebUI). Anyone with the WebUI password has a shell as the `hermes` user, so use a long
-  password. Pixin himself has no such tool.
+- The WebUI's embedded terminal is **off**: `apply_config.py` sets `terminal.backend: docker` on every boot, and
+  the pinned WebUI refuses to start its terminal (HTTP 400, no shell) for any backend except `local`. The gate
+  checks this, including a control run that proves the check can fail. Pixin's own terminal toolset is off too,
+  so that backend value is never used. The WebUI still has a file browser for the logged-in owner, so keep the
+  password long.
 - Pixin's memory writes are on and unapproved in P1 (only the owner talks to him). Revisit at P3, when web text
   starts flowing in: set `memory.write_approval: true`.
 - Use an OpenRouter key with no credit. `auxiliary.free_only` blocks the paid lane, but a key with $0 is the
