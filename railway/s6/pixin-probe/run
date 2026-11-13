@@ -1,7 +1,11 @@
 #!/command/with-contenv sh
 # shellcheck shell=sh
-# Re-tests the models every 6 hours (the probe itself skips work while its result is fresh and the set of
-# keys is unchanged), then re-applies Pixin's managed config when models.json changed.
+# Every minute:
+#   1. run the model probe. It only does work when models.json is stale (older than 6 hours, the keys changed,
+#      the probe logic changed, or a provider's rate-limit retry time has come) and then re-applies the config.
+#   2. otherwise run a cheap drift check: if config.yaml or SOUL.md no longer matches what Pixin manages
+#      (hand-edited, or rewritten by a Hermes migration), put it back.
+# Note: the drift check also undoes a model chosen in the WebUI's model picker within a minute.
 export HERMES_HOME="${HERMES_HOME:-/opt/data}"
 export PIXIN_DATA_DIR="${PIXIN_DATA_DIR:-$HERMES_HOME/pixin}"
 export PYTHONPATH="/opt/hermes-webui/.pydeps${PYTHONPATH:+:$PYTHONPATH}"
@@ -14,6 +18,8 @@ while true; do
     after=$(stat -c %Y "$M" 2>/dev/null || echo 0)
     if [ "$before" != "$after" ]; then
         "$PY" /opt/pixin/apply_config.py || echo "[pixin-probe] apply_config failed"
+    else
+        "$PY" /opt/pixin/apply_config.py --if-drift || echo "[pixin-probe] drift check failed"
     fi
-    sleep 900
+    sleep 60
 done

@@ -14,7 +14,7 @@
       "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
       "keyEnv": "GEMINI_API_KEY",
       "altKeyEnv": "GOOGLE_API_KEY",
-      "maxTestCalls": 6,
+      "maxTestCalls": 12,
       "agent": { "provider": "gemini" }
     },
     {

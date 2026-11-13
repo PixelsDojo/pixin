@@ -3,7 +3,9 @@
 # Pixin boot step. Runs as root after Hermes' own 01-hermes-setup (volume chowned, files seeded)
 # and before the services start.
 #   1. first boot only: probe the models now (bounded) so Pixin has a model when the WebUI first opens
-#   2. every boot: put Pixin's managed settings back (toolsets, model, fallbacks) and install SOUL.md read-only
+#   2. every boot: put Pixin's managed settings back (toolsets, model, fallbacks) and install SOUL.md read-only;
+#      this also moves any bundled skills that an older boot synced into the volume out of skills/
+#   (005-pixin-seed already ran before Hermes' own setup, so no config migration is needed on boot.)
 # Nothing here can stop the container from starting: a failure is logged and the boot continues.
 export HERMES_HOME="${HERMES_HOME:-/opt/data}"
 export PIXIN_DATA_DIR="${PIXIN_DATA_DIR:-$HERMES_HOME/pixin}"
