@@ -1,0 +1,16 @@
+#!/command/with-contenv sh
+# shellcheck shell=sh
+# The filter in front of the dashboard (default-deny, read-only list, secrets scrubbed). The ONLY public door to the
+# dashboard. Opens its port only when the dashboard itself passed the same safety checks.
+MARK=/run/pixin-dashboard-gate.down
+rm -f "$MARK"
+. /opt/pixin/dashboard_preflight.sh
+pixin_dashboard_preflight; rc=$?
+if [ "$rc" -ne 0 ]; then
+    [ "$rc" -eq 10 ] || echo "[pixin-dashboard-gate] REFUSING to start: $PIXIN_DASH_REASON" >&2
+    touch "$MARK"
+    exit 0
+fi
+export HOME=/opt/data
+cd /opt/data || exit 1
+exec s6-setuidgid hermes /opt/hermes/.venv/bin/python /opt/pixin/dashboard_gate.py

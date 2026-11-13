@@ -703,6 +703,16 @@ class RepoHygieneTests(unittest.TestCase):
         self.assertIn("RAILWAY_GIT_COMMIT_SHA", seed)
         self.assertIn("pixin-boot-id", seed)
 
+    def test_the_dashboard_is_off_by_default_and_only_reachable_through_the_gate(self):
+        d = read("Dockerfile")
+        self.assertIn("HERMES_DASHBOARD=0", d)
+        self.assertIn("pixin-dashboard-gate", d)
+        run = read("railway/s6/pixin-dashboard/run")
+        self.assertIn("--host 127.0.0.1", run)
+        self.assertNotIn("0.0.0.0", "\n".join(l for l in run.splitlines() if not l.lstrip().startswith("#")))
+        self.assertIn("dashboard_preflight.sh", run)
+        self.assertIn("dashboard_preflight.sh", read("railway/s6/pixin-dashboard-gate/run"))
+
     def test_no_bundled_skills_and_no_dashboard_in_the_image(self):
         d = read("Dockerfile")
         self.assertIn("rm -rf /opt/hermes/skills /etc/s6-overlay/s6-rc.d/dashboard", d)
@@ -737,7 +747,10 @@ class RepoHygieneTests(unittest.TestCase):
 
     def test_shell_scripts_parse(self):
         for rel in ("etc/cont-init.d/005-pixin-seed", "etc/cont-init.d/20-pixin-setup", "railway/s6/hermes-webui/run",
-                    "railway/s6/hermes-webui/finish", "railway/s6/pixin-probe/run", "railway/s6/pixin-probe/finish"):
+                    "railway/s6/hermes-webui/finish", "railway/s6/pixin-probe/run", "railway/s6/pixin-probe/finish",
+                    "railway/s6/pixin-dashboard/run", "railway/s6/pixin-dashboard/finish",
+                    "railway/s6/pixin-dashboard-gate/run", "railway/s6/pixin-dashboard-gate/finish",
+                    "pixin/dashboard_preflight.sh"):
             r = subprocess.run(["sh", "-n", os.path.join(ROOT, rel)], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, rel + ": " + r.stderr)
         r = subprocess.run(["bash", "-n", os.path.join(ROOT, "scripts/gate.sh")], capture_output=True, text=True)

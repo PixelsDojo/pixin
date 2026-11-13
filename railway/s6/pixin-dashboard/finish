@@ -1,0 +1,5 @@
+#!/command/with-contenv sh
+# shellcheck shell=sh
+# 125 = "permanently down, do not restart": used when the dashboard is switched off or refused to start.
+[ -e /run/pixin-dashboard.down ] && exit 125
+exit 0

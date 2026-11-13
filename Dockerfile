@@ -59,16 +59,19 @@ RUN chmod 0755 /etc/cont-init.d/005-pixin-seed /etc/cont-init.d/20-pixin-setup
 # ---- No bundled skills, no dashboard ----
 # Hermes' boot step copies its ~58 bundled skills into the volume only if /opt/hermes/skills exists. Pixin gets
 # only his own skills (/opt/pixin/skills, none yet), so the directory is removed from the image.
-# The agent's dashboard service is removed completely (its definition and its place in the active bundle). Without
-# HERMES_DASHBOARD it was already idle, but it was still started and left a supervisor process behind.
+# The agent's OWN dashboard service is removed completely (its definition and its place in the active bundle):
+# it binds 0.0.0.0 and has no filter. Pixin's own pixin-dashboard + pixin-dashboard-gate services replace it.
 RUN rm -rf /opt/hermes/skills /etc/s6-overlay/s6-rc.d/dashboard \
  && rm -f /etc/s6-overlay/s6-rc.d/user/contents.d/dashboard
 
-# ---- s6 services: hermes-webui (the chat) and pixin-probe (re-tests models every 6 hours) ----
+# ---- s6 services: hermes-webui (the chat), pixin-probe (re-tests models), and - only when HERMES_DASHBOARD=1 and
+# safely configured - pixin-dashboard (Hermes dashboard on loopback) behind pixin-dashboard-gate (the filter) ----
 COPY railway/s6/hermes-webui/ /etc/s6-overlay/s6-rc.d/hermes-webui/
 COPY railway/s6/pixin-probe/ /etc/s6-overlay/s6-rc.d/pixin-probe/
+COPY railway/s6/pixin-dashboard/ /etc/s6-overlay/s6-rc.d/pixin-dashboard/
+COPY railway/s6/pixin-dashboard-gate/ /etc/s6-overlay/s6-rc.d/pixin-dashboard-gate/
 RUN set -eu; \
-    for name in hermes-webui pixin-probe; do \
+    for name in hermes-webui pixin-probe pixin-dashboard pixin-dashboard-gate; do \
         svc=/etc/s6-overlay/s6-rc.d/$name; \
         chmod 0755 "$svc/run" "$svc/finish"; chmod 0644 "$svc/type"; \
         mkdir -p "$svc/dependencies.d"; \
@@ -85,7 +88,7 @@ ENV HERMES_WEBUI_HOST=0.0.0.0 \
     HERMES_DASHBOARD=0 \
     PIXIN_DATA_DIR=/opt/data/pixin
 
-EXPOSE 8787
+EXPOSE 8787 9120
 
 # The gateway (Telegram, cron) stays the container's main program; it runs fine with no TELEGRAM_* set.
 # No VOLUME line: Railway rejects it. The Railway volume mounted at /opt/data does the job.

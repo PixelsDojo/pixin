@@ -1,0 +1,33 @@
+#!/command/with-contenv sh
+# shellcheck shell=sh
+# The Hermes dashboard, on 127.0.0.1 ONLY (nothing outside the container can reach it), and only when
+# HERMES_DASHBOARD=1 and it is set up safely (see /opt/pixin/dashboard_preflight.sh). The outside world reaches it
+# only through the Pixin gate (pixin-dashboard-gate, port 9120), which allows a short read-only list.
+# The public URL being a real domain makes the dashboard require its login even though it listens on loopback.
+MARK=/run/pixin-dashboard.down
+rm -f "$MARK"
+. /opt/pixin/dashboard_preflight.sh
+pixin_dashboard_preflight; rc=$?
+if [ "$rc" -ne 0 ]; then
+    [ "$rc" -eq 10 ] || echo "[pixin-dashboard] REFUSING to start: $PIXIN_DASH_REASON" >&2
+    touch "$MARK"
+    exit 0
+fi
+
+export HOME=/opt/data
+HERMES_HOME="${HERMES_HOME:-/opt/data}"
+SECRET_FILE="$HERMES_HOME/pixin/dashboard-secret"
+# A signing secret that survives restarts (so you stay logged in). Generated once, kept on the volume, 0600.
+if [ -z "${HERMES_DASHBOARD_BASIC_AUTH_SECRET:-}" ]; then
+    if [ ! -s "$SECRET_FILE" ]; then
+        mkdir -p "$HERMES_HOME/pixin"
+        ( umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$SECRET_FILE" )
+        chown hermes:hermes "$SECRET_FILE" 2>/dev/null
+    fi
+    HERMES_DASHBOARD_BASIC_AUTH_SECRET=$(cat "$SECRET_FILE")
+    export HERMES_DASHBOARD_BASIC_AUTH_SECRET
+fi
+
+cd /opt/data || exit 1
+echo "[pixin-dashboard] starting the Hermes dashboard on 127.0.0.1:9119 (loopback only); public through the Pixin gate on :${PIXIN_DASHBOARD_GATE_PORT:-9120}"
+exec s6-setuidgid hermes hermes dashboard --host 127.0.0.1 --port 9119 --no-open --skip-build
