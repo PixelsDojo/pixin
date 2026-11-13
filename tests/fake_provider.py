@@ -58,7 +58,7 @@ def make_handler(cfg):
                         paid = not m.endswith(":free")
                         item["pricing"] = {"prompt": "0.000002" if paid else "0", "completion": "0.000006" if paid else "0"}
                         item["architecture"] = {"input_modalities": ["text"], "output_modalities": ["text"]}
-                        item["context_length"] = 32000
+                        item["context_length"] = 131072
                     data.append(item)
                 return self._json(200, {"data": data})
             self._json(404, {"error": {"message": "not found"}})

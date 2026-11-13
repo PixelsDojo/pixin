@@ -108,7 +108,7 @@ check "bundled skills are not in the image" "$(yn "$(docker run --rm --entrypoin
 echo "== 3. the pinned agent itself, inside the image"
 IMG_RUN() { docker run --rm --entrypoint sh -v "$ROOT/tests:/t:ro" -e HERMES_HOME=/tmp/h -e PIXIN_DATA_DIR=/tmp/h/pixin \
     -e PYTHONPATH=/opt/hermes-webui/.pydeps pixin:p1 -c "$1"; }
-OUT=$(IMG_RUN 'mkdir -p /tmp/h && /opt/hermes/.venv/bin/python /opt/pixin/apply_config.py >/dev/null && cd /opt/hermes && /opt/hermes/.venv/bin/python /t/in_image_checks.py managed' 2>&1); RC=$?
+OUT=$(IMG_RUN 'mkdir -p /tmp/h/pixin && echo "{\"selection\":{\"primary\":{\"provider\":\"groq\",\"model\":\"m\"},\"fallbacks\":[{\"provider\":\"gemini\",\"model\":\"m\"},{\"provider\":\"nvidia\",\"model\":\"m\"},{\"provider\":\"openrouter\",\"model\":\"m:free\"}]}}" > /tmp/h/pixin/models.json && /opt/hermes/.venv/bin/python /opt/pixin/apply_config.py >/dev/null && cd /opt/hermes && /opt/hermes/.venv/bin/python /t/in_image_checks.py managed' 2>&1); RC=$?
 echo "$OUT" | grep -E "^\s+(PASS|FAIL)" ; [ $RC = 0 ] && ok "in-image agent checks" || { bad "in-image agent checks"; echo "$OUT" | tail -12; }
 OUT=$(IMG_RUN 'mkdir -p /tmp/h && printf "_config_version: 51\nauxiliary:\n  free_only: false\n" > /tmp/h/config.yaml && cd /opt/hermes && /opt/hermes/.venv/bin/python /t/in_image_checks.py control' 2>&1); RC=$?
 echo "$OUT" | grep -E "^\s+(PASS|FAIL)"; [ $RC = 0 ] && ok "in-image control check" || { bad "in-image control check"; echo "$OUT" | tail -8; }
@@ -150,7 +150,7 @@ check "no paid OpenRouter model was ever asked for anything during the probe" "$
 
 echo "== 6. no dashboard, no bundled skills"
 check "no 'hermes dashboard' process" "$(yn "$(docker exec $CTN sh -c 'ps -eo args | grep -c "[h]ermes dashboard"')" 0)"
-check "no dashboard supervisor process either" "$(yn "$(docker exec $CTN sh -c 'ps -eo args | grep -c "[s]6-supervise dashboard"')" 0)"
+check "no dashboard supervisor process either (the service is gone from s6)" "$(yn "$(docker exec $CTN sh -c 'ps -eo args | grep -c "[s]6-supervise dashboard"; ls /run/service | grep -c "^dashboard$"' | tr '\n' '+')" "0+0+")"
 check "nothing listens on the dashboard port 9119" "$(yn "$(curl -s -o /dev/null -m 3 -w '%{http_code}' http://127.0.0.1:9119/)" 000)"
 check "dashboard is not in the active s6 bundle" "$(yn "$(docker exec $CTN sh -c 'ls /etc/s6-overlay/s6-rc.d/user/contents.d | grep -c dashboard')" 0)"
 check "no bundled skill exists on the volume" "$(yn "$(docker exec $CTN sh -c 'find /opt/data/skills -name SKILL.md 2>/dev/null | wc -l')" 0)"

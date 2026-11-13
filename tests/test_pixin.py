@@ -116,6 +116,12 @@ class CandidateTests(unittest.TestCase):
                   {"id": "a/d", "priced": True, "freeOk": True, "created": 99}]
         self.assertEqual([m["id"] for m in pm.pick_candidates({"kind": "openai", "freeOnly": True}, models, 8)], ["a/b:free"])
 
+    def test_models_with_a_window_below_the_agents_minimum_are_dropped(self):
+        models = [{"id": "small-70b", "contextLen": 32000}, {"id": "edge-70b", "contextLen": 64000},
+                  {"id": "big-70b", "contextLen": 131072}, {"id": "unknown-70b"}]
+        ids = sorted(m["id"] for m in pm.pick_candidates({"kind": "openai"}, models, 8))
+        self.assertEqual(ids, ["big-70b", "edge-70b", "unknown-70b"])
+
     def test_newest_first(self):
         models = [{"id": "old-8b", "created": 1000}, {"id": "new-8b", "created": 1760000000}]
         self.assertEqual(pm.pick_candidates({"kind": "openai"}, models, 8)[0]["id"], "new-8b")
@@ -473,7 +479,7 @@ class RepoHygieneTests(unittest.TestCase):
 
     def test_no_bundled_skills_and_no_dashboard_in_the_image(self):
         d = read("Dockerfile")
-        self.assertIn("rm -rf /opt/hermes/skills", d)
+        self.assertIn("rm -rf /opt/hermes/skills /etc/s6-overlay/s6-rc.d/dashboard", d)
         self.assertIn("rm -f /etc/s6-overlay/s6-rc.d/user/contents.d/dashboard", d)
         self.assertIn("HERMES_DASHBOARD=0", d)
 

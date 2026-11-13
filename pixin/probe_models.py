@@ -31,6 +31,7 @@ RETRY_SECONDS = 15 * 60    # a rate-limited / unfinished provider is probed agai
 HARD_CHECKS = 6
 MIN_HARD_SCORE = 5
 MAX_FALLBACKS = 4
+MIN_CONTEXT = 64000        # Hermes Agent v0.22.5 refuses any model with a smaller window (agent/model_metadata.py)
 TIER_NAMES = {0: "strong", 1: "good", 2: "last-resort"}
 
 
@@ -240,7 +241,7 @@ def pick_candidates(p, models, max_default):
     inc, exc = compile_all(p.get("include")), compile_all(p.get("exclude"))
     lst = [m for m in models if not NOT_CHAT_RE.search(m["id"])]
     lst = [m for m in lst if m.get("textOnly") is not False]
-    lst = [m for m in lst if m.get("contextLen") is None or m["contextLen"] >= 4000]
+    lst = [m for m in lst if m.get("contextLen") is None or m["contextLen"] >= MIN_CONTEXT]
     if p.get("freeOnly"):
         lst = [m for m in lst if m["id"].endswith(":free") and (not m.get("priced") or m.get("freeOk"))]
     if inc:

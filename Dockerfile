@@ -56,9 +56,9 @@ RUN chmod 0755 /etc/cont-init.d/005-pixin-seed /etc/cont-init.d/20-pixin-setup
 # ---- No bundled skills, no dashboard ----
 # Hermes' boot step copies its ~58 bundled skills into the volume only if /opt/hermes/skills exists. Pixin gets
 # only his own skills (/opt/pixin/skills, none yet), so the directory is removed from the image.
-# The agent's dashboard service is taken out of the active s6 bundle (it was already idle without
-# HERMES_DASHBOARD, but its supervisor process still started).
-RUN rm -rf /opt/hermes/skills \
+# The agent's dashboard service is removed completely (its definition and its place in the active bundle). Without
+# HERMES_DASHBOARD it was already idle, but it was still started and left a supervisor process behind.
+RUN rm -rf /opt/hermes/skills /etc/s6-overlay/s6-rc.d/dashboard \
  && rm -f /etc/s6-overlay/s6-rc.d/user/contents.d/dashboard
 
 # ---- s6 services: hermes-webui (the chat) and pixin-probe (re-tests models every 6 hours) ----
