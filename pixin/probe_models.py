@@ -384,6 +384,15 @@ def timed(fn):
         return None, int((time.time() - t0) * 1000), err
 
 
+NO_QUOTA_RE = re.compile(r"limit:\s*0|no quota|exceeded your current quota|quota exceeded", re.I)
+
+
+def no_quota(err):
+    """A 429 that says THIS model has no quota (a free tier with nothing for its newest or biggest models) is that
+    model's failure. Only a plain throttle ("rate limit reached, try again") says the whole provider is busy."""
+    return bool(err is not None and err.cls == "http-429" and err.detail and NO_QUOTA_RE.search(err.detail))
+
+
 def probe_provider(p, previous, now=None):
     """Test one provider. Never raises. A rate-limit answer skips that model (a free tier often has no quota
     for its newest model) and only two in a row stop the provider, which is then re-probed after RETRY_SECONDS."""
@@ -407,10 +416,12 @@ def probe_provider(p, previous, now=None):
     status["listed"] = len(models)
     candidates = pick_candidates(p, models, env_int("PIXIN_PROBE_MAX_PER_PROVIDER", 8))
     budget = int(p.get("maxTestCalls") or 10 ** 9)
-    # models never tested (or only rate-limited last time) go first, so repeated runs finish the list
-    fresh = [m for m in candidates if m["id"] not in prev_by_model or prev_by_model[m["id"]].get("error") == "http-429"]
-    seen = [m for m in candidates if m not in fresh]
-    candidates = fresh + seen
+    # Never-tested models go first so repeated runs finish the list; models that answered 429 last time go LAST,
+    # so two stubborn ones (a free tier's newest models) can never again stop the run before a working one.
+    fresh = [m for m in candidates if m["id"] not in prev_by_model]
+    limited = [m for m in candidates if prev_by_model.get(m["id"], {}).get("error") == "http-429"]
+    seen = [m for m in candidates if m not in fresh and m not in limited]
+    candidates = fresh + seen + limited
     candidate_ids = {m["id"] for m in candidates}
     deadline = time.time() + provider_deadline_s()
     unfinished = None
@@ -446,7 +457,7 @@ def probe_provider(p, previous, now=None):
             if err.detail:
                 r["detail"] = err.detail
             first_detail(err)
-            if err.cls == "http-429":
+            if err.cls == "http-429" and not no_quota(err):
                 c429 += 1
             if err.cls == "http-auth":
                 status["error"] = err.cls
@@ -485,7 +496,7 @@ def probe_provider(p, previous, now=None):
         else:
             r["error"] = err.cls
             first_detail(err)
-            if err.cls == "http-429":
+            if err.cls == "http-429" and not no_quota(err):
                 c429 += 1
                 if c429 >= 2:
                     status["error"] = "http-429"
@@ -498,7 +509,7 @@ def probe_provider(p, previous, now=None):
             if terr is None:
                 r["toolTested"] = True
                 r["toolOk"] = "save_note" in val["tool_calls"]
-            elif terr.cls == "http-429":
+            elif terr.cls == "http-429" and not no_quota(terr):
                 c429 += 1
         status["results"].append(r)
         status["tested"] += 1

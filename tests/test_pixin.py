@@ -225,7 +225,8 @@ class ProbeAgainstFakeTests(ProbeEnv):
         self.assertEqual([r["error"] for r in st["results"] if r["model"] == "new-70b"], ["http-429"])
 
     def test_two_rate_limits_in_a_row_stop_the_provider_and_schedule_a_retry(self):
-        self.add("lim", models=["m1-8b", "m2-8b", "m3-8b"], rate_limit=["m1-8b", "m2-8b", "m3-8b"])
+        self.add("lim", models=["m1-8b", "m2-8b", "m3-8b"], rate_limit=["m1-8b", "m2-8b", "m3-8b"],
+                 rate_limit_detail=self.THROTTLE)
         self.finish_setup()
         res = pm.run_probe()
         st = res["providers"][0]
@@ -237,9 +238,45 @@ class ProbeAgainstFakeTests(ProbeEnv):
         plan = pm.stale_plan(provs, res, now=st["retryAt"] + 1)
         self.assertEqual(plan, ("partial", ["lim"]))
 
+    THROTTLE = "Rate limit reached, please try again in 20s"
+
+    def test_retry_reaches_a_working_model_behind_models_that_always_answer_429(self):
+        # the free-tier trap: the two newest models answer 429 (as a throttle) every time, an older one works
+        f = self.add("g", models=["old-8b", "new-a-70b", "new-b-70b"], rate_limit=["new-a-70b", "new-b-70b"],
+                     rate_limit_detail=self.THROTTLE)
+        self.finish_setup()
+        first = pm.run_probe()
+        st = first["providers"][0]
+        self.assertEqual(st["error"], "http-429")
+        self.assertIsNone(first["selection"])          # stopped before reaching old-8b
+        retry_at = st["retryAt"]
+        second = pm.run_probe(only=["g"], previous=first, now=retry_at + 1)
+        self.assertIsNotNone(second["selection"])
+        self.assertEqual(second["selection"]["primary"]["model"], "old-8b")
+
+    def test_a_no_quota_429_is_that_models_failure_not_the_providers(self):
+        self.add("g", models=["old-8b", "new-a-70b", "new-b-70b"], rate_limit=["new-a-70b", "new-b-70b"])  # "limit: 0"
+        self.finish_setup()
+        first = pm.run_probe()
+        self.assertNotIn("error", first["providers"][0])
+        self.assertEqual(first["selection"]["primary"]["model"], "old-8b")
+
+    def test_models_that_were_rate_limited_last_time_are_tested_last(self):
+        self.add("g", models=["old-8b", "new-70b"], rate_limit=["new-70b"], rate_limit_detail=self.THROTTLE)
+        self.finish_setup()
+        prev = {"name": "g", "results": [dict(pm.empty_result("g", "openai", "new-70b"), error="http-429")]}
+        order = []
+        real = pm.chat
+        pm.chat = lambda p, key, model, *a, **k: (order.append(model), real(p, key, model, *a, **k))[1]
+        try:
+            pm.probe_provider(pm.load_providers()[0], prev)
+        finally:
+            pm.chat = real
+        self.assertEqual(order[0], "old-8b")
+
     def test_partial_reprobe_only_touches_the_due_provider(self):
         good = self.add("good", models=["g-1.0-8b"])
-        lim = self.add("lim", models=["l-1.0-8b"], rate_limit=["l-1.0-8b"])
+        lim = self.add("lim", models=["l-1.0-8b"], rate_limit=["l-1.0-8b"], rate_limit_detail=self.THROTTLE)
         self.finish_setup()
         first = pm.run_probe()
         calls_good = len(open(good.log).read().splitlines())

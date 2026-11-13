@@ -8,6 +8,7 @@ Each server has its OWN configuration (so several can run in one process or one 
   name        a label written into each log line
   delay       seconds to wait before every chat answer (a slow provider)
   rate_limit  model ids that always answer HTTP 429 (a free tier with no quota for a new model)
+  rate_limit_detail  the message sent with that 429 (default: a "no quota for this model" message)
   empty       model ids that answer with empty content (a reasoning model that ran out of tokens)
   openrouter  list models the way OpenRouter does (":free" ids with zero price, plus paid ids)
 
@@ -95,7 +96,7 @@ def make_handler(cfg):
             if cfg["delay"]:
                 time.sleep(cfg["delay"])
             if model in cfg["rate_limit"]:
-                return self._json(429, {"error": {"message": "quota exceeded for this model, limit: 0"}})
+                return self._json(429, {"error": {"message": cfg["rate_limit_detail"]}})
             message = {"role": "assistant", "content": reply_for(last)}
             finish = "stop"
             if model in cfg["empty"]:
@@ -126,10 +127,11 @@ def make_handler(cfg):
 
 
 def serve(port=0, key="", models=("fake-large-70b", "fake-small-8b"), log="", name="fake", delay=0.0,
-          rate_limit=(), empty=(), openrouter=False, system_dump=""):
+          rate_limit=(), empty=(), openrouter=False, system_dump="",
+          rate_limit_detail="quota exceeded for this model, limit: 0"):
     cfg = {"key": key, "models": list(models), "log": log, "name": name, "delay": float(delay),
            "rate_limit": set(rate_limit), "empty": set(empty), "openrouter": bool(openrouter),
-           "system_dump": system_dump}
+           "system_dump": system_dump, "rate_limit_detail": rate_limit_detail}
     return ThreadingHTTPServer(("0.0.0.0", port), make_handler(cfg))
 
 
@@ -143,4 +145,5 @@ if __name__ == "__main__":
     serve(port, key=e("FAKE_KEY", ""), models=split(e("FAKE_MODELS", "fake-large-70b,fake-small-8b")),
           log=e("FAKE_LOG", ""), name=e("FAKE_NAME", "fake"), delay=float(e("FAKE_DELAY", "0")),
           rate_limit=split(e("FAKE_429_MODELS")), empty=split(e("FAKE_EMPTY_MODELS")),
-          openrouter=e("FAKE_OPENROUTER") == "1", system_dump=e("FAKE_SYSTEM_DUMP", "")).serve_forever()
+          openrouter=e("FAKE_OPENROUTER") == "1", system_dump=e("FAKE_SYSTEM_DUMP", ""),
+          rate_limit_detail=e("FAKE_429_DETAIL", "quota exceeded for this model, limit: 0")).serve_forever()
