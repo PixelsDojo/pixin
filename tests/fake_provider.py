@@ -10,7 +10,8 @@ Each server has its OWN configuration (so several can run in one process or one 
   rate_limit  model ids that always answer HTTP 429 (a free tier with no quota for a new model)
   rate_limit_detail  the message sent with that 429 (default: a "no quota for this model" message)
   model_errors  {model id: (http status, JSON body)}  that model always answers this (a refusal, a 404...)
-  list_error    (http status, JSON body)  the model list itself fails (a rejected key...)
+  list_error    (http status, JSON body or text)  the model list itself fails (a rejected key...)
+  block_ua      refuse (403 "error code: 1010", like Cloudflare) any client whose User-Agent starts with this
   empty       model ids that answer with empty content (a reasoning model that ran out of tokens)
   openrouter  list models the way OpenRouter does (":free" ids with zero price, plus paid ids)
 
@@ -40,17 +41,26 @@ def make_handler(cfg):
             pass
 
         def _json(self, code, obj):
-            raw = json.dumps(obj).encode()
+            if isinstance(obj, str):                      # a plain-text page (Cloudflare's "error code: 1010")
+                raw, ctype = obj.encode(), "text/plain; charset=UTF-8"
+            else:
+                raw, ctype = json.dumps(obj).encode(), "application/json"
             self.send_response(code)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
+
+        def _blocked(self):
+            """A Cloudflare-style refusal of clients with Python's default User-Agent (cfg block_ua)."""
+            return cfg["block_ua"] and self.headers.get("User-Agent", "").startswith(cfg["block_ua"])
 
         def _authed(self):
             return not cfg["key"] or self.headers.get("Authorization") == "Bearer " + cfg["key"]
 
         def do_GET(self):
+            if self._blocked():
+                return self._json(403, "error code: 1010")
             if not self._authed():
                 return self._json(401, {"error": {"message": "bad key"}})
             if self.path.split("?")[0].rstrip("/").endswith("/models"):
@@ -69,6 +79,8 @@ def make_handler(cfg):
             self._json(404, {"error": {"message": "not found"}})
 
         def do_POST(self):
+            if self._blocked():
+                return self._json(403, "error code: 1010")
             if not self._authed():
                 return self._json(401, {"error": {"message": "bad key"}})
             n = int(self.headers.get("Content-Length") or 0)
@@ -136,11 +148,11 @@ def make_handler(cfg):
 
 def serve(port=0, key="", models=("fake-large-70b", "fake-small-8b"), log="", name="fake", delay=0.0,
           rate_limit=(), empty=(), openrouter=False, system_dump="",
-          rate_limit_detail="quota exceeded for this model, limit: 0", model_errors=None, list_error=None):
+          rate_limit_detail="quota exceeded for this model, limit: 0", model_errors=None, list_error=None, block_ua=""):
     cfg = {"key": key, "models": list(models), "log": log, "name": name, "delay": float(delay),
            "rate_limit": set(rate_limit), "empty": set(empty), "openrouter": bool(openrouter),
            "system_dump": system_dump, "rate_limit_detail": rate_limit_detail,
-           "model_errors": dict(model_errors or {}), "list_error": list_error}
+           "model_errors": dict(model_errors or {}), "list_error": list_error, "block_ua": block_ua}
     return ThreadingHTTPServer(("0.0.0.0", port), make_handler(cfg))
 
 
@@ -155,4 +167,5 @@ if __name__ == "__main__":
           log=e("FAKE_LOG", ""), name=e("FAKE_NAME", "fake"), delay=float(e("FAKE_DELAY", "0")),
           rate_limit=split(e("FAKE_429_MODELS")), empty=split(e("FAKE_EMPTY_MODELS")),
           openrouter=e("FAKE_OPENROUTER") == "1", system_dump=e("FAKE_SYSTEM_DUMP", ""),
-          rate_limit_detail=e("FAKE_429_DETAIL", "quota exceeded for this model, limit: 0")).serve_forever()
+          rate_limit_detail=e("FAKE_429_DETAIL", "quota exceeded for this model, limit: 0"),
+          block_ua=e("FAKE_BLOCK_UA", "")).serve_forever()

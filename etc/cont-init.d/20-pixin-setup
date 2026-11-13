@@ -25,4 +25,10 @@ if [ ! -s "$PIXIN_DATA_DIR/models.json" ]; then
 fi
 
 "$PY" /opt/pixin/apply_config.py || echo "[pixin] WARNING: apply_config failed; Hermes keeps its current config"
+# Self-check: what this container really contains. If a log shows "Syncing bundled skills" or "service dashboard:
+# starting" (the agent's own startup), it came from an older container, not from this one.
+echo "[pixin] self-check: bundled-skills-folder=$([ -d /opt/hermes/skills ] && echo PRESENT || echo absent)" \
+     "agents-own-dashboard-service=$([ -d /etc/s6-overlay/s6-rc.d/dashboard ] && echo PRESENT || echo absent)" \
+     "HERMES_BUNDLED_SKILLS=${HERMES_BUNDLED_SKILLS:-unset}" \
+     "skills-on-volume=$(find "$HERMES_HOME/skills" -name SKILL.md 2>/dev/null | wc -l)"
 exit 0

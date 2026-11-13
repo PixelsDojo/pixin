@@ -25,7 +25,7 @@ and `scripts/gate.sh`. Never `:latest`.
   model and fallbacks). If anyone edits permissions in the file, the next restart puts them back.
 - `pixin/probe_models.py`: a Python port of the pixelsdojo site's model probe. It lists each provider's models,
   tests them with canary jobs made of invented names and numbers, tests tool-calling, and picks one primary
-  plus up to four fallbacks. **No model name is typed anywhere.** First boot probes (up to 2 minutes); after
+  plus up to four fallbacks. **No model name is typed anywhere.** A key is never refused for how it looks (providers change their key formats): an unusual key only gets a note in the log, is still tested with a real call, and what the provider actually answers is what is reported. The probe sends the same client signature as the website's own calls (Python's default User-Agent is blocked by Cloudflare in front of Groq, error 1010); a Cloudflare block is reported as "blocked before the key was checked", never as a bad key. First boot probes (up to 2 minutes); after
   that a background service re-tests every 6 hours or when the set of keys changes.
 - `pixin/providers.json`: the four providers and how Hermes addresses them (checked inside the pinned image):
   Groq (a `providers:` entry, `GROQ_API_KEY`, `https://api.groq.com/openai/v1`), Gemini (`GEMINI_API_KEY`,

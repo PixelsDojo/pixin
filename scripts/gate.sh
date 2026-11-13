@@ -4,7 +4,8 @@
 #   openrouter  fast, offers ":free" models AND a paid one (the paid one must never be asked for anything)
 #   fakea       its newest model always answers 429 (a free tier with no quota for it)
 #   fakeb       answers 9 seconds late (slower than the website's old latency caps)
-#   fakec       normal
+#   fakec       normal, but its key is only 5 characters (unusual: must be noted, not refused) and it refuses Python's
+#               default User-Agent with 403 "error code: 1010" like Cloudflare in front of Groq (the probe must not send it)
 #   fakeq       out of DAILY quota (every model answers 429 "exceeded your current quota"): asked ONCE, then left alone
 #
 #   scripts/gate.sh                   build the image, then run every check
@@ -67,7 +68,7 @@ start_container() {   # extra docker args
 }
 
 ALL_KEYS=(-e OPENROUTER_API_KEY=gate-or-key-0123456789abcdef -e OPENROUTER_BASE_URL=http://127.0.0.1:8100/v1
-          -e FAKEA_KEY=gate-a-key-0123456789abcdef -e FAKEB_KEY=gate-b-key-0123456789abcdef -e FAKEC_KEY=gate-c-key-0123456789abcdef
+          -e FAKEA_KEY=gate-a-key-0123456789abcdef -e FAKEB_KEY=gate-b-key-0123456789abcdef -e FAKEC_KEY=c-key
           -e FAKEQ_KEY=gate-q-key-0123456789abcdef
           -e PIXIN_PROBE_TIMEOUT_MS=25000)
 
@@ -128,7 +129,7 @@ EOF
 start_fake openrouter 8100 FAKE_KEY=gate-or-key-0123456789abcdef FAKE_OPENROUTER=1 FAKE_MODELS="or/model-a:free,or/model-b:free,or/paid-large"
 start_fake fakea 8101 FAKE_KEY=gate-a-key-0123456789abcdef FAKE_MODELS="a-2.0-70b,a-1.0-8b" FAKE_429_MODELS=a-2.0-70b FAKE_DELAY=0.4
 start_fake fakeb 8102 FAKE_KEY=gate-b-key-0123456789abcdef FAKE_MODELS="b-1.0-8b" FAKE_DELAY=9
-start_fake fakec 8103 FAKE_KEY=gate-c-key-0123456789abcdef FAKE_MODELS="c-1.0-8b,c-0.9-8b" FAKE_DELAY=0.4
+start_fake fakec 8103 FAKE_KEY=c-key FAKE_MODELS="c-1.0-8b,c-0.9-8b" FAKE_DELAY=0.4 FAKE_BLOCK_UA=Python-urllib
 start_fake fakeq 8104 FAKE_KEY=gate-q-key-0123456789abcdef FAKE_MODELS="q-2.0-70b,q-1.0-8b" FAKE_429_MODELS="q-2.0-70b,q-1.0-8b" FAKE_429_DETAIL="You exceeded your current quota, please check your plan and billing details."
 sleep 1
 
@@ -151,6 +152,11 @@ check "config is stamped with a schema version (got: $SCHEMA)" "$([ "$SCHEMA" !=
 check "toolsets in config.yaml are exactly memory,todo,session_search,clarify" "$(yn "$TSOK" yes)"
 check "boot log says which build is running" "$(echo "$LOGS" | grep -q '\[pixin\] build: image=\[.*no-bundled-skills' && echo yes || echo no)"
 check "boot log has a key check line for every provider (no network)" "$(echo "$LOGS" | grep -c '\[pixin-keys\]' | xargs -I{} sh -c '[ {} -ge 5 ] && echo yes || echo no')"
+check "the unusual 5-character key (fakec) was only NOTED in the log, never refused" "$(echo "$LOGS" | grep -q '\[pixin-keys\] fakec: present: FAKEC_KEY is set (5 characters); note: it is only 5 characters long' && echo yes || echo no)"
+check "...and fakec was still tested with real calls and is in the model chain" "$(echo "$LOGS" | grep -q 'fakec: listed=2 tested=2' && docker exec $CTN grep -q 'provider: fakec' /opt/data/config.yaml && echo yes || echo no)"
+check "the probe's client signature is accepted by a provider that refuses Python's default User-Agent (no 'BLOCKED' in the log)" "$(echo "$LOGS" | grep -q 'BLOCKED BEFORE THE KEY WAS CHECKED' && echo no || echo yes)"
+check "boot log has a banner: everything above it is from an older container" "$(echo "$LOGS" | grep -q 'everything ABOVE this line is from an older container' && echo yes || echo no)"
+check "boot self-check: bundled-skills folder absent, agent's own dashboard service absent, 0 skills on the volume" "$(echo "$LOGS" | grep -q 'self-check: bundled-skills-folder=absent agents-own-dashboard-service=absent HERMES_BUNDLED_SKILLS=unset skills-on-volume=0' && echo yes || echo no)"
 check "the old image's lines are absent: no 'total bundled', no 'service dashboard: starting' (the agent's own dashboard)" "$(echo "$LOGS" | grep -qE 'total bundled|service dashboard: starting' && echo no || echo yes)"
 check "log shows the daily probe-call ledger per provider" "$(echo "$LOGS" | grep -q 'probe calls today (UTC .*fakea [0-9]*/15' && echo yes || echo no)"
 fakeq_calls() { python3 - "$1" <<'PYEOF'

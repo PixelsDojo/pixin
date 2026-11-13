@@ -1,5 +1,5 @@
 {
-  "_readme": "Language-model providers Pixin may use. Same idea as the pixelsdojo site probe: a provider is used only when its key variable is set in Railway. Model names are NEVER listed here: the probe asks each provider what it has, tests the models, and keeps the ones that answer correctly. 'agent' says how Hermes Agent v0.22.5 addresses the provider (checked inside the pinned image). include/exclude are optional regexes on model ids. keyPrefix is the public prefix real keys of that provider start with; a variable that does not match is reported as malformed and costs no calls.",
+  "_readme": "Language-model providers Pixin may use. Same idea as the pixelsdojo site probe: a provider is used only when its key variable is set in Railway. Model names are NEVER listed here: the probe asks each provider what it has, tests the models, and keeps the ones that answer correctly. 'agent' says how Hermes Agent v0.22.5 addresses the provider (checked inside the pinned image). include/exclude are optional regexes on model ids. keyPrefix (where present) is only the USUAL start of a key and only ever produces a note in the log: a key is never refused for how it looks, the provider's real answer decides.",
   "providers": [
     {
       "name": "groq",
@@ -21,8 +21,7 @@
       "maxTestCalls": 12,
       "agent": {
         "provider": "gemini"
-      },
-      "keyPrefix": "AIza"
+      }
     },
     {
       "name": "openrouter",

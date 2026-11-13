@@ -35,7 +35,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("PIXIN_DATA_DIR", "/opt/data/pixin")
-PROBE_VERSION = 3          # bump when the probe logic changes: an older models.json then counts as stale
+PROBE_VERSION = 4          # bump when the probe logic changes: an older models.json then counts as stale
 REPROBE_SECONDS = 6 * 3600
 MIN_BACKOFF = 6 * 3600     # never probe the same provider more than once in this time after a problem
 DAILY_CALLS_DEFAULT = 15
@@ -143,6 +143,25 @@ def extract_detail(raw, key):
     return sanitize_detail(msg, key) if msg else None
 
 
+CLOUDFLARE_RE = re.compile(r"error code:?\s*(10\d\d)\b", re.I)
+
+
+def cloudflare_block(code, raw):
+    """Cloudflare's own refusal (error 1010 = browser signature banned, 1006-1009/1012/1015/1020 = other rules).
+    It is a plain-text page, sent BEFORE the provider looks at the key, so it says nothing about the key."""
+    if code not in (403, 429, 503):
+        return None
+    text = raw.decode("utf-8", "replace") if isinstance(raw, (bytes, bytearray)) else str(raw or "")
+    if "<html" not in text.lower() and not CLOUDFLARE_RE.search(text):
+        return None
+    m = CLOUDFLARE_RE.search(text)
+    if m or "cloudflare" in text.lower():
+        num_ = m.group(1) if m else "?"
+        return "blocked by Cloudflare (error %s): the request's client signature was refused before the key was " \
+               "even checked, so this says nothing about the key" % num_
+    return None
+
+
 def status_class(status):
     if status == 429:
         return "http-429"
@@ -153,9 +172,32 @@ def status_class(status):
     return "http-4xx"
 
 
+def key_notes(raw, prefix=None):
+    """Things that look unusual about a key. NOTES ONLY: a key is never refused because of how it looks. The provider's
+    real answer decides (some providers change their key format without warning)."""
+    notes = []
+    if raw != raw.strip():
+        notes.append("has a space or line break at the start or end")
+    s = raw.strip()
+    if len(s) >= 2 and s[0] in "\"'" and s[-1] == s[0]:
+        notes.append("is wrapped in quote marks")
+    if s.lower().startswith("bearer "):
+        notes.append("starts with the word 'Bearer '")
+    if re.search(r"\s", s):
+        notes.append("contains a space or line break inside it")
+    if not s.isascii():
+        notes.append("contains characters that are not plain ASCII")
+    if prefix and not s.strip("\"'").startswith(prefix):
+        notes.append("does not start with the usual %s" % prefix)
+    if len(s) < 20:
+        notes.append("is only %d characters long" % len(s))
+    return notes
+
+
 def key_info(p):
-    """Look at the RAW variable (the agent uses the raw value, so what the probe is allowed to use must be what the
-    agent can use). state: ok | missing | malformed. Never returns more than the public prefix and the length."""
+    """What we know about the key variable WITHOUT any network call. state: ok | missing | unsendable.
+    'ok' only means 'there is a value we can send'; the provider decides whether it is a good key. The raw value is used
+    exactly as the agent will use it."""
     var = None
     raw = None
     for name in (p.get("keyEnv"), p.get("altKeyEnv")):
@@ -163,31 +205,21 @@ def key_info(p):
             var, raw = name, os.environ[name]
             break
     if raw is None or raw == "":
-        return {"state": "missing", "var": p.get("keyEnv"), "key": None,
+        return {"state": "missing", "var": p.get("keyEnv"), "key": None, "notes": [],
                 "msg": "%s is not set (or is empty)" % p.get("keyEnv")}
-    problems = []
-    if raw != raw.strip():
-        problems.append("has a space or line break at the start or end")
-    s = raw.strip()
-    if len(s) >= 2 and s[0] in "\"'" and s[-1] == s[0]:
-        problems.append("is wrapped in quote marks")
-    if s.lower().startswith("bearer "):
-        problems.append("starts with the word 'Bearer '")
-    if re.search(r"\s", s):
-        problems.append("contains a space or line break inside it")
-    if not s.isascii():
-        problems.append("contains characters that are not plain ASCII (a smart quote or a dash?)")
-    prefix = p.get("keyPrefix")
-    bare = s.strip("\"'")
-    if prefix and not bare.startswith(prefix):
-        problems.append("does not start with %s, which this provider's keys always do (is it the right key?)" % prefix)
-    if len(s) < 20:
-        problems.append("is only %d characters long, too short for a key" % len(s))
-    if problems:
-        return {"state": "malformed", "var": var, "key": None,
-                "msg": "%s %s" % (var, "; ".join(problems))}
-    note = ("starts with %s, " % prefix if prefix else "") + "%d characters" % len(s)
-    return {"state": "ok", "var": var, "key": s, "msg": "%s looks well-formed (%s)" % (var, note)}
+    notes = key_notes(raw, p.get("keyPrefix"))
+    try:
+        ("Bearer " + raw).encode("latin-1")
+        if "\r" in raw or "\n" in raw or "\x00" in raw:
+            raise ValueError("control character")
+    except (UnicodeEncodeError, ValueError):
+        return {"state": "unsendable", "var": var, "key": None, "notes": notes,
+                "msg": "%s contains a line break or a character that cannot be sent in an HTTP header, so no provider "
+                       "could receive it; re-paste it without the extra line break or special character" % var}
+    msg = "%s is set (%d characters)" % (var, len(raw))
+    if notes:
+        msg += "; note: it " + "; it ".join(notes) + ". It will still be tried: the provider's answer decides"
+    return {"state": "ok", "var": var, "key": raw, "notes": notes, "msg": msg}
 
 
 def provider_key(p):
@@ -199,10 +231,22 @@ def host_of(p):
     return m.group(1) if m else "?"
 
 
+def client_headers():
+    """The same client signature as Node's fetch, which is what the pixelsdojo website sends to these providers.
+    Python's own default ("Python-urllib/3.x") is refused by Cloudflare in front of some providers (Groq answers
+    HTTP 403 "error code: 1010" before it even looks at the key)."""
+    return {"User-Agent": os.environ.get("PIXIN_PROBE_USER_AGENT") or "node", "Accept": "*/*",
+            "Accept-Language": "*", "Sec-Fetch-Mode": "cors"}
+
+
 def auth_headers(p, key):
+    h = client_headers()
+    h["Content-Type"] = "application/json"
     if p["kind"] == "gemini":
-        return {"x-goog-api-key": key, "Content-Type": "application/json"}
-    return {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+        h["x-goog-api-key"] = key
+    else:
+        h["Authorization"] = "Bearer " + key
+    return h
 
 
 def http_json(url, headers, body, key):
@@ -213,12 +257,22 @@ def http_json(url, headers, body, key):
             raw = resp.read(4 * 1024 * 1024)
     except urllib.error.HTTPError as err:
         detail = None
+        raw_err = b""
+        try:
+            raw_err = err.read(8192)
+        except Exception:
+            raw_err = b""
+        blocked = cloudflare_block(err.code, raw_err)
+        if blocked:
+            raise CallError("http-blocked", blocked, err.code)
         if 400 <= err.code < 500:
             try:
-                detail = extract_detail(err.read(8192), key)
+                detail = extract_detail(raw_err, key)
             except Exception:
                 detail = None
         raise CallError(status_class(err.code), detail or None, err.code)
+    except (UnicodeEncodeError, ValueError) as err:
+        raise CallError("unsendable", "the key cannot be put into an HTTP header (%s)" % type(err).__name__)
     except TimeoutError:
         raise CallError("timeout")
     except urllib.error.URLError as err:
@@ -572,14 +626,17 @@ def timed(fn):
 
 
 def is_key_error(status):
-    return status.get("error") in ("http-auth", "model list: http-auth") or status.get("keyState") in ("missing", "malformed", "rejected")
+    """A problem that the owner can fix by changing a variable or that a code fix removes: it gets one fresh try after
+    each container start (a deploy restarts the container), not a timer."""
+    return (status.get("error") in ("http-auth", "model list: http-auth", "model list: http-blocked", "http-blocked")
+            or status.get("keyState") in ("rejected", "blocked", "unsendable"))
 
 
 def carried_status(p, previous, now, **extra):
     """A provider we are NOT asking this time: keep what we knew about it (so the model chain survives)."""
     st = {"name": p["name"], "kind": p["kind"], "host": host_of(p), "configured": True, "listed": 0, "tested": 0,
           "calls": 0, "results": [dict(r, carried=True) for r in (previous or {}).get("results", [])]}
-    for k in ("listed", "error", "detail", "retryAt", "boot", "keyState", "keyMsg"):
+    for k in ("listed", "error", "detail", "retryAt", "boot", "keyState", "keyMsg", "keyNotes"):
         if previous and k in previous:
             st[k] = previous[k]
     st.update(extra)
@@ -594,9 +651,9 @@ def probe_provider(p, previous, now=None, boot=None, ledger=True):
     ki = key_info(p)
     status = {"name": p["name"], "kind": p["kind"], "host": host_of(p), "configured": ki["state"] != "missing",
               "listed": 0, "tested": 0, "calls": 0, "results": [], "keyState": ki["state"], "keyMsg": ki["msg"],
-              "boot": boot}
+              "keyNotes": ki["notes"], "boot": boot}
     if ki["state"] != "ok":
-        return status   # missing or malformed: no call is made, and the log line says exactly what to fix
+        return status   # missing, or physically impossible to send: no call can be made, and the log says why
 
     # 1. backing off? (a key error gets one fresh try per container start instead)
     retry_at = (previous or {}).get("retryAt") or 0
@@ -645,11 +702,20 @@ def probe_provider(p, previous, now=None, boot=None, ledger=True):
             status["detail"] = err.detail
         if err.cls == "http-auth":
             status["keyState"] = "rejected"
-            status["keyMsg"] = ("%s is well-formed but %s rejected it (HTTP %s)%s. It is probably revoked, from "
-                                "another provider, or not active yet." % (
-                                    ki["var"], host_of(p), err.code or "401/403",
-                                    ": " + err.detail if err.detail else ""))
+            status["keyMsg"] = ("%s was rejected by %s (HTTP %s)%s%s" % (
+                ki["var"], host_of(p), err.code or "401/403",
+                ": " + err.detail if err.detail else "",
+                ". Check that the key is active and was made for this provider" +
+                ((" (note: it " + "; it ".join(ki["notes"]) + ")") if ki["notes"] else "")))
             status["retryAt"] = 0   # a key error is retried once per container start, not on a timer
+        elif err.cls == "http-blocked":
+            status["keyState"] = "blocked"
+            status["keyMsg"] = "%s: %s" % (host_of(p), err.detail)
+            status["retryAt"] = 0   # fresh try after each container start (a code fix redeploys)
+        elif err.cls == "unsendable":
+            status["keyState"] = "unsendable"
+            status["keyMsg"] = err.detail
+            status["retryAt"] = 0
         else:
             status["retryAt"] = backoff_until(now, err.detail)
         status["calls_today"] = used
@@ -688,7 +754,13 @@ def probe_provider(p, previous, now=None, boot=None, ledger=True):
             r["error"] = "not-served" if not_served(err) else err.cls
             if err.detail:
                 r["detail"] = err.detail
-            if err.cls == "http-429" and not model_level_429(err):
+            if err.cls in ("http-blocked", "unsendable"):
+                stop_provider(err, err.cls)             # every call would be refused the same way
+                status["keyState"] = "blocked" if err.cls == "http-blocked" else "unsendable"
+                status["keyMsg"] = "%s: %s" % (host_of(p), err.detail)
+                status["retryAt"] = 0
+                stop = True
+            elif err.cls == "http-429" and not model_level_429(err):
                 stop_provider(err, "http-429")          # throttled or out of quota: the provider is done for now
                 stop = True
             elif err.cls == "http-auth" and r["error"] != "not-served":
@@ -824,8 +896,8 @@ def examples(st, limit=2):
 def provider_line(st, now=None):
     if st.get("keyState") == "missing" or not st.get("configured", True):
         return "%s: no key set (%s)" % (st["name"], st.get("keyMsg") or "variable is empty")
-    if st.get("keyState") == "malformed":
-        return "%s: KEY PROBLEM, not tested, no calls used: %s" % (st["name"], st["keyMsg"])
+    if st.get("keyState") == "unsendable":
+        return "%s: KEY PROBLEM, no call possible: %s" % (st["name"], st["keyMsg"])
     res = st.get("results", [])
     passed = sum(1 for r in res if r.get("easyOk"))
     toolok = sum(1 for r in res if tool_ok(r) and r.get("easyOk"))
@@ -842,7 +914,9 @@ def provider_line(st, now=None):
     if ex:
         parts.append("e.g. " + " | ".join(ex))
     if st.get("keyState") == "rejected":
-        parts.append("KEY PROBLEM: " + st["keyMsg"])
+        parts.append("KEY REJECTED BY THE PROVIDER: " + st["keyMsg"])
+    elif st.get("keyState") == "blocked":
+        parts.append("BLOCKED BEFORE THE KEY WAS CHECKED (not a key problem): " + st["keyMsg"])
     elif st.get("error"):
         parts.append("stopped: " + st["error"])
     if st.get("note"):
@@ -855,7 +929,7 @@ def provider_line(st, now=None):
 
 
 def exclusion_reason(st):
-    if st.get("keyState") in ("missing", "malformed", "rejected"):
+    if st.get("keyState") in ("missing", "unsendable", "rejected", "blocked"):
         return st.get("keyMsg") or "key problem"
     if not st.get("configured", True):
         return "no key set"
@@ -909,14 +983,13 @@ def report(result, now=None, ledger_calls=None, budgets=None):
 
 
 def key_report(providers):
-    """Boot-time key check: no network, no calls. Says for every provider whether its variable is usable."""
+    """Boot-time key check: no network, no calls. Says for every provider whether its variable is present and anything
+    that looks unusual. It never says a key is bad: only the provider can say that."""
     lines = []
     for p in providers:
         ki = key_info(p)
-        if ki["state"] == "ok":
-            lines.append("[pixin-keys] %s: %s" % (p["name"], ki["msg"]))
-        else:
-            lines.append("[pixin-keys] %s: %s: %s" % (p["name"], ki["state"].upper(), ki["msg"]))
+        tag = {"ok": "present", "missing": "MISSING", "unsendable": "CANNOT BE SENT"}[ki["state"]]
+        lines.append("[pixin-keys] %s: %s: %s" % (p["name"], tag, ki["msg"]))
     for line in lines:
         print(line, flush=True)
     return lines

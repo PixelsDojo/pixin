@@ -372,43 +372,77 @@ class ProbeAgainstFakeTests(ProbeEnv):
             self.assertIn(want, pm.extract_detail(raw, k))
         self.assertNotIn(k, pm.extract_detail(('{"error":{"message":"key %s is bad"}}' % k).encode(), k))
 
-    # ---- keys: missing / malformed / rejected -----------------------------------------------------------------
-    def test_key_info_names_the_exact_problem_and_never_shows_the_key(self):
+    # ---- keys: the provider's real answer decides, never a guess about the format ----------------------------------
+    def test_unusual_keys_only_ever_get_notes_never_a_refusal(self):
         p = {"name": "groq", "keyEnv": "PIXINTEST_GROQ", "keyPrefix": "gsk_"}
         good = "gsk_" + "a1b2c3d4e5" * 5
         cases = [
-            (None, "missing", "not set"),
-            ("", "missing", "not set"),
-            (" " + good, "malformed", "space or line break at the start or end"),
-            (good + "\n", "malformed", "space or line break at the start or end"),
-            ('"' + good + '"', "malformed", "wrapped in quote marks"),
-            ("Bearer " + good, "malformed", "Bearer"),
-            ("sk-" + "z" * 40, "malformed", "does not start with gsk_"),
-            ("gsk_short", "malformed", "too short"),
-            (good[:10] + " " + good[10:], "malformed", "space or line break inside"),
-            (good[:10] + "\u2013" + good[11:], "malformed", "not plain ASCII"),
-            (good, "ok", "starts with gsk_"),
+            (" " + good, "space or line break at the start or end"),
+            ('"' + good + '"', "wrapped in quote marks"),
+            ("Bearer " + good, "Bearer"),
+            ("sk-" + "z" * 40, "does not start with the usual gsk_"),
+            ("gsk_short", "only 9 characters long"),
+            (good[:10] + " " + good[10:], "space or line break inside"),
+            (good[:10] + "\u00e9" + good[11:], "not plain ASCII"),            # fits in an HTTP header: the provider decides
+            ("AQ.Ab8RN6-a-brand-new-google-style-key-0123456789", "does not start with the usual gsk_"),
+            (good, None),
         ]
-        for value, state, text in cases:
-            os.environ.pop("PIXINTEST_GROQ", None)
-            if value is not None:
-                os.environ["PIXINTEST_GROQ"] = value
+        for value, note in cases:
+            os.environ["PIXINTEST_GROQ"] = value
             ki = pm.key_info(p)
-            self.assertEqual(ki["state"], state, repr(value))
-            self.assertIn(text, ki["msg"])
-            self.assertNotIn(good, ki["msg"])
-            self.assertNotIn(good[4:20], ki["msg"])
+            self.assertEqual(ki["state"], "ok", repr(value))              # never refused for how it looks
+            self.assertEqual(ki["key"], value)                            # and sent exactly as given (as the agent will)
+            if note:
+                self.assertIn(note, ki["msg"])
+            else:
+                self.assertEqual(ki["notes"], [])
+            self.assertNotIn(good[4:20], ki["msg"])                       # the key itself is never shown
 
-    def test_a_malformed_key_costs_no_calls_and_the_log_says_what_to_fix(self):
-        f = self.add("g", models=["m1-8b"], key='"quoted-key-0123456789abcdef"')
-        os.environ["PIXINTEST_G"] = '"quoted-key-0123456789abcdef"'
+    def test_only_a_missing_or_physically_unsendable_key_means_no_call(self):
+        p = {"name": "groq", "keyEnv": "PIXINTEST_GROQ"}
+        os.environ.pop("PIXINTEST_GROQ", None)
+        self.assertEqual(pm.key_info(p)["state"], "missing")
+        for bad in ("abc\ndef-0123456789-0123456789", "abc\rdef-0123456789-0123456789", "abc\u2013def-0123456789-0123456789"):
+            os.environ["PIXINTEST_GROQ"] = bad
+            self.assertEqual(pm.key_info(p)["state"], "unsendable", repr(bad))
+
+    def test_an_unusual_key_is_still_tested_and_works_when_the_provider_accepts_it(self):
+        f = self.add("g", models=["m1-8b"], key="short", entry_extra={"keyPrefix": "gsk_"})
         self.finish_setup()
         res = pm.run_probe()
-        self.assertEqual(self.calls(f), 0)
         st = res["providers"][0]
-        self.assertEqual(st["keyState"], "malformed")
-        self.assertIn("KEY PROBLEM", pm.provider_line(st))
-        self.assertIn("wrapped in quote marks", pm.provider_line(st))
+        self.assertEqual(st["keyState"], "ok")
+        self.assertIn("only 5 characters long", st["keyMsg"])
+        self.assertIn("does not start with the usual gsk_", st["keyMsg"])
+        self.assertEqual(res["selection"]["primary"]["model"], "m1-8b")     # it works: the provider said yes
+        self.assertGreater(self.calls(f), 0)
+
+    def test_an_unusual_key_the_provider_rejects_costs_one_call_and_reports_the_providers_own_answer(self):
+        f = self.add("g", models=["m1-8b"], key="the-real-key-0123456789abcdef",
+                     list_error=None)
+        os.environ["PIXINTEST_G"] = '"the-real-key-0123456789abcdef"'       # pasted with quote marks
+        self.finish_setup()
+        now = time.time()
+        res = pm.run_probe(now=now)
+        st = res["providers"][0]
+        self.assertEqual(self.calls(f), 0)                                  # no chat call: the list call said no
+        self.assertEqual(pm.ledger_used("g", now), 1)                       # exactly ONE real call
+        self.assertEqual(st["keyState"], "rejected")
+        self.assertIn("rejected by 127.0.0.1", st["keyMsg"])
+        self.assertIn("bad key", st["keyMsg"])                               # the provider's own words
+        self.assertIn("wrapped in quote marks", st["keyMsg"])                # the note explains the likely reason
+        self.assertIn("KEY REJECTED BY THE PROVIDER", pm.provider_line(st))
+
+    def test_a_key_with_a_line_break_makes_no_call_and_says_so(self):
+        f = self.add("g", models=["m1-8b"])
+        os.environ["PIXINTEST_G"] = "key-g-0123456789abcdef\n"
+        self.finish_setup()
+        res = pm.run_probe()
+        st = res["providers"][0]
+        self.assertEqual(st["keyState"], "unsendable")
+        self.assertEqual(self.calls(f), 0)
+        self.assertIn("no call possible", pm.provider_line(st))
+        self.assertIn("line break", pm.provider_line(st))
 
     def test_a_rejected_key_is_reported_as_rejected_and_retried_once_per_container_start(self):
         f = self.add("g", models=["m1-8b"], list_error=(401, {"error": {"message": "Invalid API Key"}}))
@@ -417,13 +451,12 @@ class ProbeAgainstFakeTests(ProbeEnv):
         first = pm.run_probe(now=now)
         st = first["providers"][0]
         self.assertEqual(st["keyState"], "rejected")
-        self.assertIn("well-formed", st["keyMsg"])
-        self.assertIn("rejected it (HTTP 401): Invalid API Key", st["keyMsg"])
+        self.assertIn("rejected by 127.0.0.1", st["keyMsg"])
+        self.assertIn("(HTTP 401): Invalid API Key", st["keyMsg"])
         pm.write_result(first)
         provs = pm.load_providers()
         self.assertIsNone(pm.stale_plan(provs, first, now=now + 60, boot="boot-1"))           # same container: no retry
         self.assertEqual(pm.stale_plan(provs, first, now=now + 60, boot="boot-2"), ("partial", ["g"]))  # new start
-        # the key is fixed (the variable was changed; Railway redeploys): the fresh try succeeds
         f.close()
         self.fakes.remove(f)
         self.add("g", models=["m1-8b"], key=os.environ["PIXINTEST_G"])
@@ -434,12 +467,58 @@ class ProbeAgainstFakeTests(ProbeEnv):
         self.assertEqual(second["providers"][0]["keyState"], "ok")
         self.assertEqual(second["selection"]["primary"]["model"], "m1-8b")
 
-    def test_boot_key_report_makes_no_network_call(self):
-        f = self.add("g", models=["m1-8b"])
+    def test_boot_key_report_makes_no_network_call_and_never_calls_a_key_bad(self):
+        f = self.add("g", models=["m1-8b"], key="short")
         self.finish_setup()
         lines = pm.key_report(pm.load_providers())
-        self.assertIn("looks well-formed", lines[0])
+        self.assertIn("present", lines[0])
+        self.assertIn("only 5 characters long", lines[0])
+        self.assertNotIn("bad", lines[0].lower().replace("provider's answer", ""))
         self.assertEqual(self.calls(f), 0)
+
+    # ---- Cloudflare: Groq's "error code: 1010" ------------------------------------------------------------------------
+    def test_the_probe_does_not_send_pythons_default_user_agent(self):
+        h = pm.client_headers()
+        self.assertEqual(h["User-Agent"], "node")                            # like the website's fetch calls
+        self.assertNotIn("Python", " ".join(h.values()))
+        self.assertEqual(pm.auth_headers({"kind": "openai"}, "k")["Authorization"], "Bearer k")
+        self.assertEqual(pm.auth_headers({"kind": "gemini"}, "k")["x-goog-api-key"], "k")
+        os.environ["PIXIN_PROBE_USER_AGENT"] = "custom-agent/1"
+        self.assertEqual(pm.client_headers()["User-Agent"], "custom-agent/1")
+
+    def test_a_provider_that_blocks_pythons_user_agent_works_with_ours(self):
+        f = self.add("groq", models=["m1-70b"], block_ua="Python-urllib")
+        self.finish_setup()
+        res = pm.run_probe()
+        self.assertEqual(res["providers"][0]["keyState"], "ok")
+        self.assertEqual(res["selection"]["primary"]["model"], "m1-70b")
+
+    def test_error_code_1010_is_reported_as_blocked_by_cloudflare_not_as_a_rejected_key(self):
+        os.environ["PIXIN_PROBE_USER_AGENT"] = "Python-urllib/3.14"          # what the old probe sent
+        f = self.add("groq", models=["m1-70b"], block_ua="Python-urllib")
+        self.finish_setup()
+        now = time.time()
+        first = pm.run_probe(now=now)
+        st = first["providers"][0]
+        self.assertEqual(st["error"], "model list: http-blocked")
+        self.assertEqual(st["keyState"], "blocked")                          # NOT "rejected"
+        self.assertIn("blocked by Cloudflare (error 1010)", st["keyMsg"])
+        self.assertIn("says nothing about the key", st["keyMsg"])
+        line = pm.provider_line(st)
+        self.assertIn("BLOCKED BEFORE THE KEY WAS CHECKED (not a key problem)", line)
+        self.assertNotIn("REJECTED", line)
+        self.assertEqual(pm.ledger_used("groq", now), 1)                     # one call, then it left it alone
+        pm.write_result(first)
+        provs = pm.load_providers()
+        self.assertIsNone(pm.stale_plan(provs, first, now=now + 60, boot="boot-1"))
+        self.assertEqual(pm.stale_plan(provs, first, now=now + 60, boot="boot-2"), ("partial", ["groq"]))  # after a deploy
+
+    def test_cloudflare_pages_are_recognised_and_ordinary_errors_are_not(self):
+        self.assertIn("1010", pm.cloudflare_block(403, b"error code: 1010"))
+        self.assertIn("1020", pm.cloudflare_block(403, b"<html><title>Attention Required! | Cloudflare</title>error code: 1020</html>"))
+        self.assertIsNone(pm.cloudflare_block(403, b'{"error":{"message":"Forbidden"}}'))
+        self.assertIsNone(pm.cloudflare_block(401, b"error code: 1010"))
+        self.assertIsNone(pm.cloudflare_block(403, b"model not available"))
 
     # ---- earlier behaviour that must keep working -----------------------------------------------------------------
     def test_retry_reaches_a_working_model_behind_models_with_no_free_tier(self):
@@ -712,6 +791,14 @@ class RepoHygieneTests(unittest.TestCase):
         self.assertNotIn("0.0.0.0", "\n".join(l for l in run.splitlines() if not l.lstrip().startswith("#")))
         self.assertIn("dashboard_preflight.sh", run)
         self.assertIn("dashboard_preflight.sh", read("railway/s6/pixin-dashboard-gate/run"))
+
+    def test_the_boot_log_proves_what_this_container_contains(self):
+        seed = read("etc/cont-init.d/005-pixin-seed")
+        self.assertIn("everything ABOVE this line is from an older container", seed)
+        setup = read("etc/cont-init.d/20-pixin-setup")
+        self.assertIn("self-check", setup)
+        self.assertIn("bundled-skills-folder=", setup)
+        self.assertIn("agents-own-dashboard-service=", setup)
 
     def test_no_bundled_skills_and_no_dashboard_in_the_image(self):
         d = read("Dockerfile")

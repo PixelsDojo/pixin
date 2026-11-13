@@ -13,6 +13,7 @@ export PYTHONPATH="/opt/hermes-webui/.pydeps${PYTHONPATH:+:$PYTHONPATH}"
 # rejected API key one new try after each start (changing a Railway variable redeploys the container).
 cat /proc/sys/kernel/random/uuid > /run/pixin-boot-id 2>/dev/null || date +%s > /run/pixin-boot-id
 chmod 0644 /run/pixin-boot-id 2>/dev/null
+echo "[pixin] ================ boot of this container: everything ABOVE this line is from an older container ================"
 # Which build is this? (Railway sets these variables; the image also has them baked in at build time.)
 echo "[pixin] build: image=[$(cat /opt/pixin/BUILD_INFO 2>/dev/null || echo unknown)] running: branch=${RAILWAY_GIT_BRANCH:-n/a} commit=${RAILWAY_GIT_COMMIT_SHA:-n/a}"
 
