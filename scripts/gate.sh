@@ -294,10 +294,14 @@ check "config has no model block" "$(docker exec $CTN grep -q '^model:' /opt/dat
 
 echo "== 14. a boot with no password refuses to open the WebUI"
 docker rm -f $CTN >/dev/null 2>&1; docker volume rm -f $VOL >/dev/null 2>&1
-start_container "${ALL_KEYS[@]}"
-sleep 25
-check "WebUI is NOT reachable without HERMES_WEBUI_PASSWORD" "$([ "$(curl -s -o /dev/null -w '%{http_code}' $B/health)" != 200 ] && echo yes || echo no)"
-check "log explains why" "$(docker logs $CTN 2>&1 | grep -q 'refusing to bind' && echo yes || echo no)"
+start_container
+REFUSED=no
+for i in $(seq 1 40); do
+    if docker logs $CTN 2>&1 | grep -q 'refusing to bind'; then REFUSED=yes; break; fi
+    sleep 3
+done
+check "the WebUI service started and said it refuses to bind without HERMES_WEBUI_PASSWORD" "$REFUSED"
+check "WebUI is NOT reachable without HERMES_WEBUI_PASSWORD" "$([ "$REFUSED" = yes ] && [ "$(curl -s -o /dev/null -w '%{http_code}' $B/health)" != 200 ] && echo yes || echo no)"
 
 echo
 if [ "$FAILS" = 0 ]; then echo "GATE: ALL CHECKS PASSED"; exit 0; else echo "GATE: $FAILS CHECK(S) FAILED"; exit 1; fi
