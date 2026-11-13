@@ -45,7 +45,10 @@ RUN set -eu; \
 
 # ---- Pixin: rules, model probe, config applier (root-owned, read-only) ----
 COPY pixin/ /opt/pixin/
-RUN chown -R root:root /opt/pixin && chmod -R a+rX,go-w /opt/pixin
+ARG RAILWAY_GIT_COMMIT_SHA=unknown
+ARG RAILWAY_GIT_BRANCH=unknown
+RUN echo "railway branch=${RAILWAY_GIT_BRANCH} commit=${RAILWAY_GIT_COMMIT_SHA} features=no-bundled-skills,no-dashboard-service,probe-v3" > /opt/pixin/BUILD_INFO \
+ && chown -R root:root /opt/pixin && chmod -R a+rX,go-w /opt/pixin
 
 # boot steps: 005 writes the stamped config + read-only SOUL.md BEFORE Hermes' own setup (no schema migration);
 # 20 probes the models on first boot and re-applies Pixin's managed settings

@@ -9,6 +9,8 @@ Each server has its OWN configuration (so several can run in one process or one 
   delay       seconds to wait before every chat answer (a slow provider)
   rate_limit  model ids that always answer HTTP 429 (a free tier with no quota for a new model)
   rate_limit_detail  the message sent with that 429 (default: a "no quota for this model" message)
+  model_errors  {model id: (http status, JSON body)}  that model always answers this (a refusal, a 404...)
+  list_error    (http status, JSON body)  the model list itself fails (a rejected key...)
   empty       model ids that answer with empty content (a reasoning model that ran out of tokens)
   openrouter  list models the way OpenRouter does (":free" ids with zero price, plus paid ids)
 
@@ -52,6 +54,8 @@ def make_handler(cfg):
             if not self._authed():
                 return self._json(401, {"error": {"message": "bad key"}})
             if self.path.split("?")[0].rstrip("/").endswith("/models"):
+                if cfg["list_error"]:
+                    return self._json(cfg["list_error"][0], cfg["list_error"][1])
                 data = []
                 for i, m in enumerate(cfg["models"]):
                     item = {"id": m, "created": 1760000000 + i}
@@ -85,6 +89,7 @@ def make_handler(cfg):
             if cfg["log"]:
                 with open(cfg["log"], "a") as fh:
                     fh.write(json.dumps({
+                        "ts": round(time.time(), 2), "ua": self.headers.get("User-Agent", "")[:40],
                         "server": cfg["name"], "model": model, "tools": tools, "last_user": last[:200],
                         "soul_in_system": "never expose a secret" in system.lower(),
                         "system_chars": len(system),
@@ -95,6 +100,9 @@ def make_handler(cfg):
                     fh.write(system)
             if cfg["delay"]:
                 time.sleep(cfg["delay"])
+            if model in cfg["model_errors"]:
+                code, err_body = cfg["model_errors"][model]
+                return self._json(code, err_body)
             if model in cfg["rate_limit"]:
                 return self._json(429, {"error": {"message": cfg["rate_limit_detail"]}})
             message = {"role": "assistant", "content": reply_for(last)}
@@ -128,10 +136,11 @@ def make_handler(cfg):
 
 def serve(port=0, key="", models=("fake-large-70b", "fake-small-8b"), log="", name="fake", delay=0.0,
           rate_limit=(), empty=(), openrouter=False, system_dump="",
-          rate_limit_detail="quota exceeded for this model, limit: 0"):
+          rate_limit_detail="quota exceeded for this model, limit: 0", model_errors=None, list_error=None):
     cfg = {"key": key, "models": list(models), "log": log, "name": name, "delay": float(delay),
            "rate_limit": set(rate_limit), "empty": set(empty), "openrouter": bool(openrouter),
-           "system_dump": system_dump, "rate_limit_detail": rate_limit_detail}
+           "system_dump": system_dump, "rate_limit_detail": rate_limit_detail,
+           "model_errors": dict(model_errors or {}), "list_error": list_error}
     return ThreadingHTTPServer(("0.0.0.0", port), make_handler(cfg))
 
 

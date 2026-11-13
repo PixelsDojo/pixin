@@ -5,6 +5,7 @@
 #   fakea       its newest model always answers 429 (a free tier with no quota for it)
 #   fakeb       answers 9 seconds late (slower than the website's old latency caps)
 #   fakec       normal
+#   fakeq       out of DAILY quota (every model answers 429 "exceeded your current quota"): asked ONCE, then left alone
 #
 #   scripts/gate.sh                   build the image, then run every check
 #   SKIP_BUILD=1 scripts/gate.sh      reuse the image already tagged pixin:p1
@@ -65,8 +66,9 @@ start_container() {   # extra docker args
         -e PIXIN_PROVIDERS_FILE=/gate/providers.json "$@" pixin:p1 >/dev/null
 }
 
-ALL_KEYS=(-e OPENROUTER_API_KEY=gate-or-key -e OPENROUTER_BASE_URL=http://127.0.0.1:8100/v1
-          -e FAKEA_KEY=gate-a-key -e FAKEB_KEY=gate-b-key -e FAKEC_KEY=gate-c-key
+ALL_KEYS=(-e OPENROUTER_API_KEY=gate-or-key-0123456789abcdef -e OPENROUTER_BASE_URL=http://127.0.0.1:8100/v1
+          -e FAKEA_KEY=gate-a-key-0123456789abcdef -e FAKEB_KEY=gate-b-key-0123456789abcdef -e FAKEC_KEY=gate-c-key-0123456789abcdef
+          -e FAKEQ_KEY=gate-q-key-0123456789abcdef
           -e PIXIN_PROBE_TIMEOUT_MS=25000)
 
 login() {   # cookie jar, password -> http code
@@ -119,13 +121,15 @@ cat > "$WORK/providers.json" <<EOF
  {"name":"openrouter","kind":"openai","baseUrl":"http://127.0.0.1:8100/v1","keyEnv":"OPENROUTER_API_KEY","freeOnly":true,"agent":{"provider":"openrouter"}},
  {"name":"fakea","kind":"openai","baseUrl":"http://127.0.0.1:8101/v1","keyEnv":"FAKEA_KEY","agent":{"provider":"fakea","custom":true}},
  {"name":"fakeb","kind":"openai","baseUrl":"http://127.0.0.1:8102/v1","keyEnv":"FAKEB_KEY","agent":{"provider":"fakeb","custom":true}},
- {"name":"fakec","kind":"openai","baseUrl":"http://127.0.0.1:8103/v1","keyEnv":"FAKEC_KEY","agent":{"provider":"fakec","custom":true}}]}
+ {"name":"fakec","kind":"openai","baseUrl":"http://127.0.0.1:8103/v1","keyEnv":"FAKEC_KEY","agent":{"provider":"fakec","custom":true}},
+ {"name":"fakeq","kind":"openai","baseUrl":"http://127.0.0.1:8104/v1","keyEnv":"FAKEQ_KEY","agent":{"provider":"fakeq","custom":true}}]}
 EOF
 : > "$WORK/calls.jsonl"
-start_fake openrouter 8100 FAKE_KEY=gate-or-key FAKE_OPENROUTER=1 FAKE_MODELS="or/model-a:free,or/model-b:free,or/paid-large"
-start_fake fakea 8101 FAKE_KEY=gate-a-key FAKE_MODELS="a-2.0-70b,a-1.0-8b" FAKE_429_MODELS=a-2.0-70b FAKE_DELAY=0.4
-start_fake fakeb 8102 FAKE_KEY=gate-b-key FAKE_MODELS="b-1.0-8b" FAKE_DELAY=9
-start_fake fakec 8103 FAKE_KEY=gate-c-key FAKE_MODELS="c-1.0-8b,c-0.9-8b" FAKE_DELAY=0.4
+start_fake openrouter 8100 FAKE_KEY=gate-or-key-0123456789abcdef FAKE_OPENROUTER=1 FAKE_MODELS="or/model-a:free,or/model-b:free,or/paid-large"
+start_fake fakea 8101 FAKE_KEY=gate-a-key-0123456789abcdef FAKE_MODELS="a-2.0-70b,a-1.0-8b" FAKE_429_MODELS=a-2.0-70b FAKE_DELAY=0.4
+start_fake fakeb 8102 FAKE_KEY=gate-b-key-0123456789abcdef FAKE_MODELS="b-1.0-8b" FAKE_DELAY=9
+start_fake fakec 8103 FAKE_KEY=gate-c-key-0123456789abcdef FAKE_MODELS="c-1.0-8b,c-0.9-8b" FAKE_DELAY=0.4
+start_fake fakeq 8104 FAKE_KEY=gate-q-key-0123456789abcdef FAKE_MODELS="q-2.0-70b,q-1.0-8b" FAKE_429_MODELS="q-2.0-70b,q-1.0-8b" FAKE_429_DETAIL="You exceeded your current quota, please check your plan and billing details."
 sleep 1
 
 echo "== 5. first boot: NO Telegram variables, fresh volume"
@@ -145,9 +149,25 @@ check "the slow provider (9 s per answer) made it into the chain" "$(docker exec
 check "the rate-limited model is not the one chosen for fakea" "$(docker exec $CTN grep -q 'a-2.0-70b' /opt/data/config.yaml && echo no || echo yes)"
 check "config is stamped with a schema version (got: $SCHEMA)" "$([ "$SCHEMA" != none ] && echo yes || echo no)"
 check "toolsets in config.yaml are exactly memory,todo,session_search,clarify" "$(yn "$TSOK" yes)"
+check "boot log says which build is running" "$(echo "$LOGS" | grep -q '\[pixin\] build: image=\[.*no-bundled-skills' && echo yes || echo no)"
+check "boot log has a key check line for every provider (no network)" "$(echo "$LOGS" | grep -c '\[pixin-keys\]' | xargs -I{} sh -c '[ {} -ge 5 ] && echo yes || echo no')"
+check "the old image's lines are absent: no 'total bundled', no 'dashboard: starting'" "$(echo "$LOGS" | grep -qE 'total bundled|dashboard: starting' && echo no || echo yes)"
+check "log shows the daily probe-call ledger per provider" "$(echo "$LOGS" | grep -q 'probe calls today (UTC .*fakea [0-9]*/15' && echo yes || echo no)"
+fakeq_calls() { python3 - "$1" <<'PYEOF'
+import json, sys
+print(sum(1 for l in open(sys.argv[1]) if json.loads(l)["server"] == "fakeq"))
+PYEOF
+}
+check "the out-of-daily-quota provider (fakeq) was asked exactly ONCE" "$(yn "$(fakeq_calls "$WORK/calls.jsonl")" 1)"
+check "fakeq's retry time is at least 5.9 hours away" "$(docker exec $CTN python3 -c '
+import json, time
+d = json.load(open("/opt/data/pixin/models.json"))
+q = [p for p in d["providers"] if p["name"] == "fakeq"][0]
+print("yes" if q.get("retryAt", 0) >= time.time() + 5.9 * 3600 else "no")')"
 check "log shows the paid-lane guard on the status line" "$(echo "$LOGS" | grep -q 'paid-lane=BLOCKED' && echo yes || echo no)"
 check "no paid OpenRouter model was ever asked for anything during the probe" "$(grep -q 'or/paid-large' "$WORK/calls.jsonl" && echo no || echo yes)"
 
+cp "$WORK/calls.jsonl" "$WORK/calls_all.jsonl"; : > "$WORK/calls.jsonl"   # calls_all keeps every call; calls.jsonl is emptied per step
 echo "== 6. no dashboard, no bundled skills"
 check "no 'hermes dashboard' process" "$(yn "$(docker exec $CTN sh -c 'ps -eo args | grep -c "[h]ermes dashboard"')" 0)"
 check "no dashboard supervisor process either (the service is gone from s6)" "$(yn "$(docker exec $CTN sh -c 'ps -eo args | grep -c "[s]6-supervise dashboard"; ls /run/service | grep -c "^dashboard$"' | tr '\n' '+')" "0+0+")"
@@ -164,7 +184,7 @@ check "right password accepted (200)" "$(yn "$(login "$WORK/jar" $PASS_WEB)" 200
 echo "== 8. Pixin answers"
 SID=$(curl -s -b "$WORK/jar" -X POST -H 'Content-Type: application/json' -d '{}' $B/api/session/new | python3 -c 'import json,sys;print(json.load(sys.stdin)["session"]["session_id"])')
 check "session created" "$([ -n "$SID" ] && echo yes || echo no)"
-: > "$WORK/calls.jsonl"
+cat "$WORK/calls.jsonl" >> "$WORK/calls_all.jsonl"; : > "$WORK/calls.jsonl"
 curl -s -b "$WORK/jar" -X POST -H 'Content-Type: application/json' -d "{\"session_id\":\"$SID\",\"message\":\"Hi Pixin, say hello.\"}" $B/api/chat/start >/dev/null
 REPLY=""
 for i in $(seq 1 25); do
@@ -247,7 +267,10 @@ read -r PRIM NFB NOTHER SCHEMA TSOK TAMP <<< "$(cfg_py)"
 check "after the restart the toolsets in config.yaml are still exactly memory,todo,session_search,clarify" "$(yn "$TSOK" yes)"
 check "the tampering was reverted at restart" "$(yn "$TAMP" no)"
 check "still no schema migration after the restart" "$(docker logs $CTN 2>&1 | grep -q 'Migrating config schema' && echo no || echo yes)"
+check "after the restart and the minute loop, fakeq has still been asked only ONCE (no re-probe of a provider out of quota)" "$(cat "$WORK/calls_all.jsonl" "$WORK/calls.jsonl" > "$WORK/calls_sum.jsonl"; yn "$(fakeq_calls "$WORK/calls_sum.jsonl")" 1)"
+check "no bundled skill appeared after the gateway started (still 0)" "$(yn "$(docker exec $CTN sh -c 'find /opt/data/skills -name SKILL.md 2>/dev/null | wc -l')" 0)"
 check "the model chain survived the restart ($NFB fallbacks)" "$([ "${NFB:-0}" -ge 2 ] && echo yes || echo no)"
+cat "$WORK/calls.jsonl" >> "$WORK/calls_all.jsonl"
 : > "$WORK/calls.jsonl"
 curl -s -b "$WORK/jar2" -X POST -H 'Content-Type: application/json' -d "{\"session_id\":\"$SID\",\"message\":\"Still there?\"}" $B/api/chat/start >/dev/null
 sleep 10

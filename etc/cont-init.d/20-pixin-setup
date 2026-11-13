@@ -15,6 +15,9 @@ PY=/opt/hermes/.venv/bin/python
 mkdir -p "$PIXIN_DATA_DIR"
 chown hermes:hermes "$PIXIN_DATA_DIR" 2>/dev/null || true
 
+# Every boot, no network: is each API key variable present and well-formed? (Says what to fix if not.)
+s6-setuidgid hermes "$PY" /opt/pixin/probe_models.py --check-keys || true
+
 if [ ! -s "$PIXIN_DATA_DIR/models.json" ]; then
     echo "[pixin] first boot: probing models (up to 120s)"
     timeout 120 s6-setuidgid hermes "$PY" /opt/pixin/probe_models.py \

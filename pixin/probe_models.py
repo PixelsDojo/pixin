@@ -1,19 +1,29 @@
 #!/usr/bin/env python3
-"""Pixin model probe: a Python port of the pixelsdojo site's llmProbe/llmProviders.
+"""Pixin model probe: a Python port of the pixelsdojo site's llmProbe/llmProviders, built to be gentle with
+free quotas (the website shares the same keys).
 
-For every provider whose key variable is set:
+For every provider whose key variable is set and well-formed:
   1. ask the provider which models it has (/models),
-  2. keep plausible chat models (same filters as the site),
-  3. give each a small canary job made of INVENTED names and numbers (so no model can answer from
-     memory) and check the answer with code,
-  4. test tool calling on the best ones (Pixin uses tools),
-  5. rank, and pick one primary model plus a fallback list.
-No model name is typed anywhere: the names are whatever the providers offer today.
+  2. keep plausible chat models (same filters as the site, plus the agent's 64K minimum window),
+  3. give each a small canary job made of INVENTED names and numbers (so no model can answer from memory),
+  4. test tool calling (Pixin uses tools),
+  5. rank, and pick one primary model plus fallbacks spread across providers.
+No model name is typed anywhere.
 
-Privacy: a key only ever goes into a request header. Errors are reduced to a short class
-("timeout", "http-429" ...) plus a sanitised provider message; the output file never holds a key.
+Quota rules (all of them are tested):
+  - at most PIXIN_PROBE_DAILY_CALLS (default 15) calls per provider per UTC day, counted in a ledger on the
+    volume that is written after every call;
+  - a provider that says it is out of quota or throttled is left alone for at least 6 hours (until the daily
+    reset when it says "per day");  a provider is never probed more than once per 6 hours;
+  - a rejected key gets one fresh try after each container start (you changed the variable and Railway
+    redeployed), still inside the daily budget;
+  - running out of budget or being backed off keeps the model chain that already exists.
+
+Privacy: a key only ever goes into a request header. Messages from providers are shown with anything key-like
+removed. Only the documented public prefix of a key (like gsk_) and its length are ever logged.
 Standard library only (runs on the agent's own Python).
 """
+import fcntl
 import json
 import os
 import re
@@ -25,9 +35,11 @@ from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("PIXIN_DATA_DIR", "/opt/data/pixin")
-PROBE_VERSION = 2          # bump when the probe logic changes: an older models.json then counts as stale
+PROBE_VERSION = 3          # bump when the probe logic changes: an older models.json then counts as stale
 REPROBE_SECONDS = 6 * 3600
-RETRY_SECONDS = 15 * 60    # a rate-limited / unfinished provider is probed again after this
+MIN_BACKOFF = 6 * 3600     # never probe the same provider more than once in this time after a problem
+DAILY_CALLS_DEFAULT = 15
+NOT_SERVED_TTL = 7 * 24 * 3600   # a model the provider does not serve is not tried again for a week
 HARD_CHECKS = 6
 MIN_HARD_SCORE = 5
 MAX_FALLBACKS = 4
@@ -52,15 +64,41 @@ def provider_deadline_s():
     return env_int("PIXIN_PROBE_PROVIDER_DEADLINE_S", 150, 5)
 
 
+def utc(ts):
+    return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(ts))
+
+
+def today_utc(now=None):
+    return time.strftime("%Y-%m-%d", time.gmtime(now or time.time()))
+
+
+def next_utc_midnight(now=None):
+    now = now or time.time()
+    return (int(now) // 86400 + 1) * 86400
+
+
+def boot_id():
+    """Changes every time the container starts (written by 005-pixin-seed into /run, which is a fresh tmpfs)."""
+    v = os.environ.get("PIXIN_BOOT_ID")
+    if v:
+        return v
+    try:
+        with open("/run/pixin-boot-id", "r", encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
 # ---------------------------------------------------------------------------
-# Errors and key hygiene
+# Errors, messages from providers, key hygiene
 # ---------------------------------------------------------------------------
 
 class CallError(Exception):
-    def __init__(self, cls, detail=None):
+    def __init__(self, cls, detail=None, code=None):
         Exception.__init__(self, cls)
         self.cls = cls
         self.detail = detail
+        self.code = code
 
 
 def sanitize_detail(text, key=None):
@@ -73,6 +111,38 @@ def sanitize_detail(text, key=None):
     return t if len(t) <= 220 else t[:217] + "..."
 
 
+def extract_detail(raw, key):
+    """The provider's own reason, whatever shape it comes in: {"error":{"message":..}}, {"error":".."},
+    {"message":..}, problem+json {"title":..,"detail":..} (NVIDIA), or a plain-text body."""
+    text = raw.decode("utf-8", "replace") if isinstance(raw, (bytes, bytearray)) else str(raw or "")
+    try:
+        j = json.loads(text)
+    except ValueError:
+        j = None
+    msg = None
+    if isinstance(j, dict):
+        e = j.get("error")
+        if isinstance(e, str) and e:
+            msg = e
+        elif isinstance(e, dict):
+            for k in ("message", "detail", "title", "code"):
+                if isinstance(e.get(k), str) and e[k]:
+                    msg = e[k]
+                    break
+        if not msg:
+            for k in ("detail", "message", "title", "error_description"):
+                v = j.get(k)
+                if isinstance(v, str) and v:
+                    msg = v
+                    break
+                if isinstance(v, (list, dict)) and v:
+                    msg = json.dumps(v)[:300]
+                    break
+    if not msg and text.strip():
+        msg = text.strip()[:300]
+    return sanitize_detail(msg, key) if msg else None
+
+
 def status_class(status):
     if status == 429:
         return "http-429"
@@ -83,13 +153,45 @@ def status_class(status):
     return "http-4xx"
 
 
+def key_info(p):
+    """Look at the RAW variable (the agent uses the raw value, so what the probe is allowed to use must be what the
+    agent can use). state: ok | missing | malformed. Never returns more than the public prefix and the length."""
+    var = None
+    raw = None
+    for name in (p.get("keyEnv"), p.get("altKeyEnv")):
+        if name and os.environ.get(name):
+            var, raw = name, os.environ[name]
+            break
+    if raw is None or raw == "":
+        return {"state": "missing", "var": p.get("keyEnv"), "key": None,
+                "msg": "%s is not set (or is empty)" % p.get("keyEnv")}
+    problems = []
+    if raw != raw.strip():
+        problems.append("has a space or line break at the start or end")
+    s = raw.strip()
+    if len(s) >= 2 and s[0] in "\"'" and s[-1] == s[0]:
+        problems.append("is wrapped in quote marks")
+    if s.lower().startswith("bearer "):
+        problems.append("starts with the word 'Bearer '")
+    if re.search(r"\s", s):
+        problems.append("contains a space or line break inside it")
+    if not s.isascii():
+        problems.append("contains characters that are not plain ASCII (a smart quote or a dash?)")
+    prefix = p.get("keyPrefix")
+    bare = s.strip("\"'")
+    if prefix and not bare.startswith(prefix):
+        problems.append("does not start with %s, which this provider's keys always do (is it the right key?)" % prefix)
+    if len(s) < 20:
+        problems.append("is only %d characters long, too short for a key" % len(s))
+    if problems:
+        return {"state": "malformed", "var": var, "key": None,
+                "msg": "%s %s" % (var, "; ".join(problems))}
+    note = ("starts with %s, " % prefix if prefix else "") + "%d characters" % len(s)
+    return {"state": "ok", "var": var, "key": s, "msg": "%s looks well-formed (%s)" % (var, note)}
+
+
 def provider_key(p):
-    for var in (p.get("keyEnv"), p.get("altKeyEnv")):
-        if var:
-            v = (os.environ.get(var) or "").strip()
-            if v:
-                return v
-    return None
+    return key_info(p)["key"]
 
 
 def host_of(p):
@@ -113,14 +215,10 @@ def http_json(url, headers, body, key):
         detail = None
         if 400 <= err.code < 500:
             try:
-                j = json.loads(err.read(8192).decode("utf-8", "replace"))
-                e = j.get("error") if isinstance(j, dict) else None
-                msg = e if isinstance(e, str) else (e.get("message") if isinstance(e, dict) else None)
-                msg = msg or (j.get("message") if isinstance(j, dict) else None)
-                detail = sanitize_detail(msg, key) if isinstance(msg, str) else None
+                detail = extract_detail(err.read(8192), key)
             except Exception:
                 detail = None
-        raise CallError(status_class(err.code), detail or None)
+        raise CallError(status_class(err.code), detail or None, err.code)
     except TimeoutError:
         raise CallError("timeout")
     except urllib.error.URLError as err:
@@ -131,6 +229,94 @@ def http_json(url, headers, body, key):
         return json.loads(raw.decode("utf-8", "replace"))
     except ValueError:
         raise CallError("bad-json")
+
+
+# What a 429 / 4xx message means
+NO_FREE_TIER_RE = re.compile(r"\blimit:\s*0\b", re.I)                   # THIS model has no free quota at all
+DAILY_RE = re.compile(r"per[- ]day|daily|free-models-per-day|current quota|billing", re.I)
+NOT_SERVED_RE = re.compile(
+    r"only available|not available|unavailable|agentic|harness|not served|not supported|no endpoints|deprecated|"
+    r"gated|function .*not found|not found for account|unknown model|does not exist|model.?not.?found|"
+    r"requires? (an? )?(upgrade|subscription|access)|no access|not enabled", re.I)
+
+
+def model_level_429(err):
+    """Only "limit: 0" says that this one model has no free tier. Any other 429 (throttled, daily quota used
+    up, free models per day...) means the provider is done for now."""
+    return bool(err is not None and err.cls == "http-429" and err.detail and NO_FREE_TIER_RE.search(err.detail))
+
+
+def backoff_until(now, detail=None):
+    """When to ask this provider again after it said 'no': never sooner than 6 hours, and for a daily quota
+    not before the next UTC reset."""
+    until = now + MIN_BACKOFF
+    if detail and DAILY_RE.search(detail):
+        until = max(until, next_utc_midnight(now) + 600)
+    return int(until)
+
+
+def not_served(err):
+    """The provider refuses THIS model (not the key): 'only available on agentic harnesses', 'function not found
+    for account', 404..."""
+    if err is None or err.cls not in ("http-4xx", "http-auth"):
+        return False
+    if err.code in (404, 410):
+        return True
+    return bool(err.detail and NOT_SERVED_RE.search(err.detail))
+
+
+# ---------------------------------------------------------------------------
+# Daily call ledger (on the volume; written after EVERY call so a killed probe cannot forget it)
+# ---------------------------------------------------------------------------
+
+def ledger_path():
+    return os.path.join(DATA_DIR, "probe_usage.json")
+
+
+def _ledger_update(fn, now=None):
+    os.makedirs(DATA_DIR, exist_ok=True)
+    with open(ledger_path() + ".lock", "a+") as lockfh:
+        fcntl.flock(lockfh, fcntl.LOCK_EX)
+        try:
+            try:
+                with open(ledger_path(), "r", encoding="utf-8") as fh:
+                    data = json.load(fh)
+            except (OSError, ValueError):
+                data = {}
+            day = today_utc(now)
+            if data.get("day") != day:
+                data = {"day": day, "calls": {}}
+            data.setdefault("calls", {})
+            out = fn(data)
+            tmp = ledger_path() + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(data, fh)
+            os.replace(tmp, ledger_path())
+            return out
+        finally:
+            fcntl.flock(lockfh, fcntl.LOCK_UN)
+
+
+def ledger_add(name, now=None):
+    def add(data):
+        data["calls"][name] = data["calls"].get(name, 0) + 1
+        return data["calls"][name]
+    return _ledger_update(add, now)
+
+
+def ledger_used(name, now=None):
+    return _ledger_update(lambda d: d["calls"].get(name, 0), now)
+
+
+def ledger_snapshot(now=None):
+    return _ledger_update(lambda d: dict(d["calls"]), now)
+
+
+def daily_budget(p):
+    try:
+        return max(1, int(p.get("dailyCalls") or env_int("PIXIN_PROBE_DAILY_CALLS", DAILY_CALLS_DEFAULT)))
+    except (TypeError, ValueError):
+        return DAILY_CALLS_DEFAULT
 
 
 # ---------------------------------------------------------------------------
@@ -237,9 +423,10 @@ def compile_all(patterns):
     return out
 
 
-def pick_candidates(p, models, max_default):
+def pick_candidates(p, models, max_default, skip_ids=()):
     inc, exc = compile_all(p.get("include")), compile_all(p.get("exclude"))
-    lst = [m for m in models if not NOT_CHAT_RE.search(m["id"])]
+    skip = set(skip_ids)
+    lst = [m for m in models if not NOT_CHAT_RE.search(m["id"]) and m["id"] not in skip]
     lst = [m for m in lst if m.get("textOnly") is not False]
     lst = [m for m in lst if m.get("contextLen") is None or m["contextLen"] >= MIN_CONTEXT]
     if p.get("freeOnly"):
@@ -370,10 +557,10 @@ def score_hard(reply):
 # Probe
 # ---------------------------------------------------------------------------
 
-def empty_result(provider, kind, model):
+def empty_result(provider, kind, model, now=None):
     return {"provider": provider, "kind": kind, "model": model, "easyOk": False, "easyMs": 0, "hardTested": False,
             "hardScore": 0, "hardOk": False, "hardFull": False, "hardMs": 0, "toolTested": False,
-            "toolOk": False, "tier": None}
+            "toolOk": False, "tier": None, "at": int(now or time.time())}
 
 
 def timed(fn):
@@ -384,109 +571,149 @@ def timed(fn):
         return None, int((time.time() - t0) * 1000), err
 
 
-NO_QUOTA_RE = re.compile(r"limit:\s*0|no quota|exceeded your current quota|quota exceeded", re.I)
+def is_key_error(status):
+    return status.get("error") in ("http-auth", "model list: http-auth") or status.get("keyState") in ("missing", "malformed", "rejected")
 
 
-def no_quota(err):
-    """A 429 that says THIS model has no quota (a free tier with nothing for its newest or biggest models) is that
-    model's failure. Only a plain throttle ("rate limit reached, try again") says the whole provider is busy."""
-    return bool(err is not None and err.cls == "http-429" and err.detail and NO_QUOTA_RE.search(err.detail))
+def carried_status(p, previous, now, **extra):
+    """A provider we are NOT asking this time: keep what we knew about it (so the model chain survives)."""
+    st = {"name": p["name"], "kind": p["kind"], "host": host_of(p), "configured": True, "listed": 0, "tested": 0,
+          "calls": 0, "results": [dict(r, carried=True) for r in (previous or {}).get("results", [])]}
+    for k in ("listed", "error", "detail", "retryAt", "boot", "keyState", "keyMsg"):
+        if previous and k in previous:
+            st[k] = previous[k]
+    st.update(extra)
+    return st
 
 
-def probe_provider(p, previous, now=None):
-    """Test one provider. Never raises. A rate-limit answer skips that model (a free tier often has no quota
-    for its newest model) and only two in a row stop the provider, which is then re-probed after RETRY_SECONDS."""
+def probe_provider(p, previous, now=None, boot=None, ledger=True):
+    """Test one provider. Never raises. Gentle by construction: key check first (no calls for a bad key), backoff
+    respected, daily call budget enforced and recorded after every call."""
     now = now or time.time()
-    key = provider_key(p)
-    status = {"name": p["name"], "kind": p["kind"], "host": host_of(p), "configured": bool(key), "listed": 0,
-              "tested": 0, "calls": 0, "results": []}
-    if not key:
-        return status
+    boot = boot if boot is not None else boot_id()
+    ki = key_info(p)
+    status = {"name": p["name"], "kind": p["kind"], "host": host_of(p), "configured": ki["state"] != "missing",
+              "listed": 0, "tested": 0, "calls": 0, "results": [], "keyState": ki["state"], "keyMsg": ki["msg"],
+              "boot": boot}
+    if ki["state"] != "ok":
+        return status   # missing or malformed: no call is made, and the log line says exactly what to fix
+
+    # 1. backing off? (a key error gets one fresh try per container start instead)
+    retry_at = (previous or {}).get("retryAt") or 0
+    key_retry = bool(previous) and is_key_error(previous) and previous.get("boot") != boot
+    if retry_at > now and not key_retry:
+        return carried_status(p, previous, now, note="backing off until %s" % utc(retry_at), skipped=True)
+    # 2. daily budget
+    budget = daily_budget(p)
+    used = ledger_used(p["name"], now) if ledger else 0
+    if used >= budget:
+        until = backoff_until(now, "daily")
+        return carried_status(p, previous, now, retryAt=until, calls_today=used,
+                              note="daily probe budget of %d calls is used up; next try %s" % (budget, utc(until)))
+
     prev_by_model = {r["model"]: r for r in (previous or {}).get("results", [])}
+    run_budget = int(p.get("maxTestCalls") or 10 ** 9)
+    deadline = time.time() + provider_deadline_s()
+    unfinished = None
+    consecutive_auth = 0
+
+    def spend():
+        nonlocal used
+        if status["calls"] >= run_budget:
+            return "call limit of %d for one run reached" % run_budget
+        if used >= budget:
+            return "daily probe budget of %d calls used up" % budget
+        used = ledger_add(p["name"], now) if ledger else used + 1
+        status["calls"] += 1
+        return None
+
+    def stop_provider(err, why):
+        status["error"] = why
+        if err is not None and err.detail:
+            status.setdefault("detail", err.detail)
+        status["retryAt"] = backoff_until(now, err.detail if err is not None else None)
+
+    # 3. model list. A failure here is the only place that can say "your KEY is bad".
+    why = spend()
+    if why:
+        return carried_status(p, previous, now, note=why)
     try:
-        models = list_models(p, key)
+        models = list_models(p, ki["key"])
     except CallError as err:
         status["error"] = "model list: " + err.cls
         if err.detail:
             status["detail"] = err.detail
-        if err.cls in ("http-429", "http-auth", "timeout", "network", "http-5xx"):
-            status["retryAt"] = int(now + RETRY_SECONDS)   # a transient problem, or a key fixed since
+        if err.cls == "http-auth":
+            status["keyState"] = "rejected"
+            status["keyMsg"] = ("%s is well-formed but %s rejected it (HTTP %s)%s. It is probably revoked, from "
+                                "another provider, or not active yet." % (
+                                    ki["var"], host_of(p), err.code or "401/403",
+                                    ": " + err.detail if err.detail else ""))
+            status["retryAt"] = 0   # a key error is retried once per container start, not on a timer
+        else:
+            status["retryAt"] = backoff_until(now, err.detail)
+        status["calls_today"] = used
         status["results"] = [dict(r, carried=True) for r in (previous or {}).get("results", [])]
         return status
     status["listed"] = len(models)
-    candidates = pick_candidates(p, models, env_int("PIXIN_PROBE_MAX_PER_PROVIDER", 8))
-    budget = int(p.get("maxTestCalls") or 10 ** 9)
-    # Never-tested models go first so repeated runs finish the list; models that answered 429 last time go LAST,
-    # so two stubborn ones (a free tier's newest models) can never again stop the run before a working one.
+
+    skip = {r["model"] for r in prev_by_model.values()
+            if r.get("error") == "not-served" and now - r.get("at", 0) < NOT_SERVED_TTL}
+    candidates = pick_candidates(p, models, env_int("PIXIN_PROBE_MAX_PER_PROVIDER", 8), skip_ids=skip)
+    # never-tested models first; ones that answered 429 last time LAST
     fresh = [m for m in candidates if m["id"] not in prev_by_model]
     limited = [m for m in candidates if prev_by_model.get(m["id"], {}).get("error") == "http-429"]
     seen = [m for m in candidates if m not in fresh and m not in limited]
     candidates = fresh + seen + limited
     candidate_ids = {m["id"] for m in candidates}
-    deadline = time.time() + provider_deadline_s()
-    unfinished = None
-    c429 = 0
-
-    def spend():
-        if status["calls"] >= budget:
-            return False
-        status["calls"] += 1
-        return True
-
-    def first_detail(err):
-        if err.detail and "detail" not in status:
-            status["detail"] = err.detail
 
     for m in candidates:
         if time.time() > deadline:
             unfinished = "time limit of %ds for this provider reached" % provider_deadline_s()
             break
-        r = empty_result(p["name"], p["kind"], m["id"])
-        if not spend():
-            unfinished = "call limit of %d reached" % budget
+        r = empty_result(p["name"], p["kind"], m["id"], now)
+        why = spend()
+        if why:
+            unfinished = why
             break
-        val, ms, err = timed(lambda: chat(p, key, m["id"], EASY_PROMPT, 512))
+        val, ms, err = timed(lambda: chat(p, ki["key"], m["id"], EASY_PROMPT, 512))
         r["easyMs"] = ms
+        stop = False
         if err is None:
-            c429 = 0
+            consecutive_auth = 0
             r["easyOk"] = score_easy(val)
             if not r["easyOk"]:
                 r["error"] = "wrong-answer"
         else:
-            r["error"] = err.cls
+            r["error"] = "not-served" if not_served(err) else err.cls
             if err.detail:
                 r["detail"] = err.detail
-            first_detail(err)
-            if err.cls == "http-429" and not no_quota(err):
-                c429 += 1
-            if err.cls == "http-auth":
-                status["error"] = err.cls
-                status["retryAt"] = int(now + RETRY_SECONDS)
-                status["results"].append(r)
-                status["tested"] += 1
-                break
-        if err is not None and err.cls == "http-429":
+            if err.cls == "http-429" and not model_level_429(err):
+                stop_provider(err, "http-429")          # throttled or out of quota: the provider is done for now
+                stop = True
+            elif err.cls == "http-auth" and r["error"] != "not-served":
+                consecutive_auth += 1                    # the list worked, so the key is fine: this model refuses
+                if consecutive_auth >= 3:
+                    stop_provider(err, "http-auth")
+                    stop = True
+            else:
+                consecutive_auth = 0
+        if err is not None or not r["easyOk"]:
             status["results"].append(r)
             status["tested"] += 1
-            if c429 >= 2:
-                status["error"] = "http-429"
-                status["retryAt"] = int(now + RETRY_SECONDS)
+            if stop:
                 break
-            continue
-        if not r["easyOk"]:
-            status["results"].append(r)
-            status["tested"] += 1
             continue
 
-        if not spend():
-            unfinished = "call limit of %d reached" % budget
+        why = spend()
+        if why:
+            unfinished = why
             status["results"].append(r)
             status["tested"] += 1
             break
-        val, ms, err = timed(lambda: chat(p, key, m["id"], HARD_PROMPT, 768))
+        val, ms, err = timed(lambda: chat(p, ki["key"], m["id"], HARD_PROMPT, 768))
         r["hardMs"] = ms
         if err is None:
-            c429 = 0
             r["hardTested"] = True
             r["hardScore"] = score_hard(val)
             r["hardOk"] = r["hardScore"] >= MIN_HARD_SCORE
@@ -494,35 +721,37 @@ def probe_provider(p, previous, now=None):
             if not r["hardOk"]:
                 r["error"] = "weak-answer"
         else:
-            r["error"] = err.cls
-            first_detail(err)
-            if err.cls == "http-429" and not no_quota(err):
-                c429 += 1
-                if c429 >= 2:
-                    status["error"] = "http-429"
-                    status["retryAt"] = int(now + RETRY_SECONDS)
+            r["error"] = "not-served" if not_served(err) else err.cls
+            if err.detail:
+                r["detail"] = err.detail
+            if err.cls == "http-429" and not model_level_429(err):
+                stop_provider(err, "http-429")
+                stop = True
 
         # Pixin uses tools, so an openai-style model must show it can call one (a weak hard-test score is
         # still worth knowing: the model may serve as a last resort)
-        if p["kind"] == "openai" and (err is None or err.cls != "http-429") and spend():
-            val, _, terr = timed(lambda: chat(p, key, m["id"], TOOL_PROMPT, 512, tools=TOOLS))
+        if not stop and p["kind"] == "openai" and err is None and not spend():
+            val, _, terr = timed(lambda: chat(p, ki["key"], m["id"], TOOL_PROMPT, 512, tools=TOOLS))
             if terr is None:
                 r["toolTested"] = True
                 r["toolOk"] = "save_note" in val["tool_calls"]
-            elif terr.cls == "http-429" and not no_quota(terr):
-                c429 += 1
+            elif terr.cls == "http-429" and not model_level_429(terr):
+                stop_provider(terr, "http-429")
+                stop = True
         status["results"].append(r)
         status["tested"] += 1
-        if status.get("error") == "http-429":
+        if stop:
             break
 
     done = {r["model"] for r in status["results"]}
     for mid, old in prev_by_model.items():
-        if mid not in done and old.get("error") != "http-429" and (mid in candidate_ids or status.get("error") == "http-429"):
+        if mid not in done and old.get("error") != "http-429" and (mid in candidate_ids or status.get("error") == "http-429"
+                                                                   or old.get("error") == "not-served"):
             status["results"].append(dict(old, carried=True))
     if unfinished and "error" not in status:
-        status["note"] = unfinished + "; the rest is tested on the next pass"
-        status["retryAt"] = int(now + RETRY_SECONDS)
+        status["note"] = unfinished + "; the rest is tested on a later pass"
+        status["retryAt"] = backoff_until(now, "daily" if "daily" in unfinished else None)
+    status["calls_today"] = used
     for r in status["results"]:
         r["tier"] = tier_of(r)
     return status
@@ -560,8 +789,7 @@ def choose(statuses, max_fallbacks=MAX_FALLBACKS):
     if not per_provider:
         return None
     ranked = sorted(per_provider.items(), key=lambda kv: sort_key(kv[1][0]))
-    primary_provider, primary_list = ranked[0]
-    primary = primary_list[0]
+    primary = ranked[0][1][0]
     fallbacks = []
     queues = [(name, list(lst)) for name, lst in ranked]
     queues[0][1].pop(0)  # the primary itself
@@ -578,36 +806,61 @@ def choose(statuses, max_fallbacks=MAX_FALLBACKS):
 
 
 # ---------------------------------------------------------------------------
-# What happened, in words (this is the line the owner reads in the Railway logs)
+# What happened, in words (this is what the owner reads in the Railway logs)
 # ---------------------------------------------------------------------------
 
-def provider_line(st):
-    if not st.get("configured"):
-        return "%s: no key set" % st["name"]
+def examples(st, limit=2):
+    seen, out = set(), []
+    for r in st.get("results", []):
+        d = r.get("detail")
+        if d and d not in seen and not r.get("carried"):
+            seen.add(d)
+            out.append("%s: %s" % (r["model"], d if len(d) <= 110 else d[:107] + "..."))
+        if len(out) >= limit:
+            break
+    return out
+
+
+def provider_line(st, now=None):
+    if st.get("keyState") == "missing" or not st.get("configured", True):
+        return "%s: no key set (%s)" % (st["name"], st.get("keyMsg") or "variable is empty")
+    if st.get("keyState") == "malformed":
+        return "%s: KEY PROBLEM, not tested, no calls used: %s" % (st["name"], st["keyMsg"])
     res = st.get("results", [])
     passed = sum(1 for r in res if r.get("easyOk"))
     toolok = sum(1 for r in res if tool_ok(r) and r.get("easyOk"))
     usable = sum(1 for r in res if r.get("tier") is not None)
     errs = {}
     for r in res:
-        if r.get("error"):
+        if r.get("error") and not r.get("carried"):
             errs[r["error"]] = errs.get(r["error"], 0) + 1
-    parts = ["%s: listed=%d tested=%d passed=%d tool_ok=%d usable=%d calls=%d" % (
+    parts = ["%s: listed=%d tested=%d passed=%d tool_ok=%d usable=%d calls_this_run=%d" % (
         st["name"], st.get("listed", 0), st.get("tested", 0), passed, toolok, usable, st.get("calls", 0))]
     if errs:
         parts.append("failures: " + ", ".join("%s x%d" % (k, v) for k, v in sorted(errs.items())))
-    if st.get("error"):
+    ex = examples(st)
+    if ex:
+        parts.append("e.g. " + " | ".join(ex))
+    if st.get("keyState") == "rejected":
+        parts.append("KEY PROBLEM: " + st["keyMsg"])
+    elif st.get("error"):
         parts.append("stopped: " + st["error"])
     if st.get("note"):
         parts.append(st["note"])
-    if st.get("detail"):
+    if st.get("detail") and not ex and st.get("keyState") != "rejected":
         parts.append("provider said: " + st["detail"])
+    if st.get("retryAt") and st["retryAt"] > (now or time.time()):
+        parts.append("next try not before " + utc(st["retryAt"]))
     return " | ".join(parts)
 
 
 def exclusion_reason(st):
-    if not st.get("configured"):
+    if st.get("keyState") in ("missing", "malformed", "rejected"):
+        return st.get("keyMsg") or "key problem"
+    if not st.get("configured", True):
         return "no key set"
+    if st.get("note", "").startswith("backing off"):
+        return st["note"] + " and no usable model was found before that"
     if st.get("error", "").startswith("model list"):
         return "could not list models (%s)%s" % (st["error"].split(": ", 1)[1],
                                                  ": " + st["detail"] if st.get("detail") else "")
@@ -622,11 +875,11 @@ def exclusion_reason(st):
     return "no model passed (" + ", ".join("%s x%d" % kv for kv in sorted(errs.items())) + ")"
 
 
-def report(result):
+def report(result, now=None, ledger_calls=None, budgets=None):
     """Log lines for one finished probe. Returns the list of lines (also printed)."""
     lines = []
     for st in result["providers"]:
-        lines.append("[pixin-probe] " + provider_line(st))
+        lines.append("[pixin-probe] " + provider_line(st, now))
     sel = result.get("selection")
     if sel:
         chain = [sel["primary"]] + sel["fallbacks"]
@@ -644,7 +897,26 @@ def report(result):
         lines.append("[pixin-probe] done: primary=NONE fallbacks=0")
         for st in result["providers"]:
             lines.append("[pixin-probe] WARNING: %s is not usable: %s" % (st["name"], exclusion_reason(st)))
+    if ledger_calls is not None:
+        names = [st["name"] for st in result["providers"]]
+        lines.append("[pixin-probe] probe calls today (UTC %s): %s" % (
+            today_utc(now), ", ".join("%s %d/%d" % (n, ledger_calls.get(n, 0), (budgets or {}).get(n, DAILY_CALLS_DEFAULT))
+                                      for n in names) or "none"))
     lines.append("[pixin-probe] paid-model guard: OpenRouter candidates must end in :free and be priced at zero")
+    for line in lines:
+        print(line, flush=True)
+    return lines
+
+
+def key_report(providers):
+    """Boot-time key check: no network, no calls. Says for every provider whether its variable is usable."""
+    lines = []
+    for p in providers:
+        ki = key_info(p)
+        if ki["state"] == "ok":
+            lines.append("[pixin-keys] %s: %s" % (p["name"], ki["msg"]))
+        else:
+            lines.append("[pixin-keys] %s: %s: %s" % (p["name"], ki["state"].upper(), ki["msg"]))
     for line in lines:
         print(line, flush=True)
     return lines
@@ -679,20 +951,32 @@ def read_previous():
         return None
 
 
-def stale_plan(providers, previous, now=None):
-    """What to do: ("full", why), ("partial", [provider names]) or None when models.json is fresh."""
+def has_any_key(providers):
+    return any(key_info(p)["state"] != "missing" for p in providers)
+
+
+def stale_plan(providers, previous, now=None, boot=None):
+    """What to do: ("full", why), ("partial", [provider names]) or None when nothing is due. A full probe still
+    skips every provider that is backing off (see probe_provider)."""
     now = now or time.time()
+    boot = boot if boot is not None else boot_id()
     if not previous:
         return ("full", "no models.json yet")
     if previous.get("probe_version") != PROBE_VERSION:
         return ("full", "probe logic changed (v%s -> v%d)" % (previous.get("probe_version"), PROBE_VERSION))
     if now - previous.get("probed_at", 0) >= REPROBE_SECONDS:
         return ("full", "older than 6 hours")
-    configured = sorted(p["name"] for p in providers if provider_key(p))
+    configured = sorted(p["name"] for p in providers if key_info(p)["state"] != "missing")
     if configured != sorted(previous.get("configured", [])):
         return ("full", "the set of keys changed")
-    due = [st["name"] for st in previous.get("providers", [])
-           if st.get("retryAt") and st["retryAt"] <= now and st["name"] in configured]
+    due = []
+    for st in previous.get("providers", []):
+        if st["name"] not in configured:
+            continue
+        if st.get("retryAt") and st["retryAt"] <= now:
+            due.append(st["name"])
+        elif is_key_error(st) and st.get("boot") != boot:
+            due.append(st["name"])          # a key error gets one fresh try after each container start
     if due:
         return ("partial", due)
     return None
@@ -720,7 +1004,7 @@ def run_probe(only=None, previous=None, now=None):
     return {
         "probe_version": PROBE_VERSION,
         "probed_at": int(now) if only is None else int((previous or {}).get("probed_at", now)),
-        "configured": sorted(p["name"] for p in providers if provider_key(p)),
+        "configured": sorted(p["name"] for p in providers if key_info(p)["state"] != "missing"),
         "providers": statuses,
         "selection": choose(statuses),
     }
@@ -735,26 +1019,29 @@ def write_result(result):
 
 
 def main(argv):
-    force = "--force" in argv
     providers = load_providers()
+    if "--check-keys" in argv:
+        key_report(providers)
+        return 0
+    force = "--force" in argv
     previous = read_previous()
     plan = ("full", "forced") if force else stale_plan(providers, previous)
     if plan is None:
-        print("[pixin-probe] models.json is fresh; nothing to do", flush=True)
-        return 0
-    if not any(provider_key(p) for p in providers):
+        return 0            # nothing due: stay silent (this runs every minute)
+    if not has_any_key(providers):
         print("[pixin-probe] no provider key is set; Pixin has no model until one is added", flush=True)
         write_result({"probe_version": PROBE_VERSION, "probed_at": int(time.time()), "configured": [],
                       "providers": [], "selection": None})
         return 0
     if plan[0] == "full":
-        print("[pixin-probe] probing all providers (%s)" % plan[1], flush=True)
+        print("[pixin-probe] probing all providers (%s); providers that are backing off are skipped" % plan[1], flush=True)
         result = run_probe()
     else:
-        print("[pixin-probe] re-probing %s (rate limit or unfinished last time)" % ", ".join(plan[1]), flush=True)
+        print("[pixin-probe] probing %s (retry time reached, or a rejected key gets a fresh try after a restart)"
+              % ", ".join(plan[1]), flush=True)
         result = run_probe(only=plan[1], previous=previous)
     write_result(result)
-    report(result)
+    report(result, ledger_calls=ledger_snapshot(), budgets={p["name"]: daily_budget(p) for p in providers})
     return 0
 
 

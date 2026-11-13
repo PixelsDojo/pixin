@@ -1,12 +1,16 @@
 {
-  "_readme": "Language-model providers Pixin may use. Same idea as the pixelsdojo site probe: a provider is used only when its key variable is set in Railway. Model names are NEVER listed here: the probe asks each provider what it has, tests the models, and keeps the ones that answer correctly. 'agent' says how Hermes Agent v0.22.5 addresses the provider (checked inside the pinned image). include/exclude are optional regexes on model ids.",
+  "_readme": "Language-model providers Pixin may use. Same idea as the pixelsdojo site probe: a provider is used only when its key variable is set in Railway. Model names are NEVER listed here: the probe asks each provider what it has, tests the models, and keeps the ones that answer correctly. 'agent' says how Hermes Agent v0.22.5 addresses the provider (checked inside the pinned image). include/exclude are optional regexes on model ids. keyPrefix is the public prefix real keys of that provider start with; a variable that does not match is reported as malformed and costs no calls.",
   "providers": [
     {
       "name": "groq",
       "kind": "openai",
       "baseUrl": "https://api.groq.com/openai/v1",
       "keyEnv": "GROQ_API_KEY",
-      "agent": { "provider": "groq", "custom": true }
+      "agent": {
+        "provider": "groq",
+        "custom": true
+      },
+      "keyPrefix": "gsk_"
     },
     {
       "name": "gemini",
@@ -15,7 +19,10 @@
       "keyEnv": "GEMINI_API_KEY",
       "altKeyEnv": "GOOGLE_API_KEY",
       "maxTestCalls": 12,
-      "agent": { "provider": "gemini" }
+      "agent": {
+        "provider": "gemini"
+      },
+      "keyPrefix": "AIza"
     },
     {
       "name": "openrouter",
@@ -23,14 +30,20 @@
       "baseUrl": "https://openrouter.ai/api/v1",
       "keyEnv": "OPENROUTER_API_KEY",
       "freeOnly": true,
-      "agent": { "provider": "openrouter" }
+      "agent": {
+        "provider": "openrouter"
+      },
+      "keyPrefix": "sk-or-"
     },
     {
       "name": "nvidia",
       "kind": "openai",
       "baseUrl": "https://integrate.api.nvidia.com/v1",
       "keyEnv": "NVIDIA_API_KEY",
-      "agent": { "provider": "nvidia" }
+      "agent": {
+        "provider": "nvidia"
+      },
+      "keyPrefix": "nvapi-"
     }
   ]
 }

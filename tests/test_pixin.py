@@ -56,6 +56,7 @@ class ProbeEnv(unittest.TestCase):
         self.fakes = []
         self.entries = []
         pm.DATA_DIR = os.path.join(self.tmp, "pixin")
+        os.environ["PIXIN_BOOT_ID"] = "boot-1"
 
     def tearDown(self):
         os.environ.clear()
@@ -63,8 +64,8 @@ class ProbeEnv(unittest.TestCase):
         for f in self.fakes:
             f.close()
 
-    def add(self, name, kind="openai", agent=None, key=None, **fake_kw):
-        key = key or ("key-" + name)
+    def add(self, name, kind="openai", agent=None, key=None, entry_extra=None, **fake_kw):
+        key = key or ("key-" + name + "-0123456789abcdef")
         fake_kw.setdefault("key", key)
         fake_kw.setdefault("name", name)
         fake_kw.setdefault("log", os.path.join(self.tmp, name + ".jsonl"))
@@ -75,6 +76,7 @@ class ProbeEnv(unittest.TestCase):
                  "agent": agent or {"provider": name, "custom": True}}
         if fake_kw.get("openrouter"):
             entry["freeOnly"] = True
+        entry.update(entry_extra or {})
         self.entries.append(entry)
         return f
 
@@ -83,6 +85,12 @@ class ProbeEnv(unittest.TestCase):
         with open(pf, "w") as fh:
             json.dump({"providers": self.entries}, fh)
         os.environ["PIXIN_PROVIDERS_FILE"] = pf
+
+    def calls(self, fake):
+        try:
+            return len(open(fake.log).read().splitlines())
+        except OSError:
+            return 0
 
 
 class ScoringTests(unittest.TestCase):
@@ -202,6 +210,9 @@ class ReportTests(unittest.TestCase):
 
 
 class ProbeAgainstFakeTests(ProbeEnv):
+    THROTTLE = "Rate limit reached, please try again in 20s"
+    DAILY = "You exceeded your current quota, please check your plan and billing details."
+
     def test_three_providers_give_at_least_two_fallbacks_across_providers(self):
         self.add("aaa", models=["a-2.0-70b", "a-1.0-8b"])
         self.add("bbb", models=["b-2.0-70b", "b-1.0-8b"], delay=0.2)
@@ -215,54 +226,233 @@ class ProbeAgainstFakeTests(ProbeEnv):
         self.assertGreaterEqual(len(others), 2)
         self.assertNotIn("key-aaa", open(pm.models_path()).read())
 
-    def test_a_rate_limited_newest_model_does_not_end_the_provider(self):
-        self.add("lim", models=["old-8b", "new-70b"], rate_limit=["new-70b"])
-        self.finish_setup()
-        res = pm.run_probe()
-        st = res["providers"][0]
-        self.assertEqual(res["selection"]["primary"]["model"], "old-8b")
-        self.assertNotIn("error", st)
-        self.assertEqual([r["error"] for r in st["results"] if r["model"] == "new-70b"], ["http-429"])
-
-    def test_two_rate_limits_in_a_row_stop_the_provider_and_schedule_a_retry(self):
-        self.add("lim", models=["m1-8b", "m2-8b", "m3-8b"], rate_limit=["m1-8b", "m2-8b", "m3-8b"],
-                 rate_limit_detail=self.THROTTLE)
-        self.finish_setup()
-        res = pm.run_probe()
-        st = res["providers"][0]
-        self.assertEqual(st["error"], "http-429")
-        self.assertEqual(st["tested"], 2)
-        self.assertGreater(st["retryAt"], time.time())
-        pm.write_result(res)
-        provs = pm.load_providers()
-        plan = pm.stale_plan(provs, res, now=st["retryAt"] + 1)
-        self.assertEqual(plan, ("partial", ["lim"]))
-
-    THROTTLE = "Rate limit reached, please try again in 20s"
-
-    def test_retry_reaches_a_working_model_behind_models_that_always_answer_429(self):
-        # the free-tier trap: the two newest models answer 429 (as a throttle) every time, an older one works
-        f = self.add("g", models=["old-8b", "new-a-70b", "new-b-70b"], rate_limit=["new-a-70b", "new-b-70b"],
-                     rate_limit_detail=self.THROTTLE)
-        self.finish_setup()
-        first = pm.run_probe()
-        st = first["providers"][0]
-        self.assertEqual(st["error"], "http-429")
-        self.assertIsNone(first["selection"])          # stopped before reaching old-8b
-        retry_at = st["retryAt"]
-        second = pm.run_probe(only=["g"], previous=first, now=retry_at + 1)
-        self.assertIsNotNone(second["selection"])
-        self.assertEqual(second["selection"]["primary"]["model"], "old-8b")
-
-    def test_a_no_quota_429_is_that_models_failure_not_the_providers(self):
+    # ---- quota: the live-log burn -------------------------------------------------------------------------
+    def test_a_no_free_tier_429_is_that_models_failure_not_the_providers(self):
         self.add("g", models=["old-8b", "new-a-70b", "new-b-70b"], rate_limit=["new-a-70b", "new-b-70b"])  # "limit: 0"
         self.finish_setup()
         first = pm.run_probe()
         self.assertNotIn("error", first["providers"][0])
         self.assertEqual(first["selection"]["primary"]["model"], "old-8b")
 
+    def test_a_throttle_or_daily_quota_429_stops_the_provider_at_once_and_backs_off_six_hours(self):
+        for detail in (self.THROTTLE, self.DAILY, "free-models-per-day limit exceeded"):
+            self.setUp()
+            f = self.add("g", models=["m1-8b", "m2-8b", "m3-8b"], rate_limit=["m1-8b", "m2-8b", "m3-8b"],
+                         rate_limit_detail=detail)
+            self.finish_setup()
+            now = time.time()
+            st = pm.run_probe(now=now)["providers"][0]
+            self.assertEqual(st["error"], "http-429", detail)
+            self.assertEqual(self.calls(f), 1, detail)                  # ONE chat call, then it stopped
+            self.assertEqual(pm.ledger_used("g", now), 2, detail)       # the model list + that one chat call
+            self.assertGreaterEqual(st["retryAt"], now + pm.MIN_BACKOFF - 1, detail)
+            self.tearDown()
+        self.setUp()
+
+    def test_a_daily_quota_message_waits_for_the_next_utc_reset(self):
+        self.add("g", models=["m1-8b"], rate_limit=["m1-8b"], rate_limit_detail=self.DAILY)
+        self.finish_setup()
+        now = time.mktime(time.strptime("2026-11-13 21:00", "%Y-%m-%d %H:%M")) - time.timezone  # 21:00 UTC
+        st = pm.run_probe(now=now)["providers"][0]
+        self.assertGreaterEqual(st["retryAt"], pm.next_utc_midnight(now) + 600)
+
+    def test_a_provider_that_is_backing_off_is_not_called_even_by_a_full_probe(self):
+        f = self.add("g", models=["m1-8b"], rate_limit=["m1-8b"], rate_limit_detail=self.THROTTLE)
+        self.finish_setup()
+        now = time.time()
+        first = pm.run_probe(now=now)
+        used = self.calls(f)
+        pm.write_result(first)
+        old = dict(first, probe_version=pm.PROBE_VERSION - 1)        # a deploy that changes the probe logic
+        pm.run_probe(previous=old, now=now + 3600)
+        self.assertEqual(self.calls(f), used)                         # one hour later: still not asked
+        pm.run_probe(previous=old, now=now + pm.MIN_BACKOFF + 5)
+        self.assertGreater(self.calls(f), used)                       # after six hours: asked again
+
+    def test_the_idle_loop_prints_nothing(self):
+        self.add("g", models=["m1-8b"])
+        self.finish_setup()
+        pm.write_result(pm.run_probe())
+        import io, contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(pm.main([]), 0)
+        self.assertEqual(buf.getvalue(), "")
+
+    def test_daily_budget_is_enforced_recorded_after_every_call_and_logged(self):
+        f = self.add("g", models=["m1-8b", "m2-8b", "m3-8b", "m4-8b"], entry_extra={"dailyCalls": 5})
+        self.finish_setup()
+        now = time.time()
+        st = pm.run_probe(now=now)["providers"][0]
+        self.assertEqual(self.calls(f), 4)            # the list call is counted by the ledger, not the fake's log
+        self.assertEqual(pm.ledger_used("g", now), 5)
+        self.assertIn("daily probe budget", st["note"])
+        self.assertEqual(json.load(open(pm.ledger_path()))["calls"]["g"], 5)
+        import io, contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            pm.report(pm.run_probe(now=now), now=now, ledger_calls=pm.ledger_snapshot(now), budgets={"g": 5})
+        self.assertIn("probe calls today (UTC %s): g 5/5" % pm.today_utc(now), buf.getvalue())
+
+    def test_the_ledger_resets_on_the_utc_day(self):
+        now = time.time()
+        pm.ledger_add("g", now)
+        pm.ledger_add("g", now)
+        self.assertEqual(pm.ledger_used("g", now), 2)
+        self.assertEqual(pm.ledger_used("g", now + 86400), 0)
+
+    def test_running_out_of_budget_keeps_the_model_chain(self):
+        f = self.add("g", models=["m1-8b"], entry_extra={"dailyCalls": 15})
+        self.finish_setup()
+        now = (int(time.time()) // 86400) * 86400 + 43200      # noon UTC today: stays inside one ledger day
+        first = pm.run_probe(now=now)
+        self.assertIsNotNone(first["selection"])
+        for _ in range(20):
+            pm.ledger_add("g", now)                   # the website (or an earlier run) used the day's calls
+        used = self.calls(f)
+        second = pm.run_probe(previous=first, now=now + 60)
+        self.assertEqual(self.calls(f), used)         # not a single call
+        self.assertEqual(second["selection"]["primary"]["model"], "m1-8b")
+        self.assertIn("daily probe budget", second["providers"][0]["note"])
+
+    # ---- one model refuses (OpenRouter), the provider carries on --------------------------------------------
+    def test_a_model_that_is_refused_is_skipped_not_fatal(self):
+        refuse = {"error": {"message": "inkling-2-small:free is only available on agentic harnesses", "code": 403}}
+        self.add("openrouter", models=["v/good-a:free", "v/inkling-2-small:free", "v/good-b:free"], openrouter=True,
+                 agent={"provider": "openrouter"}, model_errors={"v/inkling-2-small:free": (403, refuse)})
+        self.finish_setup()
+        st = pm.run_probe()["providers"][0]
+        by = {r["model"]: r for r in st["results"]}
+        self.assertEqual(by["v/inkling-2-small:free"]["error"], "not-served")
+        self.assertNotIn("error", st)                                      # the provider was NOT stopped
+        self.assertTrue(by["v/good-a:free"]["easyOk"] and by["v/good-b:free"]["easyOk"])
+        self.assertIn("agentic harnesses", by["v/inkling-2-small:free"]["detail"])
+
+    def test_three_auth_errors_in_a_row_on_chat_calls_do_stop_the_provider(self):
+        bad = {"error": {"message": "Invalid credentials"}}
+        self.add("g", models=["m1-8b", "m2-8b", "m3-8b", "m4-8b"],
+                 model_errors={m: (401, bad) for m in ("m1-8b", "m2-8b", "m3-8b", "m4-8b")})
+        self.finish_setup()
+        st = pm.run_probe()["providers"][0]
+        self.assertEqual(st["error"], "http-auth")
+        self.assertEqual(st["tested"], 3)
+
+    # ---- NVIDIA: show the reason, skip what is not served, move on ---------------------------------------
+    def test_problem_json_reasons_are_shown_and_not_served_models_are_remembered(self):
+        nv = {"type": "https://x/err", "title": "Not Found", "status": 404,
+              "detail": "Function 'abc': Not found for account 'someone'"}
+        self.add("nv", models=["n-%d-70b" % i for i in range(1, 7)],
+                 model_errors={"n-%d-70b" % i: (404, nv) for i in (6, 5, 4)},
+                 entry_extra={"maxCandidates": 3})
+        self.finish_setup()
+        now = time.time()
+        first = pm.run_probe(now=now)
+        st = first["providers"][0]
+        self.assertEqual({r["error"] for r in st["results"]}, {"not-served"})
+        self.assertIn("Not found for account", st["results"][0]["detail"])
+        line = pm.provider_line(st)
+        self.assertIn("not-served x3", line)
+        self.assertIn("Function 'abc': Not found for account", line)           # the reason is in the log line
+        # next time the candidate window moves on to models NVIDIA does serve
+        second = pm.run_probe(previous=first, now=now + pm.MIN_BACKOFF + 60)
+        self.assertEqual(second["selection"]["primary"]["provider"], "nv")
+        self.assertIn(second["selection"]["primary"]["model"], ["n-3-70b", "n-2-70b", "n-1-70b"])
+
+    def test_extract_detail_understands_every_error_shape(self):
+        k = "secret-key-0123456789abcdef"
+        cases = [
+            (b'{"error":{"message":"bad thing"}}', "bad thing"),
+            (b'{"error":"plain string"}', "plain string"),
+            (b'{"message":"top level"}', "top level"),
+            (b'{"title":"Not Found","status":404,"detail":"Function x not found"}', "Function x not found"),
+            (b'{"detail":[{"loc":["body"],"msg":"field required"}]}', "field required"),
+            (b'<html>Bad gateway</html>', "Bad gateway"),
+        ]
+        for raw, want in cases:
+            self.assertIn(want, pm.extract_detail(raw, k))
+        self.assertNotIn(k, pm.extract_detail(('{"error":{"message":"key %s is bad"}}' % k).encode(), k))
+
+    # ---- keys: missing / malformed / rejected -----------------------------------------------------------------
+    def test_key_info_names_the_exact_problem_and_never_shows_the_key(self):
+        p = {"name": "groq", "keyEnv": "PIXINTEST_GROQ", "keyPrefix": "gsk_"}
+        good = "gsk_" + "a1b2c3d4e5" * 5
+        cases = [
+            (None, "missing", "not set"),
+            ("", "missing", "not set"),
+            (" " + good, "malformed", "space or line break at the start or end"),
+            (good + "\n", "malformed", "space or line break at the start or end"),
+            ('"' + good + '"', "malformed", "wrapped in quote marks"),
+            ("Bearer " + good, "malformed", "Bearer"),
+            ("sk-" + "z" * 40, "malformed", "does not start with gsk_"),
+            ("gsk_short", "malformed", "too short"),
+            (good[:10] + " " + good[10:], "malformed", "space or line break inside"),
+            (good[:10] + "\u2013" + good[11:], "malformed", "not plain ASCII"),
+            (good, "ok", "starts with gsk_"),
+        ]
+        for value, state, text in cases:
+            os.environ.pop("PIXINTEST_GROQ", None)
+            if value is not None:
+                os.environ["PIXINTEST_GROQ"] = value
+            ki = pm.key_info(p)
+            self.assertEqual(ki["state"], state, repr(value))
+            self.assertIn(text, ki["msg"])
+            self.assertNotIn(good, ki["msg"])
+            self.assertNotIn(good[4:20], ki["msg"])
+
+    def test_a_malformed_key_costs_no_calls_and_the_log_says_what_to_fix(self):
+        f = self.add("g", models=["m1-8b"], key='"quoted-key-0123456789abcdef"')
+        os.environ["PIXINTEST_G"] = '"quoted-key-0123456789abcdef"'
+        self.finish_setup()
+        res = pm.run_probe()
+        self.assertEqual(self.calls(f), 0)
+        st = res["providers"][0]
+        self.assertEqual(st["keyState"], "malformed")
+        self.assertIn("KEY PROBLEM", pm.provider_line(st))
+        self.assertIn("wrapped in quote marks", pm.provider_line(st))
+
+    def test_a_rejected_key_is_reported_as_rejected_and_retried_once_per_container_start(self):
+        f = self.add("g", models=["m1-8b"], list_error=(401, {"error": {"message": "Invalid API Key"}}))
+        self.finish_setup()
+        now = time.time()
+        first = pm.run_probe(now=now)
+        st = first["providers"][0]
+        self.assertEqual(st["keyState"], "rejected")
+        self.assertIn("well-formed", st["keyMsg"])
+        self.assertIn("rejected it (HTTP 401): Invalid API Key", st["keyMsg"])
+        pm.write_result(first)
+        provs = pm.load_providers()
+        self.assertIsNone(pm.stale_plan(provs, first, now=now + 60, boot="boot-1"))           # same container: no retry
+        self.assertEqual(pm.stale_plan(provs, first, now=now + 60, boot="boot-2"), ("partial", ["g"]))  # new start
+        # the key is fixed (the variable was changed; Railway redeploys): the fresh try succeeds
+        f.close()
+        self.fakes.remove(f)
+        self.add("g", models=["m1-8b"], key=os.environ["PIXINTEST_G"])
+        self.entries.pop(0)
+        self.finish_setup()
+        os.environ["PIXIN_BOOT_ID"] = "boot-2"
+        second = pm.run_probe(only=["g"], previous=first, now=now + 120)
+        self.assertEqual(second["providers"][0]["keyState"], "ok")
+        self.assertEqual(second["selection"]["primary"]["model"], "m1-8b")
+
+    def test_boot_key_report_makes_no_network_call(self):
+        f = self.add("g", models=["m1-8b"])
+        self.finish_setup()
+        lines = pm.key_report(pm.load_providers())
+        self.assertIn("looks well-formed", lines[0])
+        self.assertEqual(self.calls(f), 0)
+
+    # ---- earlier behaviour that must keep working -----------------------------------------------------------------
+    def test_retry_reaches_a_working_model_behind_models_with_no_free_tier(self):
+        self.add("g", models=["old-8b", "new-a-70b", "new-b-70b"], rate_limit=["new-a-70b", "new-b-70b"])
+        self.finish_setup()
+        now = time.time()
+        first = pm.run_probe(now=now)
+        self.assertEqual(first["selection"]["primary"]["model"], "old-8b")
+        second = pm.run_probe(previous=first, now=now + pm.MIN_BACKOFF + 1)
+        self.assertEqual(second["selection"]["primary"]["model"], "old-8b")
+
     def test_models_that_were_rate_limited_last_time_are_tested_last(self):
-        self.add("g", models=["old-8b", "new-70b"], rate_limit=["new-70b"], rate_limit_detail=self.THROTTLE)
+        self.add("g", models=["old-8b", "new-70b"], rate_limit=["new-70b"])
         self.finish_setup()
         prev = {"name": "g", "results": [dict(pm.empty_result("g", "openai", "new-70b"), error="http-429")]}
         order = []
@@ -276,12 +466,13 @@ class ProbeAgainstFakeTests(ProbeEnv):
 
     def test_partial_reprobe_only_touches_the_due_provider(self):
         good = self.add("good", models=["g-1.0-8b"])
-        lim = self.add("lim", models=["l-1.0-8b"], rate_limit=["l-1.0-8b"], rate_limit_detail=self.THROTTLE)
+        self.add("lim", models=["l-1.0-8b"], rate_limit=["l-1.0-8b"], rate_limit_detail=self.THROTTLE)
         self.finish_setup()
-        first = pm.run_probe()
-        calls_good = len(open(good.log).read().splitlines())
-        second = pm.run_probe(only=["lim"], previous=first)
-        self.assertEqual(len(open(good.log).read().splitlines()), calls_good)  # good was not asked again
+        now = time.time()
+        first = pm.run_probe(now=now)
+        calls_good = self.calls(good)
+        second = pm.run_probe(only=["lim"], previous=first, now=now + pm.MIN_BACKOFF + 1)
+        self.assertEqual(self.calls(good), calls_good)
         self.assertEqual([p["name"] for p in second["providers"]], ["good", "lim"])
 
     def test_empty_answers_from_a_reasoning_model_are_recorded_not_fatal(self):
@@ -290,14 +481,6 @@ class ProbeAgainstFakeTests(ProbeEnv):
         res = pm.run_probe()
         self.assertIsNone(res["selection"])
         self.assertEqual(res["providers"][0]["results"][0]["error"], "empty")
-
-    def test_wrong_key_is_reported_as_auth_and_gives_no_selection(self):
-        self.add("a", models=["m-8b"])
-        self.finish_setup()
-        os.environ["PIXINTEST_A"] = "not-the-key"
-        res = pm.run_probe()
-        self.assertIsNone(res["selection"])
-        self.assertEqual(res["providers"][0]["error"], "model list: http-auth")
 
     def test_staleness_rules(self):
         self.add("a", models=["m-8b"])
@@ -319,7 +502,7 @@ class ProbeAgainstFakeTests(ProbeEnv):
         del os.environ["PIXINTEST_A"]
         self.assertEqual(pm.main(["--force"]), 0)
         self.assertIsNone(pm.read_previous()["selection"])
-        self.assertFalse(os.path.exists(f.log))
+        self.assertEqual(self.calls(f), 0)
 
     def test_openrouter_style_listing_only_ever_tests_free_models(self):
         f = self.add("openrouter", models=["v/model-a:free", "v/paid-model", "v/model-b:free"], openrouter=True,
@@ -513,6 +696,12 @@ class RepoHygieneTests(unittest.TestCase):
         self.assertIn("WEBUI_COMMIT=01af02003fba4e495b3015d3804de71aa7f9dbdb", d)
         self.assertNotIn(":latest", d)
         self.assertIn("git rev-parse HEAD", d)
+
+    def test_the_boot_log_says_which_build_is_running(self):
+        self.assertIn("BUILD_INFO", read("Dockerfile"))
+        seed = read("etc/cont-init.d/005-pixin-seed")
+        self.assertIn("RAILWAY_GIT_COMMIT_SHA", seed)
+        self.assertIn("pixin-boot-id", seed)
 
     def test_no_bundled_skills_and_no_dashboard_in_the_image(self):
         d = read("Dockerfile")
