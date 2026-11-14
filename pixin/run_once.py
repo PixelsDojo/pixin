@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""Run one of Pixin's on-demand jobs ONCE at boot, from a Railway variable, with the full result in the deploy log.
+
+For when there is no shell (the WebUI terminal is off by design). Set the variable PIXIN_RUN_ONCE on the Pixin service:
+
+  voice_check        the voice check on the model Pixin uses now (about 10-20 free-tier calls)
+  voice_check_all    the voice check on the primary and every fallback model
+  coverage           the wiki coverage map: reads the wiki through the door, saves ONE draft ("Pixin: wiki coverage map")
+
+Railway redeploys when a variable changes; at that boot the job runs once, every output line is printed to the deploy log
+with the prefix "[pixin-run-once]", and a marker file (PIXIN_DATA_DIR/run-once.json) is written BEFORE the job starts. The same
+value never runs twice in a row (a restart, a redeploy or a crash mid-job all see the marker). To run it again, change the
+value: add anything after a colon, e.g. voice_check:2, voice_check:3 ... To switch it off, delete the variable.
+
+Safety is the jobs' own: the voice check asks only the models Pixin already uses (an OpenRouter model must end in ":free"),
+stops at PIXIN_VOICE_DAILY_CALLS calls per provider per UTC day (default 24, counted in the same on-volume ledger as the probe)
+and PIXIN_VOICE_MAX_CALLS per run; the coverage job only reads and saves one draft, and waits out the door's rate limit.
+Nothing here can publish. This script never prints a secret and never stops the container from starting.
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+HERMES_HOME = os.environ.get("HERMES_HOME", "/opt/data")
+DATA_DIR = os.environ.get("PIXIN_DATA_DIR", os.path.join(HERMES_HOME, "pixin"))
+MARKER = os.path.join(DATA_DIR, "run-once.json")
+PY = os.environ.get("PIXIN_PYTHON", "/opt/hermes/.venv/bin/python")
+PREFIX = "[pixin-run-once] "
+JOB_TIMEOUT = 20 * 60
+
+JOBS = {
+    "voice_check": [os.path.join(HERE, "voice_check.py")],
+    "voice_check_all": [os.path.join(HERE, "voice_check.py"), "--all"],
+    "coverage": [os.path.join(HERE, "wiki_coverage.py"), "--save"],
+}
+
+
+def parse(raw):
+    """'voice_check:2' -> ('voice_check', None). Unknown -> (None, why). Empty -> (None, None)."""
+    value = (raw or "").strip().strip("\"'").strip()
+    if not value:
+        return None, None
+    base = value.split(":", 1)[0].strip().lower()
+    if base in JOBS:
+        return base, None
+    return None, "PIXIN_RUN_ONCE is '%s', which is not a job. Use one of: %s (add ':2', ':3' ... to run the same job again)." % (
+        value[:40], ", ".join(sorted(JOBS)))
+
+
+def next_value(value):
+    """The value to suggest for running the same job again: voice_check -> voice_check:2 -> voice_check:3."""
+    base, _, tail = str(value).partition(":")
+    return "%s:%d" % (base, int(tail) + 1 if tail.strip().isdigit() else 2)
+
+
+def read_marker(path=None):
+    try:
+        with open(path or MARKER, "r", encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+def write_marker(data, path=None):
+    path = path or MARKER
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh)
+    os.replace(tmp, path)
+
+
+def say(line):
+    print(PREFIX + line, flush=True)
+
+
+def run_job(job, timeout=JOB_TIMEOUT):
+    """Runs the job, prints every output line with the prefix, returns (exit code, last lines)."""
+    cmd = [PY] + JOBS[job]
+    env = dict(os.environ, PYTHONUNBUFFERED="1")
+    last = []
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+    except OSError as err:
+        say("could not start the job: %s" % err)
+        return 127, []
+    deadline = time.time() + timeout
+    try:
+        for line in proc.stdout:
+            line = line.rstrip("\n")
+            say("  " + line)
+            last.append(line)
+            last = last[-6:]
+            if time.time() > deadline:
+                proc.kill()
+                say("stopped: the job ran for more than %d minutes" % (timeout // 60))
+                return 124, last
+        return proc.wait(timeout=30), last
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        return 124, last
+
+
+def main(env=None, runner=run_job, marker_path=None, now=time.time):
+    env = os.environ if env is None else env
+    raw = (env.get("PIXIN_RUN_ONCE") or "").strip()
+    job, problem = parse(raw)
+    if problem:
+        say(problem)
+        return 0
+    if not job:
+        return 0                                    # not set: say nothing, do nothing
+    value = raw.strip("\"'").strip()
+    prev = read_marker(marker_path)
+    if prev and prev.get("value") == value:
+        say("PIXIN_RUN_ONCE=%s already ran at %s (%s). Not running it again. To run it again, change the value (for example %s)." % (
+            value, prev.get("started"), prev.get("status"), next_value(value)))
+        return 0
+    started = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(now()))
+    # the marker is written BEFORE the job: a crash or a restart in the middle cannot start it a second time
+    write_marker({"value": value, "job": job, "started": started, "status": "started"}, marker_path)
+    say("===== START %s (PIXIN_RUN_ONCE=%s) at %s =====" % (job, value, started))
+    code, last = runner(job)
+    status = "finished OK" if code == 0 else ("FAILED (exit %s)" % code)
+    write_marker({"value": value, "job": job, "started": started, "finished": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(now())),
+                  "status": status, "exit": code}, marker_path)
+    say("===== END %s: %s =====" % (job, status))
+    say("RESULT: %s %s" % (job, "PASSED" if code == 0 else "FAILED"))
+    say("Done. This value will not run again until it is changed (for example to %s)." % next_value(value))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception as err:  # never stop the container from starting
+        print(PREFIX + "run-once failed: %s" % type(err).__name__, flush=True)
+        sys.exit(0)

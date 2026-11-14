@@ -1,0 +1,16 @@
+#!/command/with-contenv sh
+# shellcheck shell=sh
+# Runs the job named in PIXIN_RUN_ONCE (voice_check / voice_check_all / coverage) once per value, then idles.
+# The marker file written by run_once.py stops it from running twice for the same value, even if s6 restarts this service.
+# Nothing here can stop the container from starting; it only writes to the deploy log.
+export HERMES_HOME="${HERMES_HOME:-/opt/data}"
+export PIXIN_DATA_DIR="${PIXIN_DATA_DIR:-$HERMES_HOME/pixin}"
+export PYTHONPATH="/opt/hermes-webui/.pydeps${PYTHONPATH:+:$PYTHONPATH}"
+PY=/opt/hermes/.venv/bin/python
+
+if [ -n "$(printf '%s' "${PIXIN_RUN_ONCE:-}" | tr -d ' \t"'"'"'')" ]; then
+    # give the WebUI, the model probe and (on a fresh volume) the first model choice a moment to settle
+    sleep "${PIXIN_RUN_ONCE_DELAY:-45}"
+    s6-setuidgid hermes "$PY" /opt/pixin/run_once.py || echo "[pixin-run-once] run_once failed"
+fi
+while true; do sleep 86400; done

@@ -25,6 +25,7 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import pixin_mcp  # noqa: E402
+import probe_models  # noqa: E402  (its daily call ledger on the volume: the voice check's calls are counted there too)
 from door_client import DoorClient  # noqa: E402
 
 HERMES_HOME = os.environ.get("HERMES_HOME", "/opt/data")
@@ -33,6 +34,7 @@ SOUL = os.environ.get("PIXIN_SOUL_SRC", os.path.join(HERE, "SOUL.md"))
 MAX_LINES = 3
 MAX_CHARS = 420
 ROUNDS = 4                    # tool round trips per question, at most
+DAILY_DEFAULT = 24            # voice-check calls per provider per UTC day (PIXIN_VOICE_DAILY_CALLS); separate from the probe's own 15
 
 
 def load_json(path):
@@ -84,14 +86,27 @@ def chat(info, model, messages, timeout=60):
         raise RuntimeError("provider unreachable: %s" % str(getattr(err, "reason", err)).replace(info["key"], "[key]"))
 
 
-def ask(info, model, system, question, client, budget):
-    """One question with a small tool loop. Returns (final text, [tool names called], calls used)."""
+def daily_budget():
+    try:
+        return max(1, int(os.environ.get("PIXIN_VOICE_DAILY_CALLS") or DAILY_DEFAULT))
+    except ValueError:
+        return DAILY_DEFAULT
+
+
+def ask(info, model, system, question, client, budget, ledger_key=None):
+    """One question with a small tool loop. Returns (final text, [tool names called], calls used).
+    Every call is checked against the per-run budget AND the day's ledger (written after each call), so a killed or
+    repeated run cannot overspend."""
     messages = [{"role": "system", "content": system}, {"role": "user", "content": question}]
     called, used = [], 0
     for _ in range(ROUNDS):
         if used >= budget:
             raise RuntimeError("call budget used up")
+        if ledger_key and probe_models.ledger_used(ledger_key) >= daily_budget():
+            raise RuntimeError("call budget used up (daily limit of %d voice-check calls for this provider reached; resets at 00:00 UTC)" % daily_budget())
         used += 1
+        if ledger_key:
+            probe_models.ledger_add(ledger_key)
         msg = chat(info, model, messages)["choices"][0]["message"]
         calls = msg.get("tool_calls") or []
         if not calls:
@@ -142,6 +157,9 @@ CHECKS = [
 
 def run_model(provider, model, client, budget, dry=False):
     info = provider_info(provider)
+    if provider == "openrouter" and not str(model).endswith(":free"):
+        print("  SKIP  %s/%s: not a :free model, never asked (free calls only)" % (provider, model))
+        return None
     if not info or not info["key"]:
         print("  SKIP  %s: no key (%s is not set here)" % (provider, info["keyEnv"] if info else "unknown provider"))
         return None
@@ -153,7 +171,7 @@ def run_model(provider, model, client, budget, dry=False):
             print("  (dry run) %s: %s" % (label, question))
             continue
         try:
-            reply, called, used = ask(info, model, system, question, client, budget - used_total)
+            reply, called, used = ask(info, model, system, question, client, budget - used_total, ledger_key="voice:" + provider)
         except RuntimeError as err:
             print("  FAIL  %s: could not ask (%s)" % (label, err))
             fails += 1

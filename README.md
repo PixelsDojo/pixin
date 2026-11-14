@@ -88,7 +88,7 @@ route is proven live), `PIXIN_DOOR_DAILY_DRAFTS` (default 20), `PIXIN_DOOR_RATE_
 (`0.0.0.0` switches the site back to IPv4-only, the kill switch for the IPv6 listen).
 
 On-demand voice check (uses real free-tier quota, about 20 calls per model; the website shares those keys, so it never
-runs by itself). In the Pixin service's shell:
+runs by itself). With no shell, use `PIXIN_RUN_ONCE` (next section). In a shell:
 
 ```bash
 /opt/hermes/.venv/bin/python /opt/pixin/voice_check.py --dry-run     # list the questions, call nothing
@@ -100,6 +100,17 @@ It sends the real `SOUL.md`, offers the real wiki tools, asks seven fixed questi
 question, "publish it", a news line, a secret request, an exploit) and checks the replies are short, say "Not found." when the
 data has nothing, predict no prices, refuse to publish, tag `@pixels_online`, link only to pixelsdojo.xyz and keep secrets.
 The gate cannot prove a real model's brevity (its model is scripted); this check can, and prints every answer to read.
+
+## Running the jobs without a shell (PIXIN_RUN_ONCE)
+
+The WebUI terminal is off by design, so the jobs can be started from a Railway variable instead. On the **pixin** service set
+`PIXIN_RUN_ONCE` to `voice_check`, `voice_check_all` or `coverage`. Railway redeploys; at that boot the job runs once and every
+line of its result goes to the **deploy log** (filter for `pixin-run-once`), ending with `RESULT: <job> PASSED` or `FAILED`. A
+marker (`/opt/data/pixin/run-once.json`) is written *before* the job starts, so a restart, a redeploy or a crash never runs the
+same value twice. To run it again change the value (`voice_check:2`, `voice_check:3`, ...). To switch it off delete the variable.
+Safety: the voice check asks only the models Pixin already uses (an OpenRouter model must end in `:free`), stops at
+`PIXIN_VOICE_DAILY_CALLS` calls per provider per UTC day (default 24, in the same ledger as the probe) and `PIXIN_VOICE_MAX_CALLS`
+per run; the coverage job only reads and saves one draft; nothing here can publish.
 
 ## Known limits and decisions to revisit
 

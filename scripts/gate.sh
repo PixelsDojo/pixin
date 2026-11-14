@@ -18,7 +18,7 @@
 # that still contains it); WebUI terminal off; login; Pixin replies with exactly the four tools; every
 # request to the OpenRouter stand-in is for a :free model; permission tampering reverted (within a minute and at
 # restart); a restart keeps the session; an old Railway-style volume is cleaned up and re-probed; boots with no key
-# or no password. Section 16 runs the REAL Pixels Dojo site (the commit pinned in scripts/site-commit.txt) next to the real
+# or no password. Section 17: PIXIN_RUN_ONCE runs the coverage job / the voice check once at boot (marker, budgets, log). Section 16 runs the REAL Pixels Dojo site (the commit pinned in scripts/site-commit.txt) next to the real
 # container, with a scripted fake model that calls Pixin's wiki tools: nine tools exactly, "where do I get Clayum" answered
 # from game_lookup with named sources, a draft created and proven invisible to the public, a publish attempt refused by the
 # tool and by the door, the coverage job run, no secret in logs or config.
@@ -551,6 +551,63 @@ check "voice_check --dry-run lists the questions and calls nothing" "$([ $VCRC =
 VC=$(docker exec -e PIXIN_VOICE_PAUSE=0 $CTN /opt/hermes/.venv/bin/python /opt/pixin/voice_check.py 2>&1); VCRC=$?
 check "control: against the (rule-ignoring) fake model the voice check FAILS, so it can fail ($(echo "$VC" | grep -c '  FAIL') checks failed)" "$([ $VCRC = 1 ] && echo "$VC" | grep -q 'FAIL  Clayum' && echo yes || echo no)"
 check "the voice check prints no key" "$(echo "$VC" | grep -qE 'gate-or-key-0123456789abcdef' && echo no || echo yes)"
+
+echo "== 17. PIXIN_RUN_ONCE: a job runs once at boot from a Railway variable (no shell needed), results in the deploy log"
+wait_log() {   # pattern seconds -> yes/no (looks at the container's log)
+    local i
+    for i in $(seq 1 "$2"); do docker logs $CTN 2>&1 | grep -q "$1" && { echo yes; return; }; sleep 1; done
+    echo no
+}
+RO_VARS=(-e HERMES_WEBUI_PASSWORD=$PASS_WEB -e PIXIN_WIKI_TOKEN="$DOOR_TOKEN" -e PIXIN_WIKI_BASE_URL=$SB -e PIXIN_RUN_ONCE_DELAY=5 -e PIXIN_COVERAGE_THROTTLE=0.3 -e PIXIN_VOICE_DAILY_CALLS=3)
+docker rm -f "$CTN" >/dev/null 2>&1; docker volume rm -f "$VOL" >/dev/null 2>&1
+: > "$WORK/calls.jsonl"
+start_container "${ALL_KEYS[@]}" "${RO_VARS[@]}" -e PIXIN_RUN_ONCE=coverage
+check "(PIXIN_RUN_ONCE=coverage) Pixin becomes healthy" "$(wait_health && echo yes || echo no)"
+check "the coverage job ran at boot and ended ('RESULT: coverage PASSED')" "$(wait_log 'RESULT: coverage PASSED' 300)"
+RL=$(docker logs $CTN 2>&1)
+check "the full result is in the deploy log: START line, the job's own lines, 'draft saved (NOT public)', all prefixed [pixin-run-once]" "$(echo "$RL" | grep -q '\[pixin-run-once\] ===== START coverage' && echo "$RL" | grep -q '\[pixin-run-once\]   draft saved (NOT public)' && echo "$RL" | grep -q '\[pixin-run-once\]   access: door=True game_data=True' && echo yes || echo no)"
+check "exactly one 'Pixin: wiki coverage map' page exists and it is a draft" "$(node_sql "SELECT status FROM pages WHERE title = 'Pixin: wiki coverage map'" | grep -qx '\[{"status":"draft"}\]' && echo yes || echo no)"
+check "the done marker was written on the volume (finished OK)" "$(docker exec $CTN cat /opt/data/pixin/run-once.json | grep -q '"status": "finished OK"' && echo yes || echo no)"
+check "the door token is not in the log" "$(echo "$RL" | grep -qF "$DOOR_TOKEN" && echo no || echo yes)"
+docker restart $CTN >/dev/null
+check "after a restart Pixin is healthy" "$(wait_health && echo yes || echo no)"
+check "after the restart the log says it already ran and will not run again" "$(wait_log 'already ran at' 120)"
+check "...and the job did not run a second time (still exactly one START coverage line in the whole log)" "$(docker logs $CTN 2>&1 | grep -c '===== START coverage' | grep -qx 1 && echo yes || echo no)"
+
+echo "-- the voice check from the variable: budget respected, free calls only, results in the log"
+docker rm -f "$CTN" >/dev/null 2>&1                    # what a Railway redeploy after changing the variable does; the volume stays
+: > "$WORK/calls.jsonl"
+start_container "${ALL_KEYS[@]}" "${RO_VARS[@]}" -e PIXIN_RUN_ONCE=voice_check
+check "(PIXIN_RUN_ONCE=voice_check) Pixin becomes healthy" "$(wait_health && echo yes || echo no)"
+check "the voice check ran and printed its result ('RESULT: voice_check')" "$(wait_log 'RESULT: voice_check' 300)"
+RL=$(docker logs $CTN 2>&1)
+check "control: the rule-ignoring fake model makes the voice check report FAILED, so it can fail" "$(echo "$RL" | grep -q 'RESULT: voice_check FAILED' && echo yes || echo no)"
+check "every question and answer is in the log (the question text and an 'A:' line)" "$(echo "$RL" | grep -q 'Q: Where do I get Clayum?' && echo "$RL" | grep -q '\[pixin-run-once\] *A: ' && echo yes || echo no)"
+check "the day's budget (PIXIN_VOICE_DAILY_CALLS=3) stopped it: the log says so" "$(echo "$RL" | grep -q 'budget used up' && echo yes || echo no)"
+check "the ledger on the volume counts exactly 3 voice calls for openrouter" "$(docker exec $CTN python3 -c '
+import json
+print(json.load(open("/opt/data/pixin/probe_usage.json"))["calls"].get("voice:openrouter"))' | grep -qx 3 && echo yes || echo no)"
+check "free calls only: every request the OpenRouter stand-in got during this run was for a :free model" "$(python3 - "$WORK/calls.jsonl" <<'EOF'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1])]
+n = [r for r in rows if r["server"] == "openrouter"]
+print("yes" if n and all(r["model"].endswith(":free") for r in n) else "no")
+EOF
+)"
+V1=$(grep -c '"server": "openrouter"' "$WORK/calls.jsonl")
+docker rm -f "$CTN" >/dev/null 2>&1
+start_container "${ALL_KEYS[@]}" "${RO_VARS[@]}" -e PIXIN_RUN_ONCE=voice_check:2
+wait_health >/dev/null
+check "(changed to voice_check:2) it ran again, and the used-up daily budget stopped it before any new call" "$(wait_log 'START voice_check (PIXIN_RUN_ONCE=voice_check:2)' 200)"
+sleep 20
+check "...no new model call was made by the second run" "$(yn "$(grep -c '"server": "openrouter"' "$WORK/calls.jsonl")" "$V1")"
+
+echo "-- a value that is not a job runs nothing"
+docker rm -f "$CTN" >/dev/null 2>&1
+start_container "${ALL_KEYS[@]}" "${RO_VARS[@]}" -e PIXIN_RUN_ONCE=format_disk
+wait_health >/dev/null
+check "an unknown PIXIN_RUN_ONCE value is explained in the log and nothing is run" "$(wait_log 'is not a job. Use one of: coverage, voice_check, voice_check_all' 120)"
+check "...no START line for it" "$(docker logs $CTN 2>&1 | grep -c 'START format_disk' | grep -qx 0 && echo yes || echo no)"
 
 echo
 if [ "$FAILS" = 0 ]; then echo "GATE: ALL CHECKS PASSED"; exit 0; else echo "GATE: $FAILS CHECK(S) FAILED"; exit 1; fi

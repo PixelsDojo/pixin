@@ -16,6 +16,7 @@ import door_client  # noqa: E402
 import fake_door  # noqa: E402
 import fake_provider  # noqa: E402
 import pixin_mcp  # noqa: E402
+import run_once  # noqa: E402
 import voice_check  # noqa: E402
 import wiki_coverage  # noqa: E402
 
@@ -250,7 +251,8 @@ class VoiceCheckTests(DoorCase):
         super().setUp()
         self.tmp = tempfile.mkdtemp()
         os.makedirs(os.path.join(self.tmp, "pixin"))
-        self.fp = fake_provider.serve(0, key="k" * 20, models=["m1"], name="vc")
+        self.fplog = os.path.join(self.tmp, "fake-calls.jsonl")
+        self.fp = fake_provider.serve(0, key="k" * 20, models=["m1"], name="vc", log=self.fplog)
         import threading
         threading.Thread(target=self.fp.serve_forever, daemon=True).start()
         base = "http://127.0.0.1:%d/v1" % self.fp.server_address[1]
@@ -282,6 +284,35 @@ class VoiceCheckTests(DoorCase):
         self.assertIn("FAIL  unknown thing", r.stdout)
         self.assertNotIn("k" * 20, r.stdout + r.stderr)
 
+    def fake_calls(self):
+        try:
+            with open(self.fplog) as fh:
+                return sum(1 for _ in fh)
+        except OSError:
+            return 0
+
+    def test_the_daily_budget_stops_the_run_and_is_counted_in_the_shared_ledger(self):
+        self.env["PIXIN_VOICE_DAILY_CALLS"] = "2"
+        r = self.run_check()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("budget used up", r.stdout)
+        self.assertEqual(self.fake_calls(), 2)
+        with open(os.path.join(self.tmp, "pixin", "probe_usage.json")) as fh:
+            self.assertEqual(json.load(fh)["calls"]["voice:fakev"], 2)
+        before = self.fake_calls()
+        r2 = self.run_check()                              # same day, budget gone: no new call at all
+        self.assertEqual(self.fake_calls(), before)
+        self.assertIn("budget used up", r2.stdout)
+
+    def test_an_openrouter_model_that_is_not_free_is_never_asked(self):
+        with open(os.path.join(self.tmp, "providers.json"), "w") as fh:
+            json.dump({"providers": [{"name": "openrouter", "kind": "openai", "baseUrl": "http://127.0.0.1:%d/v1" % self.fp.server_address[1], "keyEnv": "FAKEV_KEY"}]}, fh)
+        with open(os.path.join(self.tmp, "pixin", "models.json"), "w") as fh:
+            json.dump({"selection": {"primary": {"provider": "openrouter", "model": "vendor/paid-large"}, "fallbacks": []}}, fh)
+        r = self.run_check()
+        self.assertIn("not a :free model", r.stdout)
+        self.assertEqual(self.fake_calls(), 0)
+
     def test_no_key_is_a_skip_not_a_pass(self):
         self.env.pop("FAKEV_KEY")
         r = self.run_check()
@@ -294,6 +325,100 @@ class VoiceCheckTests(DoorCase):
         self.assertTrue(voice_check.urls_ok("see https://www.pixelsdojo.xyz/pages/a"))
         self.assertFalse(voice_check.urls_ok("see https://evil.example/a"))
         self.assertFalse(voice_check.urls_ok("see https://pixelsdojo.xyz.evil.example/a"))
+
+
+class RunOnceTests(DoorCase):
+    def setUp(self):
+        super().setUp()
+        self.tmp = tempfile.mkdtemp()
+        self.marker = os.path.join(self.tmp, "run-once.json")
+        self.ran = []
+
+    def runner(self, job):
+        self.ran.append(job)
+        return 0, []
+
+    def go(self, value, runner=None):
+        return run_once.main({"PIXIN_RUN_ONCE": value} if value is not None else {}, runner or self.runner, self.marker)
+
+    def test_the_suggested_next_value_counts_up(self):
+        self.assertEqual(run_once.next_value("coverage"), "coverage:2")
+        self.assertEqual(run_once.next_value("voice_check:2"), "voice_check:3")
+        self.assertEqual(run_once.next_value("voice_check:retry"), "voice_check:2")
+
+    def test_parse(self):
+        self.assertEqual(run_once.parse("coverage"), ("coverage", None))
+        self.assertEqual(run_once.parse('  "Voice_Check:2" '), ("voice_check", None))
+        self.assertEqual(run_once.parse("voice_check_all")[0], "voice_check_all")
+        self.assertEqual(run_once.parse(""), (None, None))
+        self.assertEqual(run_once.parse(None), (None, None))
+        job, why = run_once.parse("rm -rf /")
+        self.assertIsNone(job)
+        self.assertIn("voice_check", why)
+
+    def test_not_set_does_nothing_and_an_unknown_value_runs_nothing(self):
+        self.go(None)
+        self.go("   ")
+        self.go("delete_everything")
+        self.assertEqual(self.ran, [])
+        self.assertFalse(os.path.exists(self.marker))
+
+    def test_runs_once_per_value_and_again_when_the_value_changes(self):
+        self.go("voice_check")
+        self.go("voice_check")                       # a restart / redeploy with the same value
+        self.assertEqual(self.ran, ["voice_check"])
+        with open(self.marker) as fh:
+            m = json.load(fh)
+        self.assertEqual((m["value"], m["status"]), ("voice_check", "finished OK"))
+        self.go("voice_check:2")
+        self.go("voice_check:2")
+        self.go("coverage")
+        self.assertEqual(self.ran, ["voice_check", "voice_check", "coverage"])
+
+    def test_a_crash_in_the_middle_never_runs_it_a_second_time(self):
+        def boom(job):
+            raise RuntimeError("container killed")
+        with self.assertRaises(RuntimeError):
+            self.go("coverage", boom)
+        with open(self.marker) as fh:
+            self.assertEqual(json.load(fh)["status"], "started")     # written BEFORE the job
+        self.go("coverage")
+        self.assertEqual(self.ran, [])
+
+    def test_a_failed_job_is_reported_as_failed_and_also_not_repeated(self):
+        self.go("voice_check", lambda job: (1, ["x"]))
+        with open(self.marker) as fh:
+            self.assertIn("FAILED", json.load(fh)["status"])
+        self.go("voice_check")
+        self.assertEqual(self.ran, [])
+
+    def test_end_to_end_the_coverage_job_prints_to_the_log_saves_one_draft_and_is_not_repeated(self):
+        env = dict(os.environ, PIXIN_RUN_ONCE="coverage", PIXIN_DATA_DIR=self.tmp, PIXIN_PYTHON=sys.executable, PIXIN_WIKI_TOKEN=fake_door.TOKEN,
+                   PIXIN_WIKI_BASE_URL=self.url, PIXIN_COVERAGE_THROTTLE="0")
+        run = lambda: subprocess.run([sys.executable, os.path.join(ROOT, "pixin", "run_once.py")], capture_output=True, text=True, env=env, timeout=90)
+        r = run()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(all(l.startswith("[pixin-run-once] ") for l in r.stdout.splitlines()))
+        self.assertIn("===== START coverage", r.stdout)
+        self.assertIn("draft saved (NOT public)", r.stdout)
+        self.assertIn("RESULT: coverage PASSED", r.stdout)
+        self.assertEqual([d["status"] for d in self.state["drafts"]], ["draft"])
+        self.assertNotIn(fake_door.TOKEN, r.stdout + r.stderr)
+        r2 = run()
+        self.assertIn("already ran", r2.stdout)
+        self.assertEqual(len(self.state["drafts"]), 1)
+
+    def test_the_service_and_the_image_wire_it_up_safely(self):
+        with open(os.path.join(ROOT, "Dockerfile"), encoding="utf-8") as fh:
+            d = fh.read()
+        self.assertIn("pixin-runonce", d)
+        with open(os.path.join(ROOT, "railway", "s6", "pixin-runonce", "run"), encoding="utf-8") as fh:
+            run_script = fh.read()
+        self.assertIn("s6-setuidgid hermes", run_script)         # the job runs as the agent's user, not root
+        self.assertIn("run_once.py", run_script)
+        with open(os.path.join(ROOT, "railway", "s6", "pixin-runonce", "type"), encoding="utf-8") as fh:
+            self.assertEqual(fh.read().strip(), "longrun")
+        self.assertNotIn("PIXIN_WIKI_TOKEN", run_script)
 
 
 class SoulAndConfigTests(unittest.TestCase):
