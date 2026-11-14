@@ -34,10 +34,10 @@ if mode == "managed":
     check("config schema stamp equals the agent's own version (no migration needed)", cur == latest, " (%s vs %s)" % (cur, latest))
 
     cfg = load_config_readonly()
-    want = {"memory", "todo", "session_search", "clarify"}
+    want = {"memory", "todo", "session_search", "clarify", "pixin"}
     for plat in ("cli", "telegram", "api_server"):
         got = set(_get_platform_tools(cfg, plat))
-        check("agent resolves exactly memory,todo,session_search,clarify for %s" % plat, got == want, " (got %s)" % sorted(got))
+        check("agent resolves exactly memory,todo,session_search,clarify,pixin for %s" % plat, got == want, " (got %s)" % sorted(got))
 
     free_only, default_model = ac._aux_openrouter_settings()
     check("auxiliary.free_only is ON and the default OpenRouter fallback is a :free model",

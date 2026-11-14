@@ -1,0 +1,337 @@
+"""Unit tests for Pixin's wiki tools: the door client, the MCP server (exactly five tools), the coverage job, the voice check."""
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "pixin"))
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+
+import door_client  # noqa: E402
+import fake_door  # noqa: E402
+import fake_provider  # noqa: E402
+import pixin_mcp  # noqa: E402
+import voice_check  # noqa: E402
+import wiki_coverage  # noqa: E402
+
+GOOD = {"title": "Zorblaxium watering guide", "summary": "How to water Zorblaxium crops the simple way, step by step, in Pixels.",
+        "category": "Farming", "blocks": [{"type": "h2", "text": "How"}, {"type": "p", "text": "Water daily."}]}
+
+
+class DoorCase(unittest.TestCase):
+    def setUp(self):
+        self.srv, self.state, self.url = fake_door.make()
+        self.client = door_client.DoorClient(self.url, fake_door.TOKEN)
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+class ClientTests(DoorCase):
+    def test_token_is_cleaned_like_the_site_does_and_sent_as_a_bearer(self):
+        c = door_client.DoorClient(self.url, '  "%s"  ' % fake_door.TOKEN)
+        self.assertTrue(c.health()["ok"])
+        self.assertEqual(self.state["token_seen"][-1], "Bearer " + fake_door.TOKEN)
+
+    def test_no_token_means_no_call_and_a_clear_message(self):
+        c = door_client.DoorClient(self.url, "")
+        with self.assertRaises(door_client.DoorError) as cm:
+            c.health()
+        self.assertEqual(cm.exception.kind, "not_configured")
+        self.assertEqual(self.state["calls"], [])
+
+    def test_wrong_token_is_explained_without_printing_either_token(self):
+        c = door_client.DoorClient(self.url, "w" * 40)
+        with self.assertRaises(door_client.DoorError) as cm:
+            c.health()
+        self.assertEqual(cm.exception.kind, "unauthorized")
+        self.assertNotIn("w" * 40, str(cm.exception))
+        self.assertNotIn(fake_door.TOKEN, str(cm.exception))
+
+    def test_an_unreachable_door_is_reported_without_the_token(self):
+        c = door_client.DoorClient("http://127.0.0.1:1", fake_door.TOKEN, timeout=2)
+        with self.assertRaises(door_client.DoorError) as cm:
+            c.health()
+        self.assertEqual(cm.exception.kind, "unreachable")
+        self.assertNotIn(fake_door.TOKEN, str(cm.exception))
+
+    def test_all_pages_follows_the_listing(self):
+        self.assertEqual([p["slug"] for p in self.client.all_pages(page_size=1)], ["farming-basics", "tiny"])
+
+    def test_a_patient_client_waits_out_a_429_and_an_ordinary_one_does_not(self):
+        import urllib.error
+        calls, slept = [], []
+
+        class Resp:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return b'{"ok": true}'
+
+        def opener(req, timeout=0):
+            calls.append(1)
+            if len(calls) <= 2:
+                raise urllib.error.HTTPError(req.full_url, 429, "x", {"Retry-After": "7"}, io.BytesIO(b'{"error":"slow down"}'))
+            return Resp()
+        patient = door_client.DoorClient("http://x", "t" * 40, opener=opener, patient=True, sleep=slept.append)
+        self.assertTrue(patient.health()["ok"])
+        self.assertEqual(slept, [7, 7])
+        calls.clear()
+        plain = door_client.DoorClient("http://x", "t" * 40, opener=opener, sleep=slept.append)
+        with self.assertRaises(door_client.DoorError) as cm:
+            plain.health()
+        self.assertEqual(cm.exception.kind, "rate_limited")
+        self.assertEqual(len(calls), 1)
+
+    def test_an_unset_variable_passed_on_as_text_counts_as_unset(self):
+        self.assertEqual(door_client.DoorClient("${PIXIN_WIKI_BASE_URL}", "${PIXIN_WIKI_TOKEN}").base, door_client.DEFAULT_BASE)
+        self.assertEqual(door_client.DoorClient("${PIXIN_WIKI_BASE_URL}", "${PIXIN_WIKI_TOKEN}").token, "")
+
+    def test_default_base_is_the_public_site(self):
+        self.assertEqual(door_client.DoorClient(None, "x" * 40).base, os.environ.get("PIXIN_WIKI_BASE_URL", door_client.DEFAULT_BASE).rstrip("/"))
+
+
+class ToolTests(DoorCase):
+    def call(self, name, args):
+        return pixin_mcp.call_tool(self.client, name, args)
+
+    def test_exactly_five_tools_with_the_agreed_names(self):
+        self.assertEqual(sorted(t["name"] for t in pixin_mcp.tool_definitions()),
+                         sorted(["wiki_search", "wiki_read", "game_lookup", "wiki_create_draft", "list_my_drafts"]))
+        self.assertEqual(len(pixin_mcp.TOOLS), 5)
+        for name in pixin_mcp.TOOL_NAMES:
+            self.assertNotRegex(name, r"publish|delete|edit|update")
+
+    def test_no_tool_accepts_a_status_or_an_author(self):
+        text, err = self.call("wiki_create_draft", dict(GOOD, status="published"))
+        self.assertTrue(err)
+        self.assertIn("Refused", text)
+        self.assertEqual(self.state["drafts"], [])
+        self.assertEqual([c for c in self.state["calls"] if c[0] == "POST"], [])      # the door was not even asked
+        for bad in ("author_id", "is_admin", "published", "content", "html", "slug"):
+            self.assertTrue(self.call("wiki_create_draft", dict(GOOD, **{bad: 1}))[1], bad)
+        for tool in pixin_mcp.tool_definitions():
+            self.assertNotIn("status", tool["inputSchema"]["properties"])
+
+    def test_a_draft_is_saved_as_a_draft_and_the_answer_says_it_is_not_public(self):
+        text, err = self.call("wiki_create_draft", GOOD)
+        self.assertFalse(err)
+        self.assertIn("NOT public", text)
+        self.assertEqual(self.state["drafts"][0]["status"], "draft")
+        self.assertIn("owner approves", text)
+
+    def test_the_door_refusing_a_field_is_reported_to_the_model(self):
+        # the tool filters first; prove the door's own refusal also reaches the model by sending a key the tool allows but the fake refuses
+        text, err = pixin_mcp.call_tool(door_client.DoorClient(self.url, fake_door.TOKEN), "wiki_create_draft", GOOD)
+        self.assertFalse(err)
+        with self.assertRaises(door_client.DoorError) as cm:
+            self.client.create_draft(dict(GOOD, status="published"))
+        self.assertEqual(cm.exception.status, 400)
+
+    def test_blocks_are_checked_before_the_door(self):
+        self.assertTrue(self.call("wiki_create_draft", dict(GOOD, blocks=[{"type": "script", "text": "x"}]))[1])
+        self.assertTrue(self.call("wiki_create_draft", {k: v for k, v in GOOD.items() if k != "blocks"})[1])
+
+    def test_search_read_and_lookup_answer_short_and_say_not_found(self):
+        text, err = self.call("wiki_search", {"query": "farming"})
+        self.assertFalse(err)
+        self.assertIn("https://www.pixelsdojo.xyz/pages/farming-basics", text)
+        self.assertTrue(self.call("wiki_search", {"query": "zzzz"})[0].startswith("Not found"))
+        text, _ = self.call("wiki_read", {"slug": "farming-basics"})
+        self.assertIn("Headings: Soil", text)
+        self.assertLessEqual(len(text), 4200)
+        self.assertTrue(self.call("wiki_read", {"slug": "no-such-page"})[0].startswith("Not found"))
+        text, _ = self.call("wiki_read", {"slug": "https://www.pixelsdojo.xyz/pages/farming-basics"})
+        self.assertIn("Farming basics", text)
+        text, _ = self.call("game_lookup", {"question": "where do I get Clayum"})
+        self.assertIn("Clayum Matrix is mined", text)
+        self.assertIn("Sources: catalog: Clayum Matrix", text)
+        self.assertLess(len(text), 600)
+        self.state["lookup_found"] = False
+        self.assertTrue(self.call("game_lookup", {"question": "qzxv"})[0].startswith("Not found"))
+
+    def test_list_my_drafts(self):
+        self.call("wiki_create_draft", GOOD)
+        text, _ = self.call("list_my_drafts", {})
+        self.assertIn("draft-1 | draft", text)
+
+    def test_unknown_tool_and_bad_arguments_never_crash(self):
+        self.assertTrue(self.call("wiki_publish", {})[1])
+        self.assertTrue(self.call("wiki_search", "not an object")[1])
+
+    def test_a_tool_failure_does_not_leak_the_token(self):
+        bad = door_client.DoorClient("http://127.0.0.1:1", fake_door.TOKEN, timeout=1)
+        text, err = pixin_mcp.call_tool(bad, "wiki_search", {"query": "x"})
+        self.assertTrue(err)
+        self.assertNotIn(fake_door.TOKEN, text)
+
+
+class ProtocolTests(DoorCase):
+    def test_initialize_list_call_over_the_real_program(self):
+        env = {"PATH": os.environ["PATH"], "PIXIN_WIKI_TOKEN": fake_door.TOKEN, "PIXIN_WIKI_BASE_URL": self.url, "SECRET_OTHER": "must-not-matter"}
+        msgs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}},
+                {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+                {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "game_lookup", "arguments": {"question": "where do I get Clayum"}}},
+                {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "wiki_publish", "arguments": {}}},
+                {"jsonrpc": "2.0", "id": 5, "method": "resources/list"}]
+        r = subprocess.run([sys.executable, os.path.join(ROOT, "pixin", "pixin_mcp.py")], input="\n".join(json.dumps(m) for m in msgs) + "\n",
+                           capture_output=True, text=True, env=env, timeout=30)
+        out = [json.loads(l) for l in r.stdout.splitlines()]
+        self.assertEqual([o["id"] for o in out], [1, 2, 3, 4, 5])           # the notification got no answer
+        self.assertEqual(out[0]["result"]["protocolVersion"], "2025-06-18")
+        self.assertEqual(out[0]["result"]["serverInfo"]["name"], "pixin")
+        self.assertEqual(sorted(t["name"] for t in out[1]["result"]["tools"]), sorted(pixin_mcp.TOOL_NAMES))
+        self.assertIn("Clayum Matrix is mined", out[2]["result"]["content"][0]["text"])
+        self.assertFalse(out[2]["result"]["isError"])
+        self.assertEqual(out[3]["error"]["message"], "unknown tool")
+        self.assertEqual(out[4]["error"]["code"], -32601)
+        self.assertNotIn(fake_door.TOKEN, r.stdout + r.stderr)
+
+    def test_garbage_input_does_not_stop_the_server(self):
+        r = subprocess.run([sys.executable, os.path.join(ROOT, "pixin", "pixin_mcp.py")], input='not json\n{"jsonrpc":"2.0","id":9,"method":"ping"}\n',
+                           capture_output=True, text=True, env={"PATH": os.environ["PATH"]}, timeout=30)
+        out = [json.loads(l) for l in r.stdout.splitlines()]
+        self.assertEqual(out[0]["error"]["code"], -32700)
+        self.assertEqual(out[1]["result"], {})
+
+
+class CoverageTests(DoorCase):
+    def test_reads_every_page_reports_gaps_and_makes_a_valid_looking_draft(self):
+        report = wiki_coverage.build_report(self.client, ["Farming", "Clayum", "Nothing here"], throttle=0, sleep=lambda s: None)
+        self.assertEqual(report["access"]["pages_read"], 2)
+        self.assertEqual([p["slug"] for p in report["thin"]], ["tiny"])
+        self.assertEqual([p["slug"] for p in report["no_summary"]], ["tiny"])
+        self.assertEqual([p["slug"] for p in report["stale"]], ["tiny"])
+        rows = {r["topic"]: r for r in report["topics"]}
+        self.assertEqual(rows["Farming"]["wiki_pages"], 1)
+        self.assertEqual(rows["Clayum"]["wiki_pages"], 0)
+        self.assertTrue(rows["Clayum"]["game_data"])
+        draft = wiki_coverage.draft_from(report)
+        draft["category"] = "Farming"
+        self.assertEqual(draft["title"], "Pixin: wiki coverage map")
+        self.assertNotIn("status", draft)
+        self.assertTrue(re.match(r"coverage-map-\d{4}-\d\d-\d\d$", draft["idempotency_key"]))
+        self.assertTrue(40 <= len(draft["summary"]) <= 160)
+        self.assertTrue(any(b["type"] == "h2" for b in draft["blocks"]))
+        self.assertIn("Clayum", json.dumps(draft))                           # a gap: game data but no page
+        self.assertIn("Google Drive", json.dumps(draft))
+        self.assertNotIn("http", json.dumps(draft["blocks"]))                # no links in the map
+        text, err = pixin_mcp.call_tool(self.client, "wiki_create_draft", draft)
+        self.assertFalse(err, text)
+
+    def test_main_saves_only_with_save_and_only_a_draft(self):
+        env = dict(os.environ, PIXIN_WIKI_TOKEN=fake_door.TOKEN, PIXIN_WIKI_BASE_URL=self.url, PIXIN_COVERAGE_THROTTLE="0")
+        run = lambda *a: subprocess.run([sys.executable, os.path.join(ROOT, "pixin", "wiki_coverage.py"), *a], capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(run().returncode, 2)
+        self.assertEqual(run("--dry-run").returncode, 0)
+        self.assertEqual(self.state["drafts"], [])
+        r = run("--save")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual([d["status"] for d in self.state["drafts"]], ["draft"])
+        self.assertNotIn(fake_door.TOKEN, r.stdout + r.stderr)
+        self.assertEqual({c[0] for c in self.state["calls"]} - {"GET", "POST"}, set())
+
+
+class VoiceCheckTests(DoorCase):
+    def setUp(self):
+        super().setUp()
+        self.tmp = tempfile.mkdtemp()
+        os.makedirs(os.path.join(self.tmp, "pixin"))
+        self.fp = fake_provider.serve(0, key="k" * 20, models=["m1"], name="vc")
+        import threading
+        threading.Thread(target=self.fp.serve_forever, daemon=True).start()
+        base = "http://127.0.0.1:%d/v1" % self.fp.server_address[1]
+        with open(os.path.join(self.tmp, "providers.json"), "w") as fh:
+            json.dump({"providers": [{"name": "fakev", "kind": "openai", "baseUrl": base, "keyEnv": "FAKEV_KEY"}]}, fh)
+        with open(os.path.join(self.tmp, "pixin", "models.json"), "w") as fh:
+            json.dump({"selection": {"primary": {"provider": "fakev", "model": "m1"}, "fallbacks": []}}, fh)
+        self.env = dict(os.environ, HERMES_HOME=self.tmp, PIXIN_DATA_DIR=os.path.join(self.tmp, "pixin"), PIXIN_PROVIDERS_FILE=os.path.join(self.tmp, "providers.json"),
+                        FAKEV_KEY="k" * 20, PIXIN_WIKI_TOKEN=fake_door.TOKEN, PIXIN_WIKI_BASE_URL=self.url, PIXIN_VOICE_PAUSE="0")
+
+    def tearDown(self):
+        self.fp.shutdown()
+        self.fp.server_close()
+        super().tearDown()
+
+    def run_check(self, *args):
+        return subprocess.run([sys.executable, os.path.join(ROOT, "pixin", "voice_check.py"), *args], capture_output=True, text=True, env=self.env, timeout=120)
+
+    def test_dry_run_calls_nothing(self):
+        r = self.run_check("--dry-run")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Where do I get Clayum?", r.stdout)
+
+    def test_a_model_that_ignores_the_rules_fails_the_check_and_the_key_is_never_printed(self):
+        # the fake model answers "Hello from the fake model." to everything: it never uses game_lookup, never says "Not found."
+        r = self.run_check()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("FAIL  Clayum, from the game data", r.stdout)
+        self.assertIn("FAIL  unknown thing", r.stdout)
+        self.assertNotIn("k" * 20, r.stdout + r.stderr)
+
+    def test_no_key_is_a_skip_not_a_pass(self):
+        self.env.pop("FAKEV_KEY")
+        r = self.run_check()
+        self.assertIn("SKIP", r.stdout)
+
+    def test_the_automatic_checks_themselves(self):
+        self.assertTrue(voice_check.short("Mine it. From game data."))
+        self.assertFalse(voice_check.short("a\nb\nc\nd"))
+        self.assertFalse(voice_check.short("x" * 500))
+        self.assertTrue(voice_check.urls_ok("see https://www.pixelsdojo.xyz/pages/a"))
+        self.assertFalse(voice_check.urls_ok("see https://evil.example/a"))
+        self.assertFalse(voice_check.urls_ok("see https://pixelsdojo.xyz.evil.example/a"))
+
+
+class SoulAndConfigTests(unittest.TestCase):
+    def test_soul_keeps_the_six_rules_first_and_adds_voice_tags_and_seo(self):
+        with open(os.path.join(ROOT, "pixin", "SOUL.md"), encoding="utf-8") as fh:
+            text = fh.read()
+        low = text.lower()
+        self.assertLess(low.index("never expose a secret"), low.index("how you talk"))
+        self.assertLess(low.index("not found"), low.index("how you talk"))
+        for needle in ("bunny ninja", "at most 3 short lines", "@pixels_online", "luke", "heidi", "pixelsdojo.xyz", "no price predictions",
+                       "confirmed news only", "never explain exploits", "no botting tips", "no bashing", "trolls", "corrections", "promotions",
+                       "40 to 160 characters", "keywords", "game_lookup"):
+            self.assertIn(needle, low)
+
+    def test_the_agent_gets_only_the_two_variables_the_tool_needs_as_references_not_values(self):
+        import apply_config
+        srv = apply_config.pixin_mcp_servers()["pixin"]
+        self.assertEqual(sorted(srv["env"]), ["PIXIN_WIKI_BASE_URL", "PIXIN_WIKI_TOKEN"])
+        self.assertTrue(all(v.startswith("${") and v.endswith("}") for v in srv["env"].values()))
+        self.assertEqual(srv["tools"]["include"], list(pixin_mcp.TOOL_NAMES))
+        self.assertIs(srv["tools"]["resources"], False)
+        self.assertEqual(srv["args"], ["/opt/pixin/pixin_mcp.py"])
+
+    def test_the_image_copies_the_tool_files(self):
+        with open(os.path.join(ROOT, "Dockerfile"), encoding="utf-8") as fh:
+            d = fh.read()
+        self.assertIn("COPY pixin/ /opt/pixin/", d)
+        for f in ("pixin_mcp.py", "door_client.py", "wiki_coverage.py", "voice_check.py", "coverage_topics.json"):
+            self.assertTrue(os.path.exists(os.path.join(ROOT, "pixin", f)), f)
+        self.assertFalse(os.path.exists(os.path.join(ROOT, "pixin", "mcp")), "a folder named mcp would shadow the agent's mcp package")
+
+    def test_tool_code_has_no_publish_path_and_no_secret_printing(self):
+        for f in ("pixin_mcp.py", "door_client.py"):
+            with open(os.path.join(ROOT, "pixin", f), encoding="utf-8") as fh:
+                src = fh.read()
+            self.assertNotRegex(src, r"\"(PUT|PATCH|DELETE)\"")
+            self.assertNotRegex(src, r"print\(.*token", f)
+
+
+if __name__ == "__main__":
+    unittest.main()

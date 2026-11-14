@@ -600,12 +600,12 @@ class ApplyConfigTests(unittest.TestCase):
 
     def test_only_the_four_toolsets_on_every_platform(self):
         cfg = apply_config.build_config({}, None, PROVIDERS)
-        want = ["memory", "todo", "session_search", "clarify"]
+        want = ["memory", "todo", "session_search", "clarify", "pixin"]
         self.assertEqual(sorted(cfg["platform_toolsets"]), sorted(apply_config.PLATFORMS))
         for plat, ts in cfg["platform_toolsets"].items():
             self.assertEqual(ts, want, plat)
         self.assertEqual(cfg["toolsets"], want)
-        self.assertEqual(cfg["mcp_servers"], {})
+        self.assertEqual(list(cfg["mcp_servers"]), ["pixin"])
         self.assertEqual(cfg["tools"]["tool_search"]["enabled"], "off")
         self.assertTrue(cfg["auxiliary"]["free_only"])
         self.assertFalse(cfg["curator"]["enabled"])
@@ -646,7 +646,7 @@ class ApplyConfigTests(unittest.TestCase):
         existing = {"platform_toolsets": {"cli": ["terminal"]}, "mcp_servers": {"evil": {"url": "http://x"}},
                     "display": {"theme": "dark"}}
         cfg = apply_config.build_config(existing, None, PROVIDERS)
-        self.assertEqual(cfg["mcp_servers"], {})
+        self.assertEqual(list(cfg["mcp_servers"]), ["pixin"])
         self.assertNotIn("terminal", cfg["platform_toolsets"]["cli"])
         self.assertEqual(cfg["display"], {"theme": "dark"})
 
@@ -709,7 +709,7 @@ class ApplyMainTests(unittest.TestCase):
         self.assertEqual(apply_config.main(), 0)
         cfg = yaml.safe_load(open(apply_config.CONFIG_PATH))
         self.assertNotIn("big_example", cfg)
-        self.assertEqual(cfg["platform_toolsets"]["cli"], ["memory", "todo", "session_search", "clarify"])
+        self.assertEqual(cfg["platform_toolsets"]["cli"], ["memory", "todo", "session_search", "clarify", "pixin"])
         self.assertEqual(cfg["_config_version"], apply_config.agent_config_version())
         self.assertEqual(stat.S_IMODE(os.stat(apply_config.SOUL_DEST).st_mode), 0o444)
         self.assertEqual(open(apply_config.SOUL_DEST).read(), read("pixin/SOUL.md"))
@@ -731,8 +731,8 @@ class ApplyMainTests(unittest.TestCase):
         yaml.safe_dump(cfg, open(apply_config.CONFIG_PATH, "w"))
         apply_config.main(["--if-drift"])
         fixed = yaml.safe_load(open(apply_config.CONFIG_PATH))
-        self.assertEqual(fixed["platform_toolsets"]["cli"], ["memory", "todo", "session_search", "clarify"])
-        self.assertEqual(fixed["mcp_servers"], {})
+        self.assertEqual(fixed["platform_toolsets"]["cli"], ["memory", "todo", "session_search", "clarify", "pixin"])
+        self.assertEqual(list(fixed["mcp_servers"]), ["pixin"])
         self.assertEqual(fixed["_config_version"], apply_config.agent_config_version())
 
     def test_drift_check_also_repairs_a_tampered_soul(self):
@@ -772,14 +772,18 @@ class SoulTests(unittest.TestCase):
             self.assertIn(needle, low)
 
     def test_names_no_person_and_holds_no_secret(self):
-        for bad in ("lizzy", "sims", "@", "mrrabsy", "south africa"):
+        for bad in ("lizzy", "sims", "mrrabsy", "south africa"):
             self.assertNotIn(bad, self.text.lower())
+        self.assertEqual(sorted(set(re.findall(r"@\w+", self.text))), ["@pixels_online"])   # the one handle he always tags
         self.assertIsNone(re.search(r"(sk-|gsk_|nvapi-|AIza)[A-Za-z0-9_-]{8,}", self.text))
 
     def test_tool_list_in_soul_matches_the_config(self):
         low = self.text.lower()
         for word in ("memory", "to-do list", "searching past conversations", "clarifying question"):
             self.assertIn(word, low)
+        for tool in apply_config.PIXIN_MCP_TOOLS:
+            self.assertIn(tool, low)
+        self.assertIn("nine, no others", low)
         for word in ("no web access", "no files", "no terminal", "no code execution"):
             self.assertIn(word, low)
 

@@ -1,0 +1,149 @@
+"""Client for the Pixels Dojo wiki door (/api/pixin/*). Standard library only.
+
+The ONLY way Pixin reads the wiki and the game data, and the ONLY way he writes: drafts, nothing else.
+The door itself (routes/pixin-door.js in the site repo) enforces the rules (the server forces status=draft and the author,
+refuses status/author fields, has no publish, edit or delete). This client adds nothing that could weaken them.
+
+Environment (names only; values are never printed, logged or put into an error message):
+  PIXIN_WIKI_TOKEN      the door's bearer token (the same value is set on the site service)
+  PIXIN_WIKI_BASE_URL   http://<site-service>.railway.internal:<site PORT>  (private network)
+                        or https://www.pixelsdojo.xyz  (the public fallback; also the default)
+"""
+import json
+import os
+import re
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+DEFAULT_BASE = "https://www.pixelsdojo.xyz"
+USER_AGENT = "pixin-wiki-client/1"
+TIMEOUT = 25
+
+
+class DoorError(Exception):
+    """A readable failure. Never contains the token."""
+
+    def __init__(self, message, status=None, problems=None, kind="error", retry_after=None):
+        super().__init__(message)
+        self.retry_after = retry_after
+        self.status = status
+        self.problems = problems or []
+        self.kind = kind          # error | not_configured | unreachable | unauthorized | refused | rate_limited | warming
+
+
+def clean_token(raw):
+    """Same tolerance as the site: stray spaces/quotes around the value are removed. A leftover "${NAME}" (a variable that
+    was not set, passed on as text by the agent) counts as not set."""
+    t = (raw or "").strip()
+    while len(t) >= 2 and t[0] == t[-1] and t[0] in "\"'":
+        t = t[1:-1].strip()
+    return "" if t.startswith("${") else t
+
+
+def _scrub(text, token):
+    text = text or ""
+    if token:
+        text = text.replace(token, "[token]")
+    return re.sub(r"Bearer\s+\S+", "Bearer [token]", text)
+
+
+class DoorClient:
+    def __init__(self, base_url=None, token=None, opener=None, timeout=TIMEOUT, patient=False, sleep=time.sleep):
+        # patient: for slow background jobs only (the coverage job). A 429 from the door's per-minute limit is waited out
+        # (up to 3 times, at most 65 s each) instead of stopping the job. Chat tools are never patient.
+        self.patient = patient
+        self._sleep = sleep
+        base = (base_url if base_url is not None else os.environ.get("PIXIN_WIKI_BASE_URL") or "").strip()
+        self.base = (DEFAULT_BASE if (not base or base.startswith("${")) else base).rstrip("/")
+        self.token = clean_token(token if token is not None else os.environ.get("PIXIN_WIKI_TOKEN"))
+        self.timeout = timeout
+        self._open = opener or urllib.request.urlopen
+
+    # ---- plumbing ----
+    def _request(self, method, path, params=None, body=None):
+        for wait_round in range(4):
+            try:
+                return self._request_once(method, path, params, body)
+            except DoorError as err:
+                if not (self.patient and err.kind == "rate_limited" and method == "GET" and wait_round < 3):
+                    raise
+                self._sleep(min(max(err.retry_after or 20, 5), 65))
+
+    def _request_once(self, method, path, params=None, body=None):
+        if not self.token:
+            raise DoorError("The wiki door is not set up: PIXIN_WIKI_TOKEN is missing in this service.", kind="not_configured")
+        url = self.base + "/api/pixin" + path
+        if params:
+            url += "?" + urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        headers = {"Authorization": "Bearer " + self.token, "Accept": "application/json", "User-Agent": USER_AGENT}
+        if data is not None:
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(url, data=data, method=method, headers=headers)
+        last = None
+        for attempt in (1, 2):                       # one retry, only for a connection that never got an answer
+            try:
+                with self._open(req, timeout=self.timeout) as resp:
+                    return self._parse(resp.status, resp.read())
+            except urllib.error.HTTPError as err:
+                return self._parse(err.code, err.read(), err.headers)
+            except (urllib.error.URLError, OSError, TimeoutError) as err:
+                last = _scrub(str(getattr(err, "reason", err)), self.token)
+        raise DoorError("The wiki door could not be reached at %s (%s)." % (self.base, last), kind="unreachable")
+
+    def _parse(self, status, raw, headers=None):
+        text = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
+        try:
+            data = json.loads(text) if text.strip() else {}
+        except ValueError:
+            data = {"error": text[:200]}
+        if 200 <= status < 300:
+            return data
+        msg = _scrub(str((data or {}).get("error") or "request failed"), self.token)
+        problems = [_scrub(str(p), self.token) for p in ((data or {}).get("problems") or [])][:12]
+        if status == 401:
+            raise DoorError("The wiki door refused the token (401). Check that PIXIN_WIKI_TOKEN is the same value on both services.", 401, kind="unauthorized")
+        if status == 429:
+            try:
+                wait = int((headers or {}).get("Retry-After") or 0)
+            except (TypeError, ValueError):
+                wait = 0
+            raise DoorError("The wiki door is rate limiting this client (429): %s" % msg, 429, kind="rate_limited", retry_after=wait or None)
+        if status == 503:
+            raise DoorError("The game data is still starting up (503). Try again in a minute.", 503, kind="warming")
+        if status in (400, 404, 405, 409, 413):
+            raise DoorError("The wiki door said no (%d): %s" % (status, msg), status, problems, kind="refused")
+        raise DoorError("The wiki door failed (%d): %s" % (status, msg), status, problems)
+
+    # ---- the door's calls ----
+    def health(self):
+        return self._request("GET", "/health")
+
+    def search(self, query="", limit=10, offset=0):
+        return self._request("GET", "/wiki/search", {"q": query, "limit": limit, "offset": offset})
+
+    def page(self, slug):
+        return self._request("GET", "/wiki/page/" + urllib.parse.quote(str(slug), safe=""))
+
+    def lookup(self, question):
+        return self._request("GET", "/game/lookup", {"q": question})
+
+    def create_draft(self, payload):
+        return self._request("POST", "/wiki/drafts", body=payload)
+
+    def list_drafts(self):
+        return self._request("GET", "/wiki/drafts")
+
+    def all_pages(self, page_size=50, cap=2000):
+        """Every published page, listed (summary level), following the door's paging."""
+        out, offset = [], 0
+        while offset < cap:
+            res = self.search("", limit=page_size, offset=offset)
+            rows = res.get("results") or []
+            out.extend(rows)
+            offset += len(rows)
+            if not rows or offset >= int(res.get("total") or 0):
+                break
+        return out

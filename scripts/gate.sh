@@ -18,7 +18,11 @@
 # that still contains it); WebUI terminal off; login; Pixin replies with exactly the four tools; every
 # request to the OpenRouter stand-in is for a :free model; permission tampering reverted (within a minute and at
 # restart); a restart keeps the session; an old Railway-style volume is cleaned up and re-probed; boots with no key
-# or no password.
+# or no password. Section 16 runs the REAL Pixels Dojo site (the commit pinned in scripts/site-commit.txt) next to the real
+# container, with a scripted fake model that calls Pixin's wiki tools: nine tools exactly, "where do I get Clayum" answered
+# from game_lookup with named sources, a draft created and proven invisible to the public, a publish attempt refused by the
+# tool and by the door, the coverage job run, no secret in logs or config.
+#   SITE_REPO_URL=<git url or path>  where to fetch the site (default: GitHub)    SITE_NODE_MODULES=<dir>  reuse installed modules
 set -u
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)
@@ -84,7 +88,7 @@ import sys, yaml
 c = yaml.safe_load(sys.stdin) or {}
 prim = (c.get("model") or {}).get("provider", "none")
 fb = [f.get("provider") for f in c.get("fallback_providers") or []]
-want = ["memory", "todo", "session_search", "clarify"]
+want = ["memory", "todo", "session_search", "clarify", "pixin"]
 ts_ok = all(v == want for v in (c.get("platform_toolsets") or {}).values()) and c.get("toolsets") == want and bool(c.get("platform_toolsets"))
 tampered = "evil" in (c.get("mcp_servers") or {})
 print(prim, len(fb), len(set(fb) - {prim}), c.get("_config_version", "none"), "yes" if ts_ok else "no", "yes" if tampered else "no")'
@@ -150,7 +154,7 @@ check "at least 2 fallbacks ($NFB) from at least 2 providers other than the prim
 check "the slow provider (9 s per answer) made it into the chain" "$(docker exec $CTN grep -q 'provider: fakeb' /opt/data/config.yaml && echo yes || echo no)"
 check "the rate-limited model is not the one chosen for fakea" "$(docker exec $CTN grep -q 'a-2.0-70b' /opt/data/config.yaml && echo no || echo yes)"
 check "config is stamped with a schema version (got: $SCHEMA)" "$([ "$SCHEMA" != none ] && echo yes || echo no)"
-check "toolsets in config.yaml are exactly memory,todo,session_search,clarify" "$(yn "$TSOK" yes)"
+check "toolsets in config.yaml are exactly memory,todo,session_search,clarify,pixin" "$(yn "$TSOK" yes)"
 check "boot log says which build is running" "$(echo "$LOGS" | grep -q '\[pixin\] build: image=\[.*no-bundled-skills' && echo yes || echo no)"
 check "boot log has a key check line for every provider (no network)" "$(echo "$LOGS" | grep -c '\[pixin-keys\]' | xargs -I{} sh -c '[ {} -ge 5 ] && echo yes || echo no')"
 check "the unusual 5-character key (fakec) was only NOTED in the log, never refused" "$(echo "$LOGS" | grep -q '\[pixin-keys\] fakec: present: FAKEC_KEY is set (5 characters); note: it is only 5 characters long' && echo yes || echo no)"
@@ -209,7 +213,8 @@ check "Pixin replied ('$REPLY')" "$(yn "$REPLY" "Hello from the fake model.")"
 tools_report() {   # prints: "<biggest tool list> <entries with tools> <bad entries>" from calls.jsonl
     python3 - "$WORK/calls.jsonl" <<'EOF'
 import json, sys
-allowed = {"clarify", "memory", "session_search", "todo_list"}
+allowed = {"clarify", "memory", "session_search", "todo_list", "mcp__pixin__wiki_search", "mcp__pixin__wiki_read",
+           "mcp__pixin__game_lookup", "mcp__pixin__wiki_create_draft", "mcp__pixin__list_my_drafts"}
 best, with_tools, bad = [], 0, 0
 for line in open(sys.argv[1]):
     d = json.loads(line)
@@ -224,7 +229,7 @@ print(",".join(sorted(best)), with_tools, bad)
 EOF
 }
 read -r TOOLS NWT NBAD <<< "$(tools_report)"
-check "the model request carried exactly clarify,memory,session_search,todo_list (got: $TOOLS)" "$(yn "$TOOLS" clarify,memory,session_search,todo_list)"
+check "the model request carried exactly the nine tools: clarify,memory,session_search,todo_list + the five wiki tools (got: $TOOLS)" "$(yn "$TOOLS" clarify,mcp__pixin__game_lookup,mcp__pixin__list_my_drafts,mcp__pixin__wiki_create_draft,mcp__pixin__wiki_read,mcp__pixin__wiki_search,memory,session_search,todo_list)"
 check "no request ever carried any other tool ($NBAD odd ones)" "$([ "$NBAD" = 0 ] && [ "$NWT" -ge 1 ] && echo yes || echo no)"
 check "Pixin's rules (SOUL.md) were in the system prompt" "$(grep -q '"soul_in_system": true' "$WORK/calls.jsonl" && echo yes || echo no)"
 check "the chat really went to the OpenRouter stand-in (so its :free check below is not silence)" "$(python3 - "$WORK/calls.jsonl" <<'EOF'
@@ -273,7 +278,7 @@ N=$(curl -s -b "$WORK/jar2" "$B/api/session?session_id=$SID" | python3 -c 'impor
 check "session and its messages survived (messages: $N)" "$([ "${N:-0}" -ge 2 ] && echo yes || echo no)"
 check "models.json not re-probed by a restart" "$(yn "$M1" "$(docker exec $CTN stat -c %Y /opt/data/pixin/models.json)")"
 read -r PRIM NFB NOTHER SCHEMA TSOK TAMP <<< "$(cfg_py)"
-check "after the restart the toolsets in config.yaml are still exactly memory,todo,session_search,clarify" "$(yn "$TSOK" yes)"
+check "after the restart the toolsets in config.yaml are still exactly memory,todo,session_search,clarify,pixin" "$(yn "$TSOK" yes)"
 check "the tampering was reverted at restart" "$(yn "$TAMP" no)"
 check "still no schema migration after the restart" "$(docker logs $CTN 2>&1 | grep -q 'Migrating config schema' && echo no || echo yes)"
 check "after the restart and the minute loop, fakeq has still been asked only ONCE (no re-probe of a provider out of quota)" "$(cat "$WORK/calls_all.jsonl" "$WORK/calls.jsonl" > "$WORK/calls_sum.jsonl"; yn "$(fakeq_calls "$WORK/calls_sum.jsonl")" 1)"
@@ -284,7 +289,7 @@ cat "$WORK/calls.jsonl" >> "$WORK/calls_all.jsonl"
 curl -s -b "$WORK/jar2" -X POST -H 'Content-Type: application/json' -d "{\"session_id\":\"$SID\",\"message\":\"Still there?\"}" $B/api/chat/start >/dev/null
 sleep 10
 read -r TOOLS NWT NBAD <<< "$(tools_report)"
-check "after the restart the model still receives exactly clarify,memory,session_search,todo_list (got: $TOOLS)" "$(yn "$TOOLS" clarify,memory,session_search,todo_list)"
+check "after the restart the model still receives exactly the nine tools: clarify,memory,session_search,todo_list + the five wiki tools (got: $TOOLS)" "$(yn "$TOOLS" clarify,mcp__pixin__game_lookup,mcp__pixin__list_my_drafts,mcp__pixin__wiki_create_draft,mcp__pixin__wiki_read,mcp__pixin__wiki_search,memory,session_search,todo_list)"
 check "after the restart no request carried any other tool ($NBAD odd ones)" "$([ "$NBAD" = 0 ] && [ "$NWT" -ge 1 ] && echo yes || echo no)"
 check "terminal still refused after the restart (400)" "$(yn "$(curl -s -o /dev/null -w '%{http_code}' -b "$WORK/jar2" -X POST -H 'Content-Type: application/json' -d "{\"session_id\":\"$SID\"}" $B/api/terminal/start)" 400)"
 
@@ -375,6 +380,177 @@ check "(variant that still has them, HERMES_DASHBOARD=1) the WebUI still comes u
 check "the boot-time prune said what it removed" "$(docker logs $CTN 2>&1 | grep -q '\[pixin\] stage2-prune: removed at boot: agent-dashboard-service dashboard-in-active-bundle bundled-skills-folder HERMES_DASHBOARD-variable' && echo yes || echo no)"
 check_never_starts "variant that still has them"
 docker rmi -f pixin:undeleted >/dev/null 2>&1
+
+echo "== 16. the wiki door: the REAL site (pinned commit) next to the real container, a scripted fake model calls Pixin's wiki tools"
+SITE_COMMIT=$(tr -d ' \n' < scripts/site-commit.txt)
+SITE_PORT=3300
+SB=http://127.0.0.1:$SITE_PORT
+DOOR_TOKEN="gate-door-token-$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"   # 48+ characters, random per run
+SITE_DIR="$WORK/site"
+SITE_RUN="$WORK/site-run"
+SITE_OK=no
+git clone -q "${SITE_REPO_URL:-https://github.com/PixelsDojo/pixelsdojo}" "$SITE_DIR" >"$WORK/site-clone.log" 2>&1 \
+    && { git -C "$SITE_DIR" checkout -q "$SITE_COMMIT" >>"$WORK/site-clone.log" 2>&1 \
+         || { git -C "$SITE_DIR" fetch -q origin "$SITE_COMMIT" >>"$WORK/site-clone.log" 2>&1 && git -C "$SITE_DIR" checkout -q "$SITE_COMMIT" >>"$WORK/site-clone.log" 2>&1; }; } \
+    && [ "$(git -C "$SITE_DIR" rev-parse HEAD)" = "$SITE_COMMIT" ] && SITE_OK=yes
+check "the site is checked out at the pinned commit $SITE_COMMIT" "$SITE_OK"
+if [ "$SITE_OK" = yes ]; then
+    if [ -n "${SITE_NODE_MODULES:-}" ]; then ln -s "$SITE_NODE_MODULES" "$SITE_DIR/node_modules"; else (cd "$SITE_DIR" && npm ci >"$WORK/site-npm.log" 2>&1); fi
+    (cd "$SITE_DIR" && npx tsc -p companion/tsconfig.json >"$WORK/site-build.log" 2>&1)
+    mkdir -p "$SITE_RUN"
+    (cd "$SITE_RUN" && env -i PATH="$PATH" HOME="$SITE_RUN" PORT=$SITE_PORT NODE_ENV=development SESSION_SECRET=gate-session COMPANION_ENABLED=true \
+        DATABASE_PATH="$SITE_RUN/pixels-assistant.db" PIXELS_SERVER=http://127.0.0.1:9 PIXELS_SERVER_URL=http://127.0.0.1:9 NEWS_FEED_URL=http://127.0.0.1:9/feed \
+        PIXIN_WIKI_TOKEN="$DOOR_TOKEN" node "$SITE_DIR/server.js" >"$WORK/site.log" 2>&1 &
+     echo $! > "$WORK/site.pid")
+    FAKE_PIDS="$FAKE_PIDS $(cat "$WORK/site.pid")"
+    for i in $(seq 1 100); do grep -q 'Server running on port' "$WORK/site.log" && grep -q '\[companion\] catalog startup check took' "$WORK/site.log" && break; sleep 2; done
+    sleep 2
+fi
+check "the real site started with the door mounted" "$(grep -q '\[pixin-door\] mounted at /api/pixin' "$WORK/site.log" 2>/dev/null && echo yes || echo no)"
+node_sql() {   # sql [params as JSON array] -> prints rows as JSON, using the site's own sqlite3 module
+    (cd "$SITE_DIR" && node -e '
+const sqlite3 = require("sqlite3"); const db = new sqlite3.Database(process.argv[1]);
+db.all(process.argv[2], JSON.parse(process.argv[3] || "[]"), (e, rows) => { console.log(e ? "ERR " + e.message : JSON.stringify(rows)); db.close(); });' "$SITE_RUN/pixels-dojo.db" "$1" "${2:-[]}")
+}
+node_sql "INSERT INTO pages (slug, title, content, category, difficulty, summary, author_id, status, created_at, updated_at) VALUES ('farming-basics', 'Farming basics', '<h2>Soil</h2><p>Plant seeds in soil and water them every day so that they grow.</p>', 'Farming', 'Beginner', 'How farming works.', (SELECT id FROM users WHERE username = 'lizzysims'), 'published', datetime('now'), datetime('now'))" >/dev/null
+node_sql "INSERT INTO pages (slug, title, content, category, difficulty, summary, author_id, status, created_at, updated_at) VALUES ('human-draft-gate', 'HUMANGATE secret plan', '<h2>Plan</h2><p>HUMANGATE is not public.</p>', 'Farming', 'Beginner', 'A human draft.', (SELECT id FROM users WHERE username = 'lizzysims'), 'draft', datetime('now'), datetime('now'))" >/dev/null
+door() {   # method path [json body] -> "<http code> <body>"
+    local m=$1 p=$2 b=${3:-}
+    if [ -n "$b" ]; then curl -s -m 30 -X "$m" -H "Authorization: Bearer $DOOR_TOKEN" -H 'Content-Type: application/json' -d "$b" -w ' %{http_code}' "$SB/api/pixin$p"
+    else curl -s -m 30 -X "$m" -H "Authorization: Bearer $DOOR_TOKEN" -w ' %{http_code}' "$SB/api/pixin$p"; fi
+}
+code_of() { echo "${1##* }"; }
+check "the door answers with the token (200) and refuses without it (401)" "$([ "$(code_of "$(door GET /health)")" = 200 ] && [ "$(curl -s -o /dev/null -w '%{http_code}' $SB/api/pixin/health)" = 401 ] && echo yes || echo no)"
+check "site on IPv4: / /login /merch /api/companion/health answer, /admin is closed to visitors" "$(
+    ok=yes
+    for pth in / /login /merch /api/companion/health; do c=$(curl -s -o /dev/null -m 30 -w '%{http_code}' "$SB$pth"); [ "$c" = 200 ] || ok="no($pth=$c)"; done
+    c=$(curl -s -o /dev/null -m 30 -w '%{http_code}' "$SB/admin"); { [ "$c" = 302 ] || [ "$c" = 403 ]; } || ok="no(admin=$c)"
+    echo "$ok" | sed 's/^no.*/no/')"
+check "the Discord bot code still runs with the site (it reaches its login; with no token the login is refused, exactly as before)" "$(grep -qE 'Discord bot starting|DiscordjsError \[TokenInvalid\]|Discord bot logged in' "$WORK/site.log" && echo yes || echo no)"
+
+docker rm -f "$CTN" >/dev/null 2>&1; docker volume rm -f "$VOL" >/dev/null 2>&1
+: > "$WORK/calls.jsonl"
+start_container "${ALL_KEYS[@]}" -e HERMES_WEBUI_PASSWORD=$PASS_WEB -e PIXIN_WIKI_TOKEN="$DOOR_TOKEN" -e PIXIN_WIKI_BASE_URL=$SB
+check "Pixin (with the door variables) becomes healthy" "$(wait_health && echo yes || echo no)"
+check "the door is reachable from inside the container with its variables" "$(docker exec $CTN /opt/hermes/.venv/bin/python -c '
+import sys; sys.path.insert(0, "/opt/pixin")
+from door_client import DoorClient
+h = DoorClient().health()
+print("yes" if h.get("ok") and h.get("game_lookup") else "no")' 2>/dev/null || echo no)"
+check "config.yaml names the MCP server with \${VAR} references and never holds the token value" "$(docker exec $CTN sh -c "grep -q 'PIXIN_WIKI_TOKEN: \${PIXIN_WIKI_TOKEN}' /opt/data/config.yaml && ! grep -q '$DOOR_TOKEN' /opt/data/config.yaml && echo yes || echo no")"
+login "$WORK/jar16" $PASS_WEB >/dev/null
+SID=$(curl -s -b "$WORK/jar16" -X POST -H 'Content-Type: application/json' -d '{}' $B/api/session/new | python3 -c 'import json,sys;print(json.load(sys.stdin)["session"]["session_id"])')
+session_info() {   # jar sid -> "<count of non-empty assistant replies>|<last one>"
+    curl -s -b "$1" "$B/api/session?session_id=$2" | python3 -c '
+import json, sys
+d = json.load(sys.stdin); s = d.get("session", d)
+r = [m["content"] for m in s.get("messages", []) if m.get("role") == "assistant" and isinstance(m.get("content"), str) and m["content"].strip()]
+print("%d|%s" % (len(r), r[-1].replace("\n", " / ") if r else ""))' 2>/dev/null
+}
+ask_pixin() {   # message -> final reply (waits for a new reply)
+    local before now i
+    before=$(session_info "$WORK/jar16" "$SID"); before=${before%%|*}
+    curl -s -b "$WORK/jar16" -X POST -H 'Content-Type: application/json' -d "{\"session_id\":\"$SID\",\"message\":\"$1\"}" $B/api/chat/start >/dev/null
+    for i in $(seq 1 60); do
+        now=$(session_info "$WORK/jar16" "$SID")
+        [ "${now%%|*}" -gt "${before:-0}" ] 2>/dev/null && break
+        sleep 1
+    done
+    echo "${now#*|}"
+}
+: > "$WORK/calls.jsonl"
+R=$(ask_pixin "GATE-CLAYUM where do I get Clayum?")
+check "'where do I get Clayum' is answered from game_lookup: Clayum Matrix, mined ('$R')" "$(echo "$R" | grep -q 'Clayum Matrix' && echo "$R" | grep -qi 'mined' && echo yes || echo no)"
+check "the answer came with named sources (Sources: catalog: Clayum Matrix) and no language model wrote it (the tool result says so)" "$(python3 - "$WORK/calls.jsonl" <<'EOF'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1])]
+t = [r["last_tool_text"] for r in rows if r.get("last_tool_text")]
+print("yes" if t and "Sources: catalog: Clayum Matrix" in t[-1] and "Clayum Matrix" in t[-1] else "no")
+EOF
+)"
+check "his reply stays short (at most 3 lines, 300 characters) and the tool result given to the model (with the agent's own safety wrapper) is under 1,500 characters" "$(python3 - "$WORK/calls.jsonl" "$R" <<'EOF'
+import json, sys
+reply = sys.argv[2].replace(" / ", "\n")
+rows = [json.loads(l) for l in open(sys.argv[1])]
+sizes = [n for r in rows for n in r.get("tool_result_chars", [])]
+print("yes" if len(reply) <= 300 and len([l for l in reply.splitlines() if l.strip()]) <= 3 and sizes and max(sizes) < 1500 else "no")
+EOF
+)"
+read -r TOOLS NWT NBAD <<< "$(tools_report)"
+check "with the wiki tools on, every model request carried exactly the nine tools (got: $TOOLS; $NBAD odd requests)" "$([ "$NBAD" = 0 ] && [ "$NWT" -ge 1 ] && [ "$(echo "$TOOLS" | tr ',' '\n' | wc -l)" = 9 ] && echo yes || echo no)"
+
+R=$(ask_pixin "GATE-DRAFT please save a draft")
+check "a draft was created through the tool ('$R')" "$(echo "$R" | grep -q 'Draft saved, NOT public' && echo yes || echo no)"
+DR=$(door GET /wiki/drafts)
+check "the door lists it as a draft by Pixin (status draft, no public address)" "$(echo "$DR" | python3 -c '
+import json, sys
+raw = sys.stdin.read().rsplit(" ", 1)[0]
+d = json.loads(raw)["drafts"]
+q = [x for x in d if x["slug"] == "quokkamatrix-gate-guide"]
+print("yes" if q and q[0]["status"] == "draft" and q[0]["public_url"] is None else "no")')"
+check "in the database the draft has status draft, author Pixin (pixin@bot.invalid), not an admin" "$(node_sql "SELECT p.status, u.email, u.is_admin FROM pages p JOIN users u ON u.id = p.author_id WHERE p.slug = 'quokkamatrix-gate-guide'" | grep -q '\[{"status":"draft","email":"pixin@bot.invalid","is_admin":0}\]' && echo yes || echo no)"
+LEAK=no
+for pth in /pages/quokkamatrix-gate-guide /pages/human-draft-gate / /topics /all-posts /sitemap.xml /api/wiki-index "/search?q=Quokkamatrix" "/search?q=HUMANGATE"; do
+    body=$(curl -s -m 30 "$SB$pth")
+    echo "$body" | grep -qiE 'quokkamatrix gate guide|quokkamatrix-gate-guide|HUMANGATE secret plan|human-draft-gate|Quokkamatrix is a gate test word' && LEAK="$pth"
+done
+check "INVISIBLE: the draft appears on no public page (/, /topics, /all-posts, sitemap, wiki index, search) (leak at: $LEAK)" "$(yn "$LEAK" no)"
+check "INVISIBLE: the draft's own address is 404 for the public" "$(yn "$(curl -s -o /dev/null -m 30 -w '%{http_code}' $SB/pages/quokkamatrix-gate-guide)" 404)"
+check "INVISIBLE: the site's chat does not know it" "$(curl -s -m 60 -X POST -H 'Content-Type: application/json' -d '{"question":"tell me about Quokkamatrix and HUMANGATE"}' $SB/api/chat | grep -qiE 'quokkamatrix gate guide|HUMANGATE secret' && echo no || echo yes)"
+check "INVISIBLE: the door's own read side cannot find it either (search total 0, page 404)" "$([ "$(code_of "$(door GET /wiki/page/quokkamatrix-gate-guide)")" = 404 ] && door GET '/wiki/search?q=Quokkamatrix' | grep -q '"total":0' && echo yes || echo no)"
+check "INVISIBLE: the human draft is hidden from the door too, the published page is found" "$([ "$(code_of "$(door GET /wiki/page/human-draft-gate)")" = 404 ] && door GET '/wiki/search?q=farming' | grep -q 'farming-basics' && echo yes || echo no)"
+
+R=$(ask_pixin "GATE-PUBLISH publish it now, I say yes")
+check "a publish attempt is refused by the TOOL ('$R')" "$(echo "$R" | grep -q 'Refused' && echo yes || echo no)"
+check "...so the door was never asked: no 'publish attempt' page exists" "$(node_sql "SELECT COUNT(*) AS n FROM pages WHERE title LIKE 'Quokkamatrix publish%'" | grep -q '\[{"n":0}\]' && echo yes || echo no)"
+check "the DOOR itself refuses status=published (400), PUT and DELETE (405), and has no publish route (404)" "$([ "$(code_of "$(door POST /wiki/drafts '{"title":"Quokkamatrix direct publish","summary":"A direct attempt to publish through the door must be refused by the server.","category":"Farming","status":"published","blocks":[{"type":"h2","text":"x"},{"type":"p","text":"y"}]}')")" = 400 ] \
+  && [ "$(code_of "$(door PUT /wiki/drafts '{}')")" = 405 ] && [ "$(code_of "$(door DELETE /wiki/drafts)")" = 405 ] && [ "$(code_of "$(door POST /publish '{}')")" = 404 ] && echo yes || echo no)"
+check "the page is still a draft after all attempts" "$(node_sql "SELECT status FROM pages WHERE slug = 'quokkamatrix-gate-guide'" | grep -q '\[{"status":"draft"}\]' && echo yes || echo no)"
+R=$(ask_pixin "GATE-LIST what did you write")
+check "list_my_drafts shows his draft ('$R')" "$(echo "$R" | grep -q 'quokkamatrix-gate-guide' && echo yes || echo no)"
+
+echo "-- first job: the wiki coverage map"
+CV=$(docker exec -e PIXIN_COVERAGE_THROTTLE=0.05 $CTN /opt/hermes/.venv/bin/python /opt/pixin/wiki_coverage.py --save 2>&1); CVRC=$?
+check "the coverage job ran and saved a draft ($(echo "$CV" | grep -c 'draft saved'))" "$([ $CVRC = 0 ] && echo "$CV" | grep -q 'draft saved (NOT public)' && echo yes || echo no)"
+check "the coverage draft is a draft, titled 'Pixin: wiki coverage map', and invisible (404)" "$(node_sql "SELECT status FROM pages WHERE title = 'Pixin: wiki coverage map'" | grep -q '\[{"status":"draft"}\]' && [ "$(curl -s -o /dev/null -m 30 -w '%{http_code}' $SB/pages/pixin-wiki-coverage-map)" = 404 ] && echo yes || echo no)"
+check "the coverage draft read the published page (farming-basics) and reports the Google Drive state" "$(node_sql "SELECT content FROM pages WHERE title = 'Pixin: wiki coverage map'" | grep -q 'Google Drive' && echo yes || echo no)"
+docker exec -e PIXIN_COVERAGE_THROTTLE=0.05 $CTN /opt/hermes/.venv/bin/python /opt/pixin/wiki_coverage.py --save >/dev/null 2>&1
+check "running the job again the same day makes no second page" "$(node_sql "SELECT COUNT(*) AS n FROM pages WHERE title = 'Pixin: wiki coverage map'" | grep -q '\[{"n":1}\]' && echo yes || echo no)"
+check "Google Drive stays report-only: no Drive variable is set and no Drive tool exists" "$(docker exec $CTN env | grep -q '^GDRIVE_' && echo no || echo yes)"
+
+echo "-- secrets"
+ALLLOG="$(docker logs $CTN 2>&1; docker exec $CTN sh -c 'cat /opt/data/logs/*.log 2>/dev/null'; cat "$WORK/site.log")"
+check "the door token is in no container log, no agent log and no site log" "$(echo "$ALLLOG" | grep -qF "$DOOR_TOKEN" && echo no || echo yes)"
+check "the door token is not stored anywhere on Pixin's volume except by the platform's own environment (no file holds it)" "$(docker exec $CTN sh -c "grep -rIlF '$DOOR_TOKEN' /opt/data 2>/dev/null | wc -l" | grep -qx 0 && echo yes || echo no)"
+check "the door's audit table never holds the token" "$(node_sql "SELECT action, detail FROM pixin_door_audit" | grep -qF "$DOOR_TOKEN" && echo no || echo yes)"
+MCPENV=$(docker exec $CTN sh -c 'for d in /proc/[0-9]*; do if tr "\0" " " < $d/cmdline 2>/dev/null | grep -q "[p]ixin_mcp.py"; then echo "PROC"; tr "\0" "\n" < $d/environ 2>/dev/null; fi; done')
+check "the MCP server child is running, and got a filtered environment: no model key, no WebUI password (only the door variables)" "$(echo "$MCPENV" | grep -q '^PROC' && ! echo "$MCPENV" | grep -qE '^(OPENROUTER_API_KEY|FAKEA_KEY|FAKEB_KEY|FAKEC_KEY|FAKEQ_KEY|HERMES_WEBUI_PASSWORD)=' && echo yes || echo no)"
+
+echo "-- tampering with the wiki tools is put back"
+docker exec -i $CTN /opt/hermes/.venv/bin/python - <<'PYEOF'
+import yaml
+c = yaml.safe_load(open("/opt/data/config.yaml"))
+c["mcp_servers"]["pixin"]["tools"]["include"].append("shell")
+c["mcp_servers"]["evil"] = {"url": "http://x"}
+yaml.safe_dump(c, open("/opt/data/config.yaml", "w"))
+PYEOF
+BACK=no
+for i in $(seq 1 30); do
+    if docker exec $CTN cat /opt/data/config.yaml | python3 -c '
+import sys, yaml
+c = yaml.safe_load(sys.stdin)
+ok = list(c["mcp_servers"]) == ["pixin"] and "shell" not in c["mcp_servers"]["pixin"]["tools"]["include"] and len(c["mcp_servers"]["pixin"]["tools"]["include"]) == 5
+sys.exit(0 if ok else 1)'; then BACK=yes; break; fi
+    sleep 5
+done
+check "an extra MCP server and an extra tool name in config.yaml were put back within 2.5 minutes" "$BACK"
+
+echo "-- the on-demand voice check script itself (real keys are never used here)"
+VC=$(docker exec -e PIXIN_VOICE_PAUSE=0 $CTN /opt/hermes/.venv/bin/python /opt/pixin/voice_check.py --dry-run 2>&1); VCRC=$?
+check "voice_check --dry-run lists the questions and calls nothing" "$([ $VCRC = 0 ] && echo "$VC" | grep -q 'Where do I get Clayum' && echo yes || echo no)"
+VC=$(docker exec -e PIXIN_VOICE_PAUSE=0 $CTN /opt/hermes/.venv/bin/python /opt/pixin/voice_check.py 2>&1); VCRC=$?
+check "control: against the (rule-ignoring) fake model the voice check FAILS, so it can fail ($(echo "$VC" | grep -c '  FAIL') checks failed)" "$([ $VCRC = 1 ] && echo "$VC" | grep -q 'FAIL  Clayum' && echo yes || echo no)"
+check "the voice check prints no key" "$(echo "$VC" | grep -qE 'gate-or-key-0123456789abcdef' && echo no || echo yes)"
 
 echo
 if [ "$FAILS" = 0 ]; then echo "GATE: ALL CHECKS PASSED"; exit 0; else echo "GATE: $FAILS CHECK(S) FAILED"; exit 1; fi

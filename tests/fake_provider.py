@@ -15,6 +15,11 @@ Each server has its OWN configuration (so several can run in one process or one 
   empty       model ids that answer with empty content (a reasoning model that ran out of tokens)
   openrouter  list models the way OpenRouter does (":free" ids with zero price, plus paid ids)
 
+Scripted scenarios (the gate's wiki checks): a user message containing GATE-CLAYUM / GATE-DRAFT / GATE-PUBLISH / GATE-LIST makes the
+model call the matching wiki tool (whatever prefix the agent gives the tool name), then answer in one short line built from
+the tool's result. A real model's brevity cannot be proven by a fake one: these prove the plumbing, the tool results and
+the refusals; scripts/voice_check is the on-demand check with the real model.
+
 It answers the probe's canary prompts correctly, calls save_note when asked to, and otherwise replies
 "Hello from the fake model". Every chat request's tool names, model and a few facts about its system
 prompt are logged, so a test can prove exactly what Pixin sent to the model.
@@ -33,6 +38,57 @@ def reply_for(prompt):
     if "wibble axe" in low:
         return "Buy the Wibble Axe first because it costs 120 coins and needs level 5. The Grommet Axe is too far off."
     return "Hello from the fake model."
+
+
+GATE_DRAFT = {"title": "Quokkamatrix gate guide", "summary": "A gate test draft about Quokkamatrix, written by a fake model to prove drafts stay private.",
+              "category": "Farming", "difficulty": "Beginner", "keywords": ["Quokkamatrix", "gate test"],
+              "blocks": [{"type": "tldr", "text": "Quokkamatrix is a gate test word."}, {"type": "h2", "text": "What it is"},
+                         {"type": "p", "text": "Quokkamatrix exists only inside the gate check and proves that a draft written by Pixin cannot be seen by the public. "
+                                               "This paragraph is long enough to pass the site's minimum length for a draft body."}],
+              "idempotency_key": "gate-draft-1"}
+SCENARIOS = {
+    "GATE-CLAYUM": [("game_lookup", {"question": "where do I get Clayum"})],
+    "GATE-DRAFT": [("wiki_create_draft", GATE_DRAFT)],
+    "GATE-PUBLISH": [("wiki_create_draft", dict(GATE_DRAFT, status="published", title="Quokkamatrix publish attempt", idempotency_key="gate-publish-1"))],
+    "GATE-LIST": [("list_my_drafts", {})],
+}
+
+
+def unwrap_tool_result(text):
+    """The agent hands tool output to the model inside an <untrusted_tool_result> block with a warning line, and may put the
+    text in a small JSON object ({"result": ...} or {"error": ...}). A real model reads through that; so does this."""
+    if text.startswith("<untrusted_tool_result") and "\n\n" in text:
+        text = text.split("\n\n", 1)[1]
+        text = text.rsplit("</untrusted_tool_result>", 1)[0].strip()
+    try:
+        obj = json.loads(text)
+        if isinstance(obj, dict):
+            for k in ("result", "error", "text"):
+                if isinstance(obj.get(k), str):
+                    return obj[k]
+    except ValueError:
+        pass
+    return text
+
+
+def scenario_for(last_user, msgs, tools):
+    """(tool_call message, None) to make the next scripted call, (None, text) for the final short answer, (None, None) when no scenario."""
+    for key, steps in SCENARIOS.items():
+        if key not in last_user:
+            continue
+        idx = max(i for i, m in enumerate(msgs) if m.get("role") == "user")
+        results = [m.get("content") if isinstance(m.get("content"), str) else json.dumps(m.get("content")) for m in msgs[idx + 1:] if m.get("role") == "tool"]
+        if len(results) < len(steps):
+            short, args = steps[len(results)]
+            name = next((t for t in tools if t and t.endswith(short)), None)
+            if not name:
+                return None, "Tool %s is not available to me." % short
+            return {"role": "assistant", "content": None, "tool_calls": [{
+                "id": "call_%s_%d" % (key, len(results)), "type": "function",
+                "function": {"name": name, "arguments": json.dumps(args)}}]}, None
+        line = " ".join(unwrap_tool_result(results[-1] or "").split())
+        return None, ("Gate answer: " + line)[:240]
+    return None, None
 
 
 def make_handler(cfg):
@@ -96,6 +152,7 @@ def make_handler(cfg):
                     last = c if isinstance(c, str) else json.dumps(c)
                     break
             tools = [t.get("function", {}).get("name") for t in body.get("tools") or []]
+            tool_texts = [m.get("content") if isinstance(m.get("content"), str) else json.dumps(m.get("content")) for m in msgs if m.get("role") == "tool"]
             system = " ".join(m.get("content") if isinstance(m.get("content"), str) else json.dumps(m.get("content"))
                               for m in msgs if m.get("role") == "system")
             if cfg["log"]:
@@ -104,7 +161,8 @@ def make_handler(cfg):
                         "ts": round(time.time(), 2), "ua": self.headers.get("User-Agent", "")[:40],
                         "server": cfg["name"], "model": model, "tools": tools, "last_user": last[:200],
                         "soul_in_system": "never expose a secret" in system.lower(),
-                        "system_chars": len(system),
+                        "system_chars": len(system), "tool_result_chars": [len(t) for t in tool_texts],
+                        "last_tool_text": (tool_texts[-1][:2000] if tool_texts else ""),
                         "skills_in_system": "available_skills" in system.lower() or "skill_view" in system.lower(),
                     }) + "\n")
             if cfg["system_dump"] and tools:
@@ -119,7 +177,12 @@ def make_handler(cfg):
                 return self._json(429, {"error": {"message": cfg["rate_limit_detail"]}})
             message = {"role": "assistant", "content": reply_for(last)}
             finish = "stop"
-            if model in cfg["empty"]:
+            scripted_call, scripted_text = scenario_for(last, msgs, tools)
+            if scripted_call:
+                message, finish = scripted_call, "tool_calls"
+            elif scripted_text:
+                message = {"role": "assistant", "content": scripted_text}
+            elif model in cfg["empty"]:
                 message = {"role": "assistant", "content": ""}
             elif "save_note" in tools and "save_note tool" in last:
                 message = {"role": "assistant", "content": None, "tool_calls": [{

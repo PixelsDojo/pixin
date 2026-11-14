@@ -1,0 +1,87 @@
+"""A tiny stand-in for the site's wiki door, for unit tests only (the gate runs the REAL site instead).
+It behaves like the real door where the tests need it: bearer token, published pages only, drafts forced to 'draft',
+refuses status/author fields, no publish/edit/delete."""
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, parse_qs
+
+TOKEN = "t" * 40
+
+
+def make(pages=None):
+    state = {"pages": pages if pages is not None else [
+        {"slug": "farming-basics", "title": "Farming basics", "summary": "How farming works.", "category": "Farming", "difficulty": "Beginner",
+         "updated_at": "2026-01-01 10:00:00", "text": "Plant seeds in soil. " * 40, "words": 160, "keywords": "farming"},
+        {"slug": "tiny", "title": "Tiny page", "summary": "", "category": "Crafting", "difficulty": "Beginner",
+         "updated_at": "2020-01-01 10:00:00", "text": "Short.", "words": 1, "keywords": ""}],
+        "drafts": [], "calls": [], "lookup_found": True, "token_seen": []}
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _send(self, code, obj):
+            raw = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _auth(self):
+            state["token_seen"].append(self.headers.get("Authorization", ""))
+            return self.headers.get("Authorization") == "Bearer " + TOKEN
+
+        def do_GET(self):
+            u = urlparse(self.path)
+            q = parse_qs(u.query)
+            state["calls"].append(("GET", u.path))
+            if not self._auth():
+                return self._send(401, {"error": "unauthorized"})
+            if u.path == "/api/pixin/health":
+                return self._send(200, {"ok": True, "door": "pixin", "game_lookup": True})
+            if u.path == "/api/pixin/wiki/search":
+                term = (q.get("q") or [""])[0].lower()
+                rows = [p for p in state["pages"] if term in (p["title"] + p["text"]).lower()]
+                lim = int((q.get("limit") or ["10"])[0])
+                off = int((q.get("offset") or ["0"])[0])
+                return self._send(200, {"total": len(rows), "results": [dict(r, url="https://www.pixelsdojo.xyz/pages/" + r["slug"], snippet=r["text"][:80])
+                                                                         for r in rows[off:off + lim]]})
+            if u.path.startswith("/api/pixin/wiki/page/"):
+                slug = u.path.rsplit("/", 1)[-1]
+                for p in state["pages"]:
+                    if p["slug"] == slug:
+                        return self._send(200, dict(p, url="https://www.pixelsdojo.xyz/pages/" + slug, headings=[{"level": 2, "text": "Soil"}], links=[{"href": "/pages/x"}], truncated=False))
+                return self._send(404, {"error": "not found"})
+            if u.path == "/api/pixin/game/lookup":
+                if not state["lookup_found"]:
+                    return self._send(200, {"found": False, "mode": "fallback", "answer": "I'm not sure", "sources": []})
+                return self._send(200, {"found": True, "mode": "code", "answer": "Clayum Matrix is mined in the Clayum Mine.", "sources": [{"type": "catalog", "id": "1", "title": "Clayum Matrix"}]})
+            if u.path == "/api/pixin/wiki/drafts":
+                return self._send(200, {"drafts": [dict(d, public_url=None) for d in state["drafts"]]})
+            self._send(404, {"error": "not found"})
+
+        def do_POST(self):
+            u = urlparse(self.path)
+            n = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(n) or b"{}")
+            state["calls"].append(("POST", u.path, body))
+            if not self._auth():
+                return self._send(401, {"error": "unauthorized"})
+            if u.path != "/api/pixin/wiki/drafts":
+                return self._send(404, {"error": "not found"})
+            bad = [k for k in body if k in ("status", "author", "author_id", "is_admin", "published", "content", "html")]
+            if bad:
+                return self._send(400, {"error": "invalid draft", "problems": ['"%s" is not accepted: Pixin can only create drafts' % bad[0]]})
+            d = {"id": len(state["drafts"]) + 1, "slug": "draft-%d" % (len(state["drafts"]) + 1), "title": body.get("title"), "status": "draft"}
+            state["drafts"].append(d)
+            return self._send(201, {"ok": True, "id": d["id"], "slug": d["slug"], "status": "draft", "admin_edit_path": "/admin/pages/%d/edit" % d["id"]})
+
+        def do_PUT(self):
+            self._send(405, {"error": "drafts are create-only"})
+        do_DELETE = do_PATCH = do_PUT
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, state, "http://127.0.0.1:%d" % srv.server_address[1]

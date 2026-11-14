@@ -4,7 +4,8 @@
 Runs as root at every boot (and after every probe) on the agent's own Python (which has PyYAML).
 
 MANAGED keys are rewritten every time, so a restart always puts Pixin back to his approved
-permissions: the four toolsets, no MCP servers, no paid fallback, the probed model and fallbacks.
+permissions: the four toolsets plus Pixin's own wiki tools (one MCP server, five tools, nothing else), no paid
+fallback, the probed model and fallbacks.
 Everything else in config.yaml is left as it is. The first time (no marker file), the 1,400-line
 example config that Hermes seeds is dropped and a clean file is started.
 
@@ -30,8 +31,29 @@ AGENT_DEFAULTS = os.environ.get("PIXIN_AGENT_DEFAULTS", "/opt/hermes/hermes_cli/
 FALLBACK_CONFIG_VERSION = 51  # Hermes Agent v0.22.5; the real value is read from the agent's own source
 PIXIN_SKILLS_DIR = "/opt/pixin/skills"  # Pixin's own skills (read-only, in the image); none yet
 
-# The only tools Pixin has in P1. Names are Hermes Agent v0.22.5 toolset names.
-PIXIN_TOOLSETS = ["memory", "todo", "session_search", "clarify"]
+# The only tools Pixin has. Names are Hermes Agent v0.22.5 toolset names. The four built-in ones, plus "pixin":
+# his own wiki tools (one MCP server, below). The model sees exactly nine tools: clarify, memory, session_search,
+# todo (the four built-in) and the five wiki tools.
+BASE_TOOLSETS = ["memory", "todo", "session_search", "clarify"]
+PIXIN_TOOLSETS = BASE_TOOLSETS + ["pixin"]
+PIXIN_MCP_SERVER = "pixin"
+PIXIN_MCP_COMMAND = "/opt/hermes/.venv/bin/python"
+PIXIN_MCP_SCRIPT = "/opt/pixin/pixin_mcp.py"
+PIXIN_MCP_TOOLS = ["wiki_search", "wiki_read", "game_lookup", "wiki_create_draft", "list_my_drafts"]
+
+
+def pixin_mcp_servers():
+    """The ONE MCP server Pixin has. Only the two variables it needs are passed on, as ${VAR} references: the secret
+    VALUE is never written into config.yaml. tools.include is a whitelist of the five tools; no resources, no prompts."""
+    return {PIXIN_MCP_SERVER: {
+        "command": PIXIN_MCP_COMMAND,
+        "args": [PIXIN_MCP_SCRIPT],
+        "env": {"PIXIN_WIKI_TOKEN": "${PIXIN_WIKI_TOKEN}", "PIXIN_WIKI_BASE_URL": "${PIXIN_WIKI_BASE_URL}"},
+        "tools": {"include": list(PIXIN_MCP_TOOLS), "resources": False, "prompts": False},
+        "timeout": 40,
+        "connect_timeout": 40,
+    }}
+
 TERMINAL_BACKEND_OFF = "docker"  # any value except "local"/"" makes the WebUI terminal refuse to start
 PLATFORMS = ["cli", "telegram", "discord", "whatsapp", "slack", "signal", "qqbot", "teams", "google_chat",
              "api_server"]
@@ -77,7 +99,7 @@ def build_config(existing, models, providers):
     cfg["_config_version"] = agent_config_version()
     cfg["platform_toolsets"] = {plat: list(PIXIN_TOOLSETS) for plat in PLATFORMS}
     cfg["toolsets"] = list(PIXIN_TOOLSETS)
-    cfg["mcp_servers"] = {}
+    cfg["mcp_servers"] = pixin_mcp_servers()
     cfg["memory"] = dict(cfg.get("memory") or {}, memory_enabled=True, user_profile_enabled=True)
     cfg["curator"] = dict(cfg.get("curator") or {}, enabled=False)
 
@@ -259,7 +281,7 @@ def load_inputs(yaml):
 
 
 def render(yaml, cfg):
-    return ("# Managed by Pixin (pixin/apply_config.py). The toolsets, terminal, skills, model, fallbacks and\n"
+    return ("# Managed by Pixin (pixin/apply_config.py). The toolsets, mcp_servers, terminal, skills, model, fallbacks and\n"
             "# providers blocks are rewritten on every boot (and a drift check puts them back within a minute).\n"
             "# Change them in the pixin repo, not here.\n"
             + yaml.safe_dump(cfg, sort_keys=False, default_flow_style=False))
@@ -268,7 +290,7 @@ def render(yaml, cfg):
 def status_line(models):
     sel = (models or {}).get("selection") if isinstance(models, dict) else None
     model = ("%s/%s" % (sel["primary"]["provider"], sel["primary"]["model"])) if sel else "none yet"
-    return ("[pixin-config] applied: schema=%d toolsets=%s terminal=off bundled-skills=off dashboard=off model=%s "
+    return ("[pixin-config] applied: schema=%d toolsets=%s mcp=pixin(5 wiki tools only) terminal=off bundled-skills=off dashboard=off model=%s "
             "paid-lane=BLOCKED (auxiliary.free_only=true; only :free OpenRouter models are ever selected)" % (
                 agent_config_version(), ",".join(PIXIN_TOOLSETS), model))
 

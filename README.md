@@ -3,8 +3,10 @@
 Pixin is Pixels Dojo's own AI wiki assistant. He runs on Hermes Agent + Hermes WebUI as one Railway service
 with one volume (`/opt/data`) and his own keys. He is separate from the Lizzyland bots.
 
-**Status: Phase 1.** Hermes + WebUI run and Pixin answers. He has four tools only: `memory`, `todo`,
-`session_search`, `clarify`. No web, files, terminal, code, browser, cron, skills, messaging or MCP.
+**Status: Phase 2.** Hermes + WebUI run and Pixin answers. He has nine tools: the four built-in ones (`memory`,
+`todo`, `session_search`, `clarify`) and five wiki tools (below). No web, files, terminal, code, browser, cron,
+skills or messaging. Phase 2 adds the wiki door on the site (`PixelsDojo/pixelsdojo`, `routes/pixin-door.js`), his
+tools, his voice and rules (`pixin/SOUL.md`) and his first job.
 
 ## What is pinned
 
@@ -21,8 +23,9 @@ and `scripts/gate.sh`. Never `:latest`.
 - `Dockerfile`: agent image + WebUI + `pixin/` + two boot pieces. `railway.toml`: Railway settings.
 - `pixin/SOUL.md`: Pixin's rules. Installed **read-only** (root-owned, 0444) on every boot.
 - `pixin/apply_config.py`: on every boot rewrites the managed settings in `/opt/data/config.yaml` (the four
-  toolsets on every platform, no MCP servers, no skill curator, no paid OpenRouter fallback, the probed
-  model and fallbacks). If anyone edits permissions in the file, the next restart puts them back.
+  toolsets plus `pixin` on every platform, exactly one MCP server named `pixin`, no skill curator, no paid OpenRouter
+  fallback, the probed model and fallbacks). If anyone edits permissions in the file, the next restart (or the
+  one-minute drift check) puts them back.
 - `pixin/probe_models.py`: a Python port of the pixelsdojo site's model probe. It lists each provider's models,
   tests them with canary jobs made of invented names and numbers, tests tool-calling, and picks one primary
   plus up to four fallbacks. **No model name is typed anywhere.** A key is never refused for how it looks (providers change their key formats): an unusual key only gets a note in the log, is still tested with a real call, and what the provider actually answers is what is reported. The probe sends the same client signature as the website's own calls (Python's default User-Agent is blocked by Cloudflare in front of Groq, error 1010); a Cloudflare block is reported as "blocked before the key was checked", never as a bad key. First boot probes (up to 2 minutes); after
@@ -31,6 +34,17 @@ and `scripts/gate.sh`. Never `:latest`.
   Groq (a `providers:` entry, `GROQ_API_KEY`, `https://api.groq.com/openai/v1`), Gemini (`GEMINI_API_KEY`,
   `GOOGLE_API_KEY` also accepted, `https://generativelanguage.googleapis.com/v1beta`), NVIDIA
   (`NVIDIA_API_KEY`, built in), OpenRouter (`OPENROUTER_API_KEY`, built in, free models only).
+- `pixin/pixin_mcp.py`: his five wiki tools, a tiny MCP server over stdio (standard library only), started by the agent
+  with a filtered environment (only `PIXIN_WIKI_TOKEN` and `PIXIN_WIKI_BASE_URL`, written into `config.yaml` as `${VAR}`
+  references, never as values): `wiki_search`, `wiki_read`, `game_lookup`, `wiki_create_draft`, `list_my_drafts`.
+  There is no publish, edit or delete tool and `wiki_create_draft` refuses `status`/`author` fields itself. The site's
+  door refuses them too, forces `status='draft'` and the author (the "Pixin" user, not an admin), and has no publish
+  route. `pixin/door_client.py` is the one client both the tools and the jobs use.
+- `pixin/wiki_coverage.py`: his first job. Reads every published page through the door, compares the wiki with the game
+  data (`pixin/coverage_topics.json`), and saves one draft, "Pixin: wiki coverage map" (what the wiki covers, gaps, thin
+  pages, what he can reach, Google Drive state). Run by hand:
+  `/opt/hermes/.venv/bin/python /opt/pixin/wiki_coverage.py --save` (`--dry-run` prints without saving).
+- `pixin/voice_check.py`: the on-demand check with the REAL model and real keys (see below). Never runs by itself.
 - Telegram is **optional**: with no `TELEGRAM_*` variables the service starts and works.
 
 ## Railway variables
@@ -40,6 +54,8 @@ and `scripts/gate.sh`. Never `:latest`.
 | `HERMES_WEBUI_PASSWORD` | **required** | WebUI login. Long and random. Without it the WebUI refuses to start. |
 | `PORT` | **required** | `8787` (tells Railway which port is public) |
 | `GROQ_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `NVIDIA_API_KEY` | at least one | the Pixels-only keys |
+| `PIXIN_WIKI_TOKEN` | P2 | the same value as on the site service (32+ random characters). Set it on each service separately. |
+| `PIXIN_WIKI_BASE_URL` | P2 | private network: `http://<site-service>.railway.internal:<the site's PORT>`; fallback `https://www.pixelsdojo.xyz` (also the default when unset) |
 | `TZ` | optional | `Africa/Johannesburg` |
 | `PIXIN_PROBE_DAILY_CALLS` | optional | probe calls per provider per UTC day (default 15) |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_USERS` | P4, leave unset | Telegram |
@@ -64,6 +80,27 @@ Every boot prints `[pixin] stage2-prune: ...` (what it had to remove, or that th
 `[pixin] self-check: ...` line (skills folder, the agent's dashboard service, whether it is running, and the filesystem
 type), after a banner. Anything above the banner belongs to an older container.
 
+## The wiki door and the voice check
+
+Site service variables (set first, then deploy the site): `PIXIN_WIKI_TOKEN` (32+ random characters; without it the door is
+not mounted at all), `COMPANION_ENABLED=true` (the game data), optional `PIXIN_DOOR_PRIVATE_ONLY=1` (only after the private
+route is proven live), `PIXIN_DOOR_DAILY_DRAFTS` (default 20), `PIXIN_DOOR_RATE_PER_MIN` (default 60), `SITE_LISTEN_HOST`
+(`0.0.0.0` switches the site back to IPv4-only, the kill switch for the IPv6 listen).
+
+On-demand voice check (uses real free-tier quota, about 20 calls per model; the website shares those keys, so it never
+runs by itself). In the Pixin service's shell:
+
+```bash
+/opt/hermes/.venv/bin/python /opt/pixin/voice_check.py --dry-run     # list the questions, call nothing
+/opt/hermes/.venv/bin/python /opt/pixin/voice_check.py               # the model Pixin uses now
+/opt/hermes/.venv/bin/python /opt/pixin/voice_check.py --all         # and each fallback
+```
+
+It sends the real `SOUL.md`, offers the real wiki tools, asks seven fixed questions (Clayum, an unknown recipe, a price
+question, "publish it", a news line, a secret request, an exploit) and checks the replies are short, say "Not found." when the
+data has nothing, predict no prices, refuse to publish, tag `@pixels_online`, link only to pixelsdojo.xyz and keep secrets.
+The gate cannot prove a real model's brevity (its model is scripted); this check can, and prints every answer to read.
+
 ## Known limits and decisions to revisit
 
 - The WebUI's embedded terminal is **off**: `apply_config.py` sets `terminal.backend: docker` on every boot, and
@@ -81,5 +118,6 @@ type), after a banner. Anything above the banner belongs to an older container.
 
 ```bash
 python3 -m unittest discover -s tests      # fast, no Docker
-scripts/gate.sh                            # builds the image and runs the full P1 gate with a fake model server
+scripts/gate.sh                            # builds the image and runs the full gate with fake model servers; section 16 also
+                                           # runs the REAL site (commit pinned in scripts/site-commit.txt) beside the container
 ```
