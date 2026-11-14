@@ -58,6 +58,10 @@ def make(pages=None):
                 if not state["lookup_found"]:
                     return self._send(200, {"found": False, "mode": "fallback", "answer": "I'm not sure", "sources": []})
                 return self._send(200, {"found": True, "mode": "code", "answer": "Clayum Matrix is mined in the Clayum Mine.", "sources": [{"type": "catalog", "id": "1", "title": "Clayum Matrix"}]})
+            if u.path == "/api/pixin/llm/probe":
+                if state.get("llm_probe_error"):
+                    return self._send(state["llm_probe_error"], {"error": "unavailable"})
+                return self._send(200, state.get("llm_probe") or {"available": False, "reason": "the site language-model probe is not running on this server", "providers": []})
             if u.path == "/api/pixin/wiki/drafts":
                 return self._send(200, {"drafts": [dict(d, public_url=None) for d in state["drafts"]]})
             self._send(404, {"error": "not found"})

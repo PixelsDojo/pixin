@@ -18,7 +18,7 @@
 # that still contains it); WebUI terminal off; login; Pixin replies with exactly the four tools; every
 # request to the OpenRouter stand-in is for a :free model; permission tampering reverted (within a minute and at
 # restart); a restart keeps the session; an old Railway-style volume is cleaned up and re-probed; boots with no key
-# or no password. Section 19: a model that invents tool names (HTTP 400) does not lose the reply and is not stopped. Section 20: PIXIN_RUN_ONCE=chain / probe. Section 18: a tokens-per-minute 429 on the primary model makes Hermes answer from the next model. Section 17: PIXIN_RUN_ONCE runs the coverage job / the voice check once at boot (marker, budgets, log). Section 16 runs the REAL Pixels Dojo site (the commit pinned in scripts/site-commit.txt) next to the real
+# or no password. Section 21: the REAL site probes the stand-in providers and Pixin reuses its result (read-only through the door) and tests only tool calls. Section 19: a model that invents tool names (HTTP 400) does not lose the reply and is not stopped. Section 20: PIXIN_RUN_ONCE=chain / probe. Section 18: a tokens-per-minute 429 on the primary model makes Hermes answer from the next model. Section 17: PIXIN_RUN_ONCE runs the coverage job / the voice check once at boot (marker, budgets, log). Section 16 runs the REAL Pixels Dojo site (the commit pinned in scripts/site-commit.txt) next to the real
 # container, with a scripted fake model that calls Pixin's wiki tools: eight tools exactly, "where do I get Clayum" answered
 # from game_lookup with named sources, a draft created and proven invisible to the public, a publish attempt refused by the
 # tool and by the door, the coverage job run, no secret in logs or config.
@@ -724,6 +724,71 @@ rows = [json.loads(l) for l in open(sys.argv[1])]
 print("yes" if not any(r["server"] in ("fakea", "fakeb", "fakec") for r in rows) else "no")
 PYEND
 )"
+
+echo "== 21. the website's own probe result is reused by Pixin (the REAL site probes the same stand-in providers with the same keys; Pixin reads it read-only through the wiki door and tests only tool calls)"
+SITE2_PORT=3301
+SB2=http://127.0.0.1:$SITE2_PORT
+SITE2_RUN="$WORK/site2-run"
+mkdir -p "$SITE2_RUN"
+cat > "$WORK/site-providers.json" <<EOF
+{"providers":[
+ {"name":"openrouter","kind":"openai","baseUrl":"http://127.0.0.1:8100/v1","keyEnv":"OPENROUTER_API_KEY","freeOnly":true},
+ {"name":"fakea","kind":"openai","baseUrl":"http://127.0.0.1:8101/v1","keyEnv":"FAKEA_KEY"},
+ {"name":"fakeb","kind":"openai","baseUrl":"http://127.0.0.1:8102/v1","keyEnv":"FAKEB_KEY"},
+ {"name":"fakec","kind":"openai","baseUrl":"http://127.0.0.1:8103/v1","keyEnv":"FAKEC_KEY"}]}
+EOF
+: > "$WORK/calls.jsonl"
+(cd "$SITE2_RUN" && env -i PATH="$PATH" HOME="$SITE2_RUN" PORT=$SITE2_PORT NODE_ENV=development SESSION_SECRET=gate-session COMPANION_ENABLED=true \
+    DATABASE_PATH="$SITE2_RUN/pixels-assistant.db" PIXELS_SERVER=http://127.0.0.1:9 PIXELS_SERVER_URL=http://127.0.0.1:9 NEWS_FEED_URL=http://127.0.0.1:9/feed \
+    PIXIN_WIKI_TOKEN="$DOOR_TOKEN" LLM_PROVIDERS_FILE="$WORK/site-providers.json" LLM_PROBE_FIRST_DELAY_MS=500 LLM_PROBE_TIMEOUT_MS=15000 \
+    OPENROUTER_API_KEY=gate-or-key-0123456789abcdef OPENROUTER_BASE_URL=http://127.0.0.1:8100/v1 FAKEA_KEY=gate-a-key-0123456789abcdef \
+    FAKEB_KEY=gate-b-key-0123456789abcdef FAKEC_KEY=c-key node "$SITE_DIR/server.js" >"$WORK/site2.log" 2>&1 &
+ echo $! > "$WORK/site2.pid")
+FAKE_PIDS="$FAKE_PIDS $(cat "$WORK/site2.pid")"
+door2() { curl -s -m 30 -H "Authorization: Bearer $DOOR_TOKEN" "$SB2/api/pixin$1"; }
+SITE_PROBE_DONE=no
+for i in $(seq 1 120); do
+    door2 /llm/probe | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+sys.exit(0 if d.get("available") and d.get("finished_at") and not d.get("running") and len(d.get("providers", [])) >= 4 else 1)' 2>/dev/null && { SITE_PROBE_DONE=yes; break; }
+    sleep 3
+done
+check "the real site finished its own probe of the stand-in providers (visible through the door)" "$SITE_PROBE_DONE"
+SP=$(door2 /llm/probe)
+check "through the door the site's probe shows model names and pass/fail (openrouter has a passed model)" "$(echo "$SP" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+o = [p for p in d["providers"] if p["name"] == "openrouter"][0]
+print("yes" if any(r["easy_ok"] and r["model"].endswith(":free") for r in o["results"]) else "no")')"
+check "...and no key, no host, no key variable name, no provider text in it" "$(echo "$SP" | grep -qE 'gate-(or|a|b)-key|c-key|127\.0\.0\.1|OPENROUTER_API_KEY|FAKEA_KEY|baseUrl|detail' && echo no || echo yes)"
+SITE_CALLS=$(wc -l < "$WORK/calls.jsonl")
+docker rm -f "$CTN" >/dev/null 2>&1; docker volume rm -f "$VOL" >/dev/null 2>&1
+start_container "${ALL_KEYS[@]}" "${RO_VARS[@]}" -e PIXIN_WIKI_BASE_URL=$SB2
+check "(first boot reading the website's probe) Pixin becomes healthy" "$(wait_health && echo yes || echo no)"
+RL=$(docker logs $CTN 2>&1)
+check "the log says Pixin uses the website's own probe result for the providers it covers" "$(echo "$RL" | grep -q "using the website's own probe result" && echo yes || echo no)"
+check "the providers the website does not know (fakeq) were still tested by Pixin himself" "$(echo "$RL" | grep -q '\[pixin-probe\] fakeq: listed=' && echo yes || echo no)"
+check "Pixin repeated NONE of the canaries for the website's providers: his calls after the website's probe are tool calls (and fakeq's own 429)" "$(tail -n +$((SITE_CALLS + 1)) "$WORK/calls.jsonl" | python3 -c '
+import json, sys
+rows = [json.loads(l) for l in sys.stdin if l.strip()]
+mine = [r for r in rows if r["server"] != "fakeq"]
+canary = [r for r in mine if "Zorblax" in r["last_user"] or "Wibble" in r["last_user"]]
+print("yes" if mine and not canary and all(r["tools"] for r in mine) else "no")')"
+check "models.json records where the canary results came from (source: site) and no key" "$(docker exec $CTN sh -c "grep -q '\"source\": \"site\"' /opt/data/pixin/models.json && ! grep -q 'gate-or-key' /opt/data/pixin/models.json && echo yes || echo no")"
+check "the chain still has at least 3 providers (the goal on a normal day)" "$(docker logs $CTN 2>&1 | grep '\[pixin-chain\] providers in the chain:' | tail -1 | python3 -c '
+import re, sys
+m = re.search(r"in the chain: (\d+) of", sys.stdin.read())
+print("yes" if m and int(m.group(1)) >= 3 else "no")')"
+echo "  INFO  $(docker logs $CTN 2>&1 | grep '\[pixin-probe\] probe calls today' | tail -1 | cut -c1-200)"
+echo "  INFO  probe passes in this boot: $(docker logs $CTN 2>&1 | grep -c 'probe calls today')"
+check "the daily probe budget is barely touched for the website's providers (each at most 5 of 15 calls)" "$(docker logs $CTN 2>&1 | grep '\[pixin-probe\] probe calls today' | tail -1 | python3 -c '
+import re, sys
+t = sys.stdin.read()
+n = {m.group(1): int(m.group(2)) for m in re.finditer(r"(openrouter|fakea|fakeb|fakec) (\d+)/15", t)}
+print("yes" if len(n) == 4 and all(v <= 5 for v in n.values()) else "no")')"
+check "with the website's door switched off Pixin tests everything himself (PIXIN_PROBE_USE_SITE=0): the canaries are run, and it still works" "$(
+    docker exec -u hermes -e PIXIN_DATA_DIR=/opt/data/pixin -e PIXIN_PROVIDERS_FILE=/gate/providers.json -e PIXIN_BOOT_ID=x -e PIXIN_PROBE_USE_SITE=0 -e PIXIN_PROBE_DAILY_CALLS=40 $CTN /opt/hermes/.venv/bin/python /opt/pixin/probe_models.py --force 2>&1 | grep -q "is not used: switched off" && echo yes || echo no)"
 
 echo
 if [ "$FAILS" = 0 ]; then echo "GATE: ALL CHECKS PASSED"; exit 0; else echo "GATE: $FAILS CHECK(S) FAILED"; exit 1; fi

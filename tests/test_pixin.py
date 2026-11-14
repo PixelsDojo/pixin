@@ -316,6 +316,7 @@ class ProbeAgainstFakeTests(ProbeEnv):
         pm.write_result(res)
         text = "\n".join(chain_report.lines(pm.read_previous(), pm.load_providers(), ledger={"aaa": 3}, budgets={"aaa": 15}))
         self.assertIn("PRIMARY ", text)
+        self.assertIn("providers in the chain: 2 of 3 (the goal on a normal day is at least 3)  <-- BELOW THE GOAL", text)
         self.assertIn("IN  aaa | probe calls today 3/15", text)
         self.assertIn("OUT nokey: PIXINTEST_NOKEY is not set", text)
         self.assertIn("OUT quota:", text)
@@ -324,6 +325,246 @@ class ProbeAgainstFakeTests(ProbeEnv):
         self.assertIn("i-1.0-8b", text)
         self.assertNotIn("key-aaa-0123", text)
         self.assertTrue(all(l.startswith("[pixin-chain] ") for l in text.splitlines()))
+
+    # ---- budget: known-good first, a weekly skip list, quick re-checks, "enough" ------------------------------
+    def chat_models(self, fake):
+        """Models of the chat calls the fake got, in order."""
+        try:
+            with open(fake.log) as fh:
+                return [json.loads(line)["model"] for line in fh.read().splitlines()]
+        except OSError:
+            return []
+
+    def test_the_model_that_passed_last_time_is_retested_before_anything_new(self):
+        f = self.add("kkk", models=["k-old-8b", "k-new-70b"], model_errors={"k-new-70b": (400, {"error": {"message": "bad request"}})})
+        self.finish_setup()
+        res1 = pm.run_probe()
+        pm.write_result(res1)
+        self.assertEqual(res1["selection"]["primary"]["model"], "k-old-8b")                 # the new one is refused, the old one works
+        open(f.log, "w").close()
+        f.srv.shutdown(); f.srv.server_close()                                               # same models, now the new one works (ranked first)
+        f2 = Fake(tmp=self.tmp, key=f.srv and "key-kkk-0123456789abcdef", name="kkk", log=f.log, models=["k-old-8b", "k-new-70b"])
+        self.fakes.append(f2)
+        self.entries[0]["baseUrl"] = f2.url()
+        self.finish_setup()
+        pm.run_probe(now=time.time() + 7 * 3600)
+        models = self.chat_models(f2)
+        self.assertEqual(models[0], "k-old-8b")                                              # the known-good one is asked FIRST
+
+    def test_not_served_and_other_api_models_are_skipped_for_a_week_then_rechecked(self):
+        err404 = (404, {"error": {"message": "model not found for account"}})
+        interactions = (400, {"error": {"message": "This model only supports the Interactions API"}})
+        f = self.add("sss", models=["s-good-8b", "s-gone-70b", "s-antigravity-preview"],
+                     model_errors={"s-gone-70b": err404, "s-antigravity-preview": interactions})
+        self.finish_setup()
+        res1 = pm.run_probe()
+        pm.write_result(res1)
+        errs = {r["model"]: r["error"] for st in res1["providers"] for r in st["results"] if r.get("error")}
+        self.assertEqual(errs["s-gone-70b"], "not-served")
+        self.assertEqual(errs["s-antigravity-preview"], "wrong-api")                         # needs a different API
+        before = self.chat_models(f)
+        self.assertEqual(before.count("s-gone-70b"), 1)
+        pm.run_probe(now=time.time() + 7 * 3600)                                             # 7 hours later: the skip list holds
+        after = self.chat_models(f)
+        self.assertEqual(after.count("s-gone-70b"), 1)
+        self.assertEqual(after.count("s-antigravity-preview"), 1)
+        res3 = pm.run_probe(now=time.time() + 8 * 24 * 3600)                                 # 8 days later: checked again
+        self.assertEqual(self.chat_models(f).count("s-gone-70b"), 2)
+        self.assertIn("s-good-8b", [r["model"] for st in res3["providers"] for r in st["results"]])
+
+    def test_a_refused_plain_chat_prompt_goes_on_the_skip_list_too(self):
+        f = self.add("rrr", models=["r-ok-8b", "r-odd-70b"], model_errors={"r-odd-70b": (422, {"error": {"message": "unprocessable"}})})
+        self.finish_setup()
+        res = pm.run_probe()
+        odd = [r for st in res["providers"] for r in st["results"] if r["model"] == "r-odd-70b"][0]
+        self.assertEqual(odd["error"], "refused")
+
+    def test_a_known_good_model_is_rechecked_with_one_call_and_fully_once_a_day(self):
+        f = self.add("qqq", models=["q-good-8b"])
+        self.finish_setup()
+        res1 = pm.run_probe()
+        pm.write_result(res1)
+        self.assertEqual(len(self.chat_models(f)), 3)                                        # easy + hard + tool
+        n = len(self.chat_models(f))
+        res2 = pm.run_probe(now=time.time() + 7 * 3600)
+        self.assertEqual(len(self.chat_models(f)) - n, 1)                                    # ONE call
+        r2 = res2["providers"][0]["results"][0]
+        self.assertTrue(r2["quick"])
+        self.assertEqual(r2["tier"], 0)                                                      # still strong: the earlier hard and tool results are kept
+        pm.write_result(res2)
+        n = len(self.chat_models(f))
+        pm.run_probe(now=time.time() + 26 * 3600)
+        self.assertEqual(len(self.chat_models(f)) - n, 3)                                    # a day later: the full test again
+
+    def test_with_two_known_good_models_a_normal_pass_makes_one_call_and_still_counts_both_as_enough(self):
+        f = self.add("ttt", models=["t-b-70b", "t-a-8b", "t-c-3b"])
+        self.finish_setup()
+        res1 = pm.run_probe()
+        pm.write_result(res1)
+        n = len(self.chat_models(f))
+        res2 = pm.run_probe(now=time.time() + 7 * 3600)
+        self.assertEqual(len(self.chat_models(f)) - n, 1)                                    # one re-check; no new model explored
+        self.assertEqual(len([r for r in res2["providers"][0]["results"] if r["tier"] is not None]), 2)   # both still usable (one carried)
+        pm.write_result(res2)
+        n = len(self.chat_models(f))
+        pm.run_probe(now=time.time() + 26 * 3600)                                            # a day later both are tested in full
+        self.assertEqual(len(self.chat_models(f)) - n, 6)
+
+    def test_once_there_are_enough_working_models_new_ones_are_not_explored(self):
+        f = self.add("eee", models=["e-5-70b", "e-4-70b", "e-3-70b", "e-2-70b", "e-1-70b"])
+        self.finish_setup()
+        res = pm.run_probe()
+        st = res["providers"][0]
+        usable = [r for r in st["results"] if r["tier"] is not None]
+        self.assertEqual(len(usable), 2)                                                     # PIXIN_PROBE_ENOUGH default 2
+        self.assertIn("enough working models", st["note"])
+        self.assertEqual(len(self.chat_models(f)), 6)                                        # 2 models x 3 calls, not 15
+
+    def test_four_refused_models_in_a_row_stop_the_search_for_the_day(self):
+        errs = {"z-%d-70b" % i: (404, {"error": {"message": "model not found for account"}}) for i in range(1, 9)}
+        f = self.add("zzz", models=sorted(errs) + ["z-0-8b"], model_errors=errs)
+        self.finish_setup()
+        res = pm.run_probe()
+        self.assertIn("in a row were refused or not served", res["providers"][0]["note"])
+        self.assertLessEqual(len(self.chat_models(f)), 4)
+
+    def test_a_model_that_worked_is_kept_in_the_chain_for_three_days_even_when_a_pass_cannot_retest_it(self):
+        f = self.add("ccc", models=["c-good-8b"])
+        self.finish_setup()
+        res1 = pm.run_probe()
+        pm.write_result(res1)
+        os.environ["PIXIN_PROBE_DAILY_CALLS"] = "1"                                          # the budget allows only the model-list call
+        res2 = pm.run_probe(now=time.time() + 7 * 3600)
+        self.assertIsNotNone(res2["selection"])
+        self.assertEqual(res2["selection"]["primary"]["model"], "c-good-8b")
+        # a pass that gets as far as testing something else keeps the old winner for 3 days, not forever
+        os.environ["PIXIN_PROBE_DAILY_CALLS"] = "15"
+        res3 = pm.run_probe(now=time.time() + 4 * 24 * 3600)
+        self.assertEqual([r["model"] for r in res3["providers"][0]["results"] if not r.get("carried")], ["c-good-8b"])   # tested fresh again
+
+    # ---- the website's probe result (same keys): reuse it, test only tool calls --------------------------------
+    def site_env(self, door_state):
+        import fake_door
+        srv, state, url = fake_door.make()
+        state.update(door_state)
+        self.doors = getattr(self, "doors", []) + [srv]
+        os.environ["PIXIN_WIKI_TOKEN"] = fake_door.TOKEN
+        os.environ["PIXIN_WIKI_BASE_URL"] = url
+        return state
+
+    def tearDown(self):
+        for d in getattr(self, "doors", []):
+            d.shutdown()
+            d.server_close()
+        super().tearDown()
+
+    def site_probe(self, providers, age_s=600, available=True):
+        return {"llm_probe": {"available": available, "running": False, "finished_at": "2026-11-14T10:00:00.000Z", "age_s": age_s, "providers": providers}}
+
+    @staticmethod
+    def site_prov(name, results, configured=True, error=None, retry_at=None):
+        return {"name": name, "configured": configured, "listed": len(results), "tested": len(results), "error": error, "retry_at": retry_at, "results": results}
+
+    @staticmethod
+    def site_model(model, easy=True, hard=6, error=None):
+        return {"model": model, "easy_ok": easy, "easy_ms": 300, "hard_tested": easy, "hard_score": hard if easy else 0, "hard_ok": easy and hard >= 5,
+                "hard_full": easy and hard >= 6, "hard_ms": 500 if easy else 0, "error": error, "carried": False}
+
+    def test_with_the_websites_result_pixin_tests_only_tool_calls(self):
+        f = self.add("www", models=["w-a-70b", "w-b-8b"])
+        self.finish_setup()
+        self.site_env(self.site_probe([self.site_prov("www", [self.site_model("w-a-70b"), self.site_model("w-b-8b", hard=5)])]))
+        res = pm.run_probe()
+        calls = [json.loads(l) for l in open(f.log).read().splitlines()]
+        self.assertEqual(len(calls), 2)                                                      # ONE tool call per model, nothing else
+        self.assertTrue(all(c["tools"] for c in calls))
+        self.assertFalse(any("Zorblax" in c["last_user"] or "Wibble" in c["last_user"] for c in calls))   # none of the canaries were repeated
+        st = res["providers"][0]
+        self.assertEqual(st["source"], "site")
+        self.assertEqual([r["tier"] for r in sorted(st["results"], key=lambda r: r["model"])], [0, 1])
+        self.assertEqual(res["selection"]["primary"]["model"], "w-a-70b")
+        self.assertTrue(all(r["source"] == "site" for r in st["results"]))
+        self.assertIn("results from the website's own probe", st["note"])
+        pm.write_result(res)
+        self.assertNotIn("key-www-0123", open(pm.models_path()).read())
+
+    def test_models_the_website_saw_fail_are_never_called_by_pixin(self):
+        f = self.add("www", models=["w-a-70b", "w-dead-70b"])
+        self.finish_setup()
+        self.site_env(self.site_probe([self.site_prov("www", [self.site_model("w-a-70b"), self.site_model("w-dead-70b", easy=False, error="http-4xx")])]))
+        pm.run_probe()
+        self.assertEqual(self.chat_models(f), ["w-a-70b"])
+
+    def test_a_provider_the_website_found_rate_limited_is_not_asked_by_pixin_either(self):
+        f = self.add("www", models=["w-a-70b"])
+        self.finish_setup()
+        later = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() + 5 * 3600))
+        self.site_env(self.site_probe([self.site_prov("www", [self.site_model("w-a-70b", easy=False, error="http-429")], error="http-429", retry_at=later)]))
+        res = pm.run_probe()
+        self.assertEqual(self.chat_models(f), [])
+        self.assertEqual(self.calls(f), 0)
+        self.assertIn("rate limited until", res["providers"][0]["note"])
+
+    def test_without_a_usable_website_result_pixin_tests_everything_himself(self):
+        for label, door_state in (("not available", self.site_probe([], available=False)),
+                                  ("too old", self.site_probe([self.site_prov("www", [self.site_model("w-a-70b")])], age_s=9 * 3600)),
+                                  ("door error", {"llm_probe_error": 500})):
+            f = self.add("www", models=["w-a-70b"])
+            self.finish_setup()
+            self.site_env(door_state)
+            res = pm.run_probe()
+            calls = [json.loads(l) for l in open(f.log).read().splitlines()]
+            self.assertTrue(any("Zorblax" in c["last_user"] for c in calls), label)           # the canaries ran
+            self.assertNotEqual(res["providers"][0].get("source"), "site", label)
+            self.assertEqual(res["selection"]["primary"]["model"], "w-a-70b", label)
+            self.entries = []
+            self.fakes.pop().close()
+
+    def test_the_website_result_is_not_used_when_switched_off_or_when_there_is_no_token(self):
+        f = self.add("www", models=["w-a-70b"])
+        self.finish_setup()
+        self.site_env(self.site_probe([self.site_prov("www", [self.site_model("w-a-70b")])]))
+        os.environ["PIXIN_PROBE_USE_SITE"] = "0"
+        pm.run_probe()
+        self.assertEqual(len(self.chat_models(f)), 3)
+        os.environ["PIXIN_PROBE_USE_SITE"] = "1"
+        os.environ.pop("PIXIN_WIKI_TOKEN")
+        n = len(self.chat_models(f))
+        pm.run_probe()
+        self.assertEqual(len(self.chat_models(f)) - n, 3)
+
+    def test_a_gemini_style_provider_costs_no_chat_call_at_all_with_the_websites_result(self):
+        self.add("gem", kind="gemini", models=["g-a-70b"], agent={"provider": "gem"})
+        self.finish_setup()
+        self.site_env(self.site_probe([self.site_prov("gem", [self.site_model("g-a-70b")])]))
+        orig_list, orig_chat = pm.list_models, pm.chat
+        pm.list_models = lambda p, key: [{"id": "g-a-70b", "contextLen": None}]
+
+        def no_chat(*a, **k):
+            raise AssertionError("no chat call is expected: the website's result is reused and Gemini's tool path is the agent's own")
+        pm.chat = no_chat
+        try:
+            res = pm.run_probe()
+        finally:
+            pm.list_models, pm.chat = orig_list, orig_chat
+        st = res["providers"][0]
+        self.assertEqual(st["calls"], 1)                                                      # only the model-list call
+        self.assertEqual(st["results"][0]["tier"], 0)
+        self.assertEqual(st["source"], "site")
+
+    def test_a_tool_test_that_finds_the_model_not_served_puts_it_on_the_skip_list_even_with_the_websites_result(self):
+        f = self.add("www", models=["w-a-70b", "w-b-8b"], model_errors={"w-a-70b": (404, {"error": {"message": "model not found for account"}})})
+        self.finish_setup()
+        self.site_env(self.site_probe([self.site_prov("www", [self.site_model("w-a-70b"), self.site_model("w-b-8b")])]))
+        res = pm.run_probe()
+        pm.write_result(res)
+        a = [r for r in res["providers"][0]["results"] if r["model"] == "w-a-70b"][0]
+        self.assertEqual(a["error"], "not-served")
+        self.assertIsNone(a["tier"])
+        self.assertEqual(res["selection"]["primary"]["model"], "w-b-8b")
+        n = len(self.chat_models(f))
+        pm.run_probe(now=time.time() + 7 * 3600)
+        self.assertNotIn("w-a-70b", self.chat_models(f)[n:])                                  # skipped on the next pass
 
     # ---- quota: the live-log burn -------------------------------------------------------------------------
     def test_a_no_free_tier_429_is_that_models_failure_not_the_providers(self):

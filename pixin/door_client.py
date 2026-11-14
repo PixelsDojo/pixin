@@ -130,6 +130,10 @@ class DoorClient:
     def lookup(self, question):
         return self._request("GET", "/game/lookup", {"q": question})
 
+    def llm_probe(self):
+        """The website's own language-model probe result (read-only; names and pass/fail only)."""
+        return self._request("GET", "/llm/probe")
+
     def create_draft(self, payload):
         return self._request("POST", "/wiki/drafts", body=payload)
 

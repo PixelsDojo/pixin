@@ -39,7 +39,13 @@ PROBE_VERSION = 5          # bump when the probe logic changes: an older models.
 REPROBE_SECONDS = 6 * 3600
 MIN_BACKOFF = 6 * 3600     # never probe the same provider more than once in this time after a problem
 DAILY_CALLS_DEFAULT = 15
-NOT_SERVED_TTL = 7 * 24 * 3600   # a model the provider does not serve is not tried again for a week
+NOT_SERVED_TTL = 7 * 24 * 3600   # a model the provider does not serve is not tried again for a week (the skip list)
+CARRY_TTL = 3 * 24 * 3600        # a model that worked is kept in the chain for 3 days even if a pass cannot re-test it
+FULL_RETEST_S = 24 * 3600        # a known-good model is re-checked with ONE call per pass; its full test is repeated daily
+SITE_MAX_AGE_S = 8 * 3600        # the website's probe result is used when it is younger than this
+SKIP_ERRORS = ("not-served", "wrong-api", "refused")   # remembered failures: rechecked weekly, not every pass
+ENOUGH_DEFAULT = 2               # usable models per provider after which new ones are not explored (budget)
+SKIP_STREAK = 4                  # this many remembered failures in a row stop the exploring for this pass
 HARD_CHECKS = 6
 MIN_HARD_SCORE = 5
 MAX_FALLBACKS = 4
@@ -307,6 +313,26 @@ def backoff_until(now, detail=None):
     if detail and DAILY_RE.search(detail):
         until = max(until, next_utc_midnight(now) + 600)
     return int(until)
+
+
+WRONG_API_RE = re.compile(r"interactions api|only support[s]? .{0,40}api|use the .{0,40}api instead|not supported (?:for|in|by) "
+                          r"(?:generatecontent|this (?:api|endpoint|method))|unsupported (?:api|endpoint)", re.I)
+
+
+def wrong_api(err):
+    """The model exists but needs a different API ("only support the Interactions API"): chat completions will never work."""
+    return bool(err is not None and err.cls in ("http-4xx", "http-auth") and err.detail and WRONG_API_RE.search(err.detail))
+
+
+def model_error_class(err, easy=False):
+    """The class stored for a failed call on one model. not-served / wrong-api / refused go on the weekly skip list."""
+    if not_served(err):
+        return "not-served"
+    if wrong_api(err):
+        return "wrong-api"
+    if easy and err.cls == "http-4xx" and err.code in (400, 422):
+        return "refused"                      # a plain chat prompt is refused outright: the model cannot be used this way
+    return err.cls
 
 
 def not_served(err):
@@ -652,7 +678,104 @@ def carried_status(p, previous, now, **extra):
     return st
 
 
-def probe_provider(p, previous, now=None, boot=None, ledger=True):
+def run_tool_test(p, key, r, stop_provider):
+    """One tool-calling test with Pixin's real tools (the caller has already spent the call). Fills r; True = stop the provider."""
+    val, _, terr = timed(lambda: chat(p, key, r["model"], TOOL_PROMPT, 512, tools=TOOLS))
+    if terr is None:
+        names = val["tool_calls"]
+        r["toolTested"] = True
+        r["toolOk"] = EXPECTED_TOOL in names or any(n.endswith(EXPECTED_TOOL) for n in names)
+        if any(n not in TOOL_NAMES and not n.endswith(EXPECTED_TOOL) for n in names):
+            r["toolInvented"] = True
+            r["toolOk"] = False
+            r["detail"] = "invented tool name(s): " + ", ".join(sorted(set(names))[:3])
+            r["error"] = "invents-tool-names"
+        return False
+    if terr.cls == "http-429" and not model_level_429(terr):
+        stop_provider(terr, "http-429")
+        return True
+    if terr.cls == "http-4xx" and BAD_TOOL_RE.search(terr.detail or ""):
+        r["toolTested"] = True                         # the provider itself rejected an invented tool name
+        r["toolOk"] = False
+        r["toolInvented"] = True
+        r["detail"] = terr.detail
+        r["error"] = "invents-tool-names"
+        return False
+    cls = model_error_class(terr, easy=True)
+    if cls in SKIP_ERRORS:                             # not served / needs another API: remembered for a week
+        r["error"] = cls
+        if terr.detail:
+            r["detail"] = terr.detail
+    return False
+
+
+def site_candidates(site, eligible, prev_by_model, limit):
+    """The website's models that passed its canaries and that Pixin may use, best first (models Pixin already knows work first)."""
+    out = [r for r in site.get("results", []) if r.get("easy_ok") and r.get("model") in eligible]
+
+    def key(r):
+        prev = prev_by_model.get(r["model"])
+        known = bool(prev and prev.get("tier") is not None)
+        return (not known, not r.get("hard_full"), -(r.get("hard_score") or 0), r.get("hard_ms") or r.get("easy_ms") or 0)
+    out.sort(key=key)
+    return out[:limit]
+
+
+def site_result(p, sm, prev_r, now):
+    """A Pixin result built from the website's: its canary answers are reused, Pixin's own tool test is added on top."""
+    r = empty_result(p["name"], p["kind"], sm["model"], now)
+    r.update(easyOk=True, easyMs=int(sm.get("easy_ms") or 0), hardTested=bool(sm.get("hard_tested")), hardScore=int(sm.get("hard_score") or 0),
+             hardOk=bool(sm.get("hard_ok")), hardFull=bool(sm.get("hard_full")), hardMs=int(sm.get("hard_ms") or 0), source="site", fullAt=int(now))
+    if r["hardTested"] and not r["hardOk"]:
+        r["error"] = "weak-answer"
+    if prev_r and prev_r.get("toolTested") and now - prev_r.get("toolAt", 0) < FULL_RETEST_S:
+        for k in ("toolTested", "toolOk", "toolInvented", "toolAt", "detail"):
+            if k in prev_r:
+                r[k] = prev_r[k]
+        if prev_r.get("error") == "invents-tool-names":
+            r["error"] = "invents-tool-names"
+    return r
+
+
+def fetch_site_probe(now=None, client=None):
+    """The website's own probe result through the wiki door (read-only: names and pass/fail only). Returns
+    ({provider name: {"results", "retry_at_s", "finished_at_s"}}, None) or (None, why)."""
+    now = now or time.time()
+    if os.environ.get("PIXIN_PROBE_USE_SITE", "1").strip() == "0":
+        return None, "switched off (PIXIN_PROBE_USE_SITE=0)"
+    try:
+        if client is None:
+            import door_client
+            client = door_client.DoorClient(timeout=15)
+        if not client.token:
+            return None, "PIXIN_WIKI_TOKEN is not set"
+        data = client.llm_probe()
+    except Exception as err:  # the door being unreachable must never stop Pixin from testing the models himself
+        return None, "the wiki door answered: %s" % str(err)[:120]
+    if not isinstance(data, dict) or not data.get("available"):
+        return None, "the website's probe is not available on the site (%s)" % str((data or {}).get("reason") or "no reason given")[:100]
+    age = data.get("age_s")
+    if not data.get("finished_at") or not isinstance(age, (int, float)):
+        return None, "the website has not finished a probe yet"
+    if age > SITE_MAX_AGE_S:
+        return None, "the website's probe result is %d hours old (limit %d)" % (age // 3600, SITE_MAX_AGE_S // 3600)
+    finished = now - age
+    out = {}
+    for sp in data.get("providers") or []:
+        if not isinstance(sp, dict) or not sp.get("name") or not sp.get("configured"):
+            continue
+        retry = 0
+        if sp.get("retry_at"):
+            try:
+                retry = time.mktime(time.strptime(sp["retry_at"][:19], "%Y-%m-%dT%H:%M:%S")) - time.timezone
+            except (ValueError, TypeError):
+                retry = 0
+        out[sp["name"]] = {"results": [r for r in sp.get("results") or [] if isinstance(r, dict) and r.get("model")],
+                           "retry_at_s": retry, "finished_at_s": finished, "error": sp.get("error")}
+    return out, None
+
+
+def probe_provider(p, previous, now=None, boot=None, ledger=True, site=None):
     """Test one provider. Never raises. Gentle by construction: key check first (no calls for a bad key), backoff
     respected, daily call budget enforced and recorded after every call."""
     now = now or time.time()
@@ -677,7 +800,8 @@ def probe_provider(p, previous, now=None, boot=None, ledger=True):
         return carried_status(p, previous, now, retryAt=until, calls_today=used,
                               note="daily probe budget of %d calls is used up; next try %s" % (budget, utc(until)))
 
-    prev_by_model = {r["model"]: r for r in (previous or {}).get("results", [])}
+    prev_results = [r for r in (previous or {}).get("results", []) if isinstance(r, dict) and r.get("model")]
+    prev_by_model = {r["model"]: r for r in prev_results}
     run_budget = int(p.get("maxTestCalls") or 10 ** 9)
     deadline = time.time() + provider_deadline_s()
     unfinished = None
@@ -698,6 +822,12 @@ def probe_provider(p, previous, now=None, boot=None, ledger=True):
         if err is not None and err.detail:
             status.setdefault("detail", err.detail)
         status["retryAt"] = backoff_until(now, err.detail if err is not None else None)
+
+    # 2b. the website already tested the same models with the same keys: if it says this provider is rate limited, do not
+    #     ask it either (that is how the free quota gets burned)
+    if site and site.get("retry_at_s") and site["retry_at_s"] > now and not any(r.get("easy_ok") for r in site.get("results", [])):
+        return carried_status(p, previous, now, retryAt=int(site["retry_at_s"]), skipped=True,
+                              note="the website's own probe says this provider is rate limited until %s; not asking it either" % utc(site["retry_at_s"]))
 
     # 3. model list. A failure here is the only place that can say "your KEY is bad".
     why = spend()
@@ -731,21 +861,80 @@ def probe_provider(p, previous, now=None, boot=None, ledger=True):
         status["results"] = [dict(r, carried=True) for r in (previous or {}).get("results", [])]
         return status
     status["listed"] = len(models)
+    listed_ids = {m["id"] for m in models}
 
-    skip = {r["model"] for r in prev_by_model.values()
-            if r.get("error") == "not-served" and now - r.get("at", 0) < NOT_SERVED_TTL}
+    def age(r):
+        return now - r.get("at", 0)
+
+    # the skip list: models the provider does not serve for this key / that need a different API / that refused a plain chat
+    # prompt, remembered for a week (a week, not a day: one test a day on each is what burned the budget)
+    skip = {r["model"] for r in prev_results if r.get("error") in SKIP_ERRORS and age(r) < NOT_SERVED_TTL}
+    enough = env_int("PIXIN_PROBE_ENOUGH", ENOUGH_DEFAULT)
+
+    # ---- the website's result: reuse it, test only what is specific to Pixin (tool calls) ----
+    if site and site.get("results"):
+        eligible = {m["id"] for m in pick_candidates(p, models, 10 ** 9, skip_ids=skip)}
+        chosen = site_candidates(site, eligible, prev_by_model, enough + 2)
+        if chosen:
+            status["source"] = "site"
+            status["siteAt"] = site.get("finished_at_s")
+            for sm in chosen:
+                if time.time() > deadline:
+                    unfinished = "time limit of %ds for this provider reached" % provider_deadline_s()
+                    break
+                r = site_result(p, sm, prev_by_model.get(sm["model"]), now)
+                stop = False
+                if p["kind"] == "openai" and not r.get("toolTested"):
+                    why = spend()
+                    if why:
+                        unfinished = why
+                        break
+                    stop = run_tool_test(p, ki["key"], r, stop_provider)
+                    r["toolAt"] = int(now)
+                status["results"].append(r)
+                status["tested"] += 1
+                if stop:
+                    break
+            finish_status(p, status, prev_results, set(), now, unfinished, used, skip_carry=True)
+            status["note"] = ("results from the website's own probe (finished %s): Pixin tested only tool calls, %d call(s) this run"
+                              % (utc(site.get("finished_at_s") or now), status["calls"])) + ((" | " + status["note"]) if status.get("note") else "")
+            return status
+
     candidates = pick_candidates(p, models, env_int("PIXIN_PROBE_MAX_PER_PROVIDER", 8), skip_ids=skip)
-    # never-tested models first; ones that answered 429 last time LAST
-    fresh = [m for m in candidates if m["id"] not in prev_by_model]
-    limited = [m for m in candidates if prev_by_model.get(m["id"], {}).get("error") == "http-429"]
-    seen = [m for m in candidates if m not in fresh and m not in limited]
-    candidates = fresh + seen + limited
-    candidate_ids = {m["id"] for m in candidates}
+    # 1. known-good first: the models that passed most recently are re-checked before anything new is tried
+    known = sorted([r for r in prev_results if r.get("tier") is not None and r["model"] in listed_ids and r["model"] not in skip
+                    and age(r) < CARRY_TTL], key=sort_key)
+    known_ids = [r["model"] for r in known]
+    cand_by_id = {m["id"]: m for m in candidates}
+    known_models = [cand_by_id.get(mid) or {"id": mid} for mid in known_ids]
+    # 2. then never-tested models; models that failed before come after, and ones that answered 429 last time LAST
+    rest = [m for m in candidates if m["id"] not in known_ids]
+    fresh = [m for m in rest if m["id"] not in prev_by_model]
+    limited = [m for m in rest if prev_by_model.get(m["id"], {}).get("error") == "http-429"]
+    seen = [m for m in rest if m not in fresh and m not in limited]
+    ordered = known_models + fresh + seen + limited
+    candidate_ids = {m["id"] for m in ordered}
+    streak = 0
+    quick_done = kept = 0                          # one cheap re-check per pass; the other known-good models are carried
 
-    for m in candidates:
+    for m in ordered:
+        is_known = m["id"] in known_ids
+        usable_now = sum(1 for r in status["results"] if r.get("tier_hint")) + kept
+        if not is_known and usable_now >= enough:
+            unfinished = None
+            status["note"] = ("enough working models (%d): not trying new ones today, to save the daily budget" % usable_now)
+            break
+        if not is_known and streak >= SKIP_STREAK:
+            status["note"] = "%d models in a row were refused or not served: stopping the search for today (they are remembered and skipped for a week)" % streak
+            break
         if time.time() > deadline:
             unfinished = "time limit of %ds for this provider reached" % provider_deadline_s()
             break
+        pr = prev_by_model.get(m["id"])
+        quick = bool(is_known and pr and pr.get("hardTested") and pr.get("fullAt", pr.get("at", 0)) and now - pr.get("fullAt", pr.get("at", 0)) < FULL_RETEST_S)
+        if quick and quick_done >= 1:
+            kept += 1                              # not re-checked this pass: kept as it is (3 days), fully re-tested when its day is up
+            continue
         r = empty_result(p["name"], p["kind"], m["id"], now)
         why = spend()
         if why:
@@ -760,7 +949,7 @@ def probe_provider(p, previous, now=None, boot=None, ledger=True):
             if not r["easyOk"]:
                 r["error"] = "wrong-answer"
         else:
-            r["error"] = "not-served" if not_served(err) else err.cls
+            r["error"] = model_error_class(err, easy=True)
             if err.detail:
                 r["detail"] = err.detail
             if err.cls in ("http-blocked", "unsendable"):
@@ -772,18 +961,36 @@ def probe_provider(p, previous, now=None, boot=None, ledger=True):
             elif err.cls == "http-429" and not model_level_429(err):
                 stop_provider(err, "http-429")          # throttled or out of quota: the provider is done for now
                 stop = True
-            elif err.cls == "http-auth" and r["error"] != "not-served":
+            elif err.cls == "http-auth" and r["error"] not in SKIP_ERRORS:
                 consecutive_auth += 1                    # the list worked, so the key is fine: this model refuses
                 if consecutive_auth >= 3:
                     stop_provider(err, "http-auth")
                     stop = True
             else:
                 consecutive_auth = 0
+        if r.get("error") in SKIP_ERRORS:
+            streak += 1
+        elif err is None:
+            streak = 0
         if err is not None or not r["easyOk"]:
             status["results"].append(r)
             status["tested"] += 1
             if stop:
                 break
+            continue
+
+        if quick:
+            # a known-good model that still answers the easy canary: keep its earlier hard and tool results (one call, not three)
+            for k in ("hardTested", "hardScore", "hardOk", "hardFull", "hardMs", "toolTested", "toolOk", "toolInvented", "fullAt", "toolAt", "detail"):
+                if k in pr:
+                    r[k] = pr[k]
+            if pr.get("error") == "invents-tool-names":
+                r["error"] = "invents-tool-names"
+            r["quick"] = True
+            quick_done += 1
+            r["tier_hint"] = tier_of(r) is not None
+            status["results"].append(r)
+            status["tested"] += 1
             continue
 
         why = spend()
@@ -802,7 +1009,7 @@ def probe_provider(p, previous, now=None, boot=None, ledger=True):
             if not r["hardOk"]:
                 r["error"] = "weak-answer"
         else:
-            r["error"] = "not-served" if not_served(err) else err.cls
+            r["error"] = model_error_class(err)
             if err.detail:
                 r["detail"] = err.detail
             if err.cls == "http-429" and not model_level_429(err):
@@ -812,34 +1019,30 @@ def probe_provider(p, previous, now=None, boot=None, ledger=True):
         # Pixin uses tools, so an openai-style model must show it can call one of HIS tools by its exact name (a weak hard-test
         # score is still worth knowing: the model may serve as a last resort)
         if not stop and p["kind"] == "openai" and err is None and not spend():
-            val, _, terr = timed(lambda: chat(p, ki["key"], m["id"], TOOL_PROMPT, 512, tools=TOOLS))
-            if terr is None:
-                names = val["tool_calls"]
-                r["toolTested"] = True
-                r["toolOk"] = EXPECTED_TOOL in names or any(n.endswith(EXPECTED_TOOL) for n in names)
-                if any(n not in TOOL_NAMES and not n.endswith(EXPECTED_TOOL) for n in names):
-                    r["toolInvented"] = True
-                    r["toolOk"] = False
-                    r["detail"] = "invented tool name(s): " + ", ".join(sorted(set(names))[:3])
-                    r["error"] = "invents-tool-names"
-            elif terr.cls == "http-429" and not model_level_429(terr):
-                stop_provider(terr, "http-429")
-                stop = True
-            elif terr.cls == "http-4xx" and BAD_TOOL_RE.search(terr.detail or ""):
-                r["toolTested"] = True                         # the provider itself rejected an invented tool name
-                r["toolOk"] = False
-                r["toolInvented"] = True
-                r["detail"] = terr.detail
-                r["error"] = "invents-tool-names"
+            stop = run_tool_test(p, ki["key"], r, stop_provider)
+        r["fullAt"] = int(now)
+        r["tier_hint"] = tier_of(r) is not None
         status["results"].append(r)
         status["tested"] += 1
         if stop:
             break
 
+    finish_status(p, status, prev_results, candidate_ids, now, unfinished, used)
+    return status
+
+
+def finish_status(p, status, prev_results, candidate_ids, now, unfinished, used, skip_carry=False):
+    """Carry forward what this pass did not re-test, record the budget note, set the tiers."""
     done = {r["model"] for r in status["results"]}
-    for mid, old in prev_by_model.items():
-        if mid not in done and old.get("error") != "http-429" and (mid in candidate_ids or status.get("error") == "http-429"
-                                                                   or old.get("error") == "not-served"):
+    for old in prev_results:
+        mid = old["model"]
+        if mid in done or old.get("error") == "http-429":
+            continue
+        a = now - old.get("at", 0)
+        keep = ((old.get("error") in SKIP_ERRORS and a < NOT_SERVED_TTL)                       # the skip list
+                or (old.get("tier") is not None and a < CARRY_TTL)                              # a model that worked: kept for 3 days
+                or (not skip_carry and (mid in candidate_ids or status.get("error") == "http-429")))
+        if keep:
             status["results"].append(dict(old, carried=True))
     if unfinished and "error" not in status:
         status["note"] = unfinished + "; the rest is tested on a later pass"
@@ -847,7 +1050,7 @@ def probe_provider(p, previous, now=None, boot=None, ledger=True):
     status["calls_today"] = used
     for r in status["results"]:
         r["tier"] = tier_of(r)
-    return status
+        r.pop("tier_hint", None)
 
 
 def tool_ok(r):
@@ -1112,8 +1315,14 @@ def run_probe(only=None, previous=None, now=None):
         previous = read_previous()
     prev_by_name = {p["name"]: p for p in (previous or {}).get("providers", [])}
     todo = [p for p in providers if only is None or p["name"] in only]
+    site_all, site_why = fetch_site_probe(now)
+    if site_all is None:
+        print("[pixin-probe] the website's probe result is not used: %s; every model is tested by Pixin himself" % site_why, flush=True)
+    else:
+        print("[pixin-probe] using the website's own probe result (same keys; read-only through the wiki door) for: %s; Pixin tests only tool calls there"
+              % (", ".join(sorted(n for n, v in site_all.items() if v["results"])) or "no provider"), flush=True)
     with ThreadPoolExecutor(max_workers=max(1, len(todo))) as ex:
-        fresh = list(ex.map(lambda p: probe_provider(p, prev_by_name.get(p["name"]), now), todo))
+        fresh = list(ex.map(lambda p: probe_provider(p, prev_by_name.get(p["name"]), now, site=(site_all or {}).get(p["name"])), todo))
     by_name = {st["name"]: st for st in fresh}
     statuses = []
     for p in providers:

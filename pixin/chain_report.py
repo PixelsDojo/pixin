@@ -43,6 +43,8 @@ def describe_model(r):
         bits.append("tools: taken as ok (the agent's own path)")
     else:
         bits.append("tools: not tested yet")
+    if r.get("source") == "site":
+        bits.append("canaries from the website's probe")
     tier = pm.tier_of(r)
     bits.append("-> " + (pm.TIER_NAMES[tier] if tier is not None else "not usable"))
     return "%s: %s" % (name, ", ".join(bits))
@@ -61,6 +63,9 @@ def lines(models, providers, now=None, ledger=None, budgets=None):
     if not chain:
         out.append(P + "NO MODEL: nothing usable yet (see the reasons below)")
     in_chain = {c["provider"] for c in chain}
+    out.append(P + "providers in the chain: %d of %d (the goal on a normal day is at least 3)%s" % (
+        len(in_chain), sum(1 for p in providers if pm.key_info(p)["state"] != "missing"),
+        "" if len(in_chain) >= 3 else "  <-- BELOW THE GOAL: see why each provider is out below; PIXIN_RUN_ONCE=probe tries the missing ones now"))
     probed = (models or {}).get("probed_at") if isinstance(models, dict) else None
     if probed:
         out.append(P + "last full probe: %s (the probe re-tests every 6 hours, when the keys change, or when a retry time is reached)" % pm.utc(probed))
