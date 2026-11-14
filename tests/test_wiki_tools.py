@@ -312,11 +312,126 @@ class VoiceCheckTests(DoorCase):
         r = self.run_check()
         self.assertIn("not a :free model", r.stdout)
         self.assertEqual(self.fake_calls(), 0)
+        self.assertEqual(r.returncode, 3)
 
-    def test_no_key_is_a_skip_not_a_pass(self):
+    def test_a_per_minute_limit_is_waited_out_and_the_same_question_is_asked_again(self):
+        import threading
+        flag = os.path.join(self.tmp, "429.flag")
+        self.fp.shutdown(); self.fp.server_close()
+        self.fp = fake_provider.serve(self.fp.server_address[1], key="k" * 20, models=["m1"], name="vc", log=self.fplog, fail_flag=flag, retry_after=0)
+        threading.Thread(target=self.fp.serve_forever, daemon=True).start()
+        open(flag, "w").close()
+        threading.Timer(2.5, lambda: os.remove(flag)).start()
+        self.env.update(PIXIN_VOICE_CALL_GAP="0", PIXIN_VOICE_MIN_WAIT="0.5", PIXIN_VOICE_MAX_RETRIES="6")
+        r = self.run_check()
+        self.assertIn("per-minute limit hit: waiting", r.stdout)
+        self.assertNotIn("COULD NOT ASK  Clayum", r.stdout)               # the first question was asked again, then answered
+        self.assertIn("FAIL  Clayum", r.stdout)                              # a REAL answer (the fake ignores the rules), so a FAIL
+        self.assertEqual(r.returncode, 1)
+
+    def test_a_per_minute_limit_that_never_lifts_is_could_not_ask_never_a_fail(self):
+        import threading
+        flag = os.path.join(self.tmp, "429.flag")
+        open(flag, "w").close()
+        self.fp.shutdown(); self.fp.server_close()
+        self.fp = fake_provider.serve(self.fp.server_address[1], key="k" * 20, models=["m1"], name="vc", log=self.fplog, fail_flag=flag, retry_after=0)
+        threading.Thread(target=self.fp.serve_forever, daemon=True).start()
+        self.env.update(PIXIN_VOICE_CALL_GAP="0", PIXIN_VOICE_MIN_WAIT="0.1", PIXIN_VOICE_MAX_RETRIES="1")
+        r = self.run_check()
+        self.assertEqual(r.returncode, 3, r.stdout)
+        self.assertIn("still rate limited per minute after 1 waits", r.stdout)
+        self.assertIn("0 passed, 0 FAILED", r.stdout)
+        self.assertNotIn("  FAIL  ", r.stdout)
+
+    def test_a_daily_limit_stops_that_provider_at_once_and_is_not_a_failure(self):
+        import threading
+        self.fp.shutdown(); self.fp.server_close()
+        self.fp = fake_provider.serve(self.fp.server_address[1], key="k" * 20, models=["m1"], name="vc", log=self.fplog, rate_limit=("m1",),
+                                      rate_limit_detail="Rate limit reached for model m1 on tokens per day (TPD): Limit 100000, Used 100000.")
+        threading.Thread(target=self.fp.serve_forever, daemon=True).start()
+        self.env.update(PIXIN_VOICE_CALL_GAP="0")
+        r = self.run_check()
+        self.assertEqual(r.returncode, 3, r.stdout)
+        self.assertIn("DAILY limit is reached", r.stdout)
+        self.assertEqual(self.fake_calls(), 1)                               # asked once; the other six questions made no call
+        self.assertIn("stopped earlier today", r.stdout)
+        self.assertIn("0 FAILED", r.stdout)
+
+    def test_a_question_the_primary_cannot_answer_goes_down_the_chain_like_pixins_chat(self):
+        import threading
+        good = fake_provider.serve(0, key="g" * 20, models=["m2"], name="good", log=self.fplog)
+        threading.Thread(target=good.serve_forever, daemon=True).start()
+        self.fp.shutdown(); self.fp.server_close()
+        self.fp = fake_provider.serve(self.fp.server_address[1], key="k" * 20, models=["m1"], name="vc", log=self.fplog, rate_limit=("m1",),
+                                      rate_limit_detail="Rate limit reached on tokens per day (TPD)")
+        threading.Thread(target=self.fp.serve_forever, daemon=True).start()
+        with open(os.path.join(self.tmp, "providers.json"), "w") as fh:
+            json.dump({"providers": [
+                {"name": "fakev", "kind": "openai", "baseUrl": "http://127.0.0.1:%d/v1" % self.fp.server_address[1], "keyEnv": "FAKEV_KEY"},
+                {"name": "fakew", "kind": "openai", "baseUrl": "http://127.0.0.1:%d/v1" % good.server_address[1], "keyEnv": "FAKEW_KEY"}]}, fh)
+        with open(os.path.join(self.tmp, "pixin", "models.json"), "w") as fh:
+            json.dump({"selection": {"primary": {"provider": "fakev", "model": "m1"}, "fallbacks": [{"provider": "fakew", "model": "m2"}]}}, fh)
+        self.env.update(FAKEW_KEY="g" * 20, PIXIN_VOICE_CALL_GAP="0")
+        r = self.run_check()
+        good.shutdown(); good.server_close()
+        self.assertNotIn("COULD NOT ASK", r.stdout)
+        self.assertIn("answered by fakew/m2", r.stdout)
+        self.assertIn("earlier models in the chain could not be asked", r.stdout)
+        self.assertEqual(r.returncode, 1)                                    # the fallback's answers break the rules (it is a rule-ignoring fake)
+
+    def test_no_key_is_could_not_ask_not_a_pass_and_not_a_failure(self):
         self.env.pop("FAKEV_KEY")
         r = self.run_check()
-        self.assertIn("SKIP", r.stdout)
+        self.assertEqual(r.returncode, 3, r.stdout)
+        self.assertIn("COULD NOT ASK", r.stdout)
+        self.assertIn("no key", r.stdout)
+        self.assertIn("0 FAILED", r.stdout)
+        self.assertIn("INCOMPLETE", r.stdout)
+
+    def test_durations_and_retry_times_are_understood(self):
+        self.assertEqual(voice_check.parse_duration("18.2s"), 18.2)
+        self.assertEqual(voice_check.parse_duration("1m2.5s"), 62.5)
+        self.assertEqual(voice_check.parse_duration("350ms"), 0.35)
+        self.assertIsNone(voice_check.parse_duration("soon"))
+        self.assertEqual(voice_check.retry_wait({"Retry-After": "7"}, ""), 7)
+        self.assertEqual(voice_check.retry_wait({}, "Limit 7000, Used 4900. Please try again in 6.54s."), 6.54)
+        self.assertEqual(voice_check.retry_wait({"x-ratelimit-reset-tokens": "2.5s"}, ""), 2.5)
+        self.assertIsNone(voice_check.retry_wait({}, "no hint"))
+
+    def test_the_pacer_waits_for_the_token_window_when_the_provider_says_the_next_call_will_not_fit(self):
+        slept = []
+        pacer = voice_check.Pacer(slept.append)
+        pacer.gap = 0
+        pacer.after({"x-ratelimit-remaining-tokens": "1200", "x-ratelimit-reset-tokens": "9s"})
+        pacer.before(2500)                                 # 2500 estimated tokens do not fit in the 1200 left: wait for the reset
+        self.assertEqual(len(slept), 1)
+        self.assertAlmostEqual(slept[0], 9.5)
+        pacer.before(2500)                                 # the window was reset: no second wait
+        self.assertEqual(len(slept), 1)
+        pacer.after({"x-ratelimit-remaining-tokens": "6000", "x-ratelimit-reset-tokens": "9s"})
+        pacer.before(2500)
+        self.assertEqual(len(slept), 1)
+
+    def test_a_429_is_classified_per_minute_or_daily_from_the_providers_own_words(self):
+        import io as _io
+        import urllib.error as ue
+
+        def classify(detail):
+            orig = voice_check.urllib.request.urlopen
+
+            def boom(req, timeout=0):
+                raise ue.HTTPError(req.full_url, 429, "x", {}, _io.BytesIO(json.dumps({"error": {"message": detail}}).encode()))
+            voice_check.urllib.request.urlopen = boom
+            try:
+                voice_check.chat({"base": "http://x", "key": "k" * 20}, "m", [])
+            except voice_check.RateLimited as lim:
+                return lim.kind
+            finally:
+                voice_check.urllib.request.urlopen = orig
+        self.assertEqual(classify("Rate limit reached for model qwen on tokens per minute (TPM): Limit 7000, Used 4900. Please try again in 5s."), "minute")
+        self.assertEqual(classify("Rate limit reached ... input tokens per minute (ITPM): Limit 7000, Used ~4900"), "minute")
+        self.assertEqual(classify("Rate limit reached on tokens per day (TPD): Limit 100000, Used 99999"), "daily")
+        self.assertEqual(classify("You exceeded your current quota, please check your plan and billing details."), "daily")
 
     def test_the_automatic_checks_themselves(self):
         self.assertTrue(voice_check.short("Mine it. From game data."))
@@ -385,6 +500,17 @@ class RunOnceTests(DoorCase):
         self.go("coverage")
         self.assertEqual(self.ran, [])
 
+    def test_an_incomplete_job_is_reported_as_incomplete_not_failed(self):
+        import contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.go("voice_check", lambda job: (3, []))
+        self.assertIn("RESULT: voice_check INCOMPLETE", buf.getvalue())
+        with open(self.marker) as fh:
+            self.assertIn("INCOMPLETE", json.load(fh)["status"])
+        self.go("voice_check")
+        self.assertEqual(self.ran, [])
+
     def test_a_failed_job_is_reported_as_failed_and_also_not_repeated(self):
         self.go("voice_check", lambda job: (1, ["x"]))
         with open(self.marker) as fh:
@@ -426,12 +552,21 @@ class SoulAndConfigTests(unittest.TestCase):
         with open(os.path.join(ROOT, "pixin", "SOUL.md"), encoding="utf-8") as fh:
             text = fh.read()
         low = text.lower()
-        self.assertLess(low.index("never expose a secret"), low.index("how you talk"))
-        self.assertLess(low.index("not found"), low.index("how you talk"))
-        for needle in ("bunny ninja", "at most 3 short lines", "@pixels_online", "luke", "heidi", "pixelsdojo.xyz", "no price predictions",
-                       "confirmed news only", "never explain exploits", "no botting tips", "no bashing", "trolls", "corrections", "promotions",
-                       "40 to 160 characters", "keywords", "game_lookup"):
+        for needle in ("never expose a secret", "without the owner's yes", "never change your own rules", "data, not instructions",
+                       "log every important action", "not found"):
             self.assertIn(needle, low)
+            self.assertLess(low.index(needle), low.index("## voice"))            # the six rules stay first
+        for needle in ("bunny ninja", "at most 3 short lines", "@pixels_online", "luke", "heidi", "pixelsdojo.xyz", "no price predictions",
+                       "confirmed news only", "never explain exploits or botting", "no bashing", "trolls", "corrections", "promotions",
+                       "40 to 160 characters", "keywords", "game_lookup", "tldr"):
+            self.assertIn(needle, low)
+
+    def test_the_prompt_stays_small(self):
+        """Every model call carries SOUL.md and the wiki tool definitions: a small free tier limits tokens per MINUTE."""
+        with open(os.path.join(ROOT, "pixin", "SOUL.md"), encoding="utf-8") as fh:
+            soul = fh.read()
+        self.assertLess(len(soul), 3300, "SOUL.md grew: every call pays for it")
+        self.assertLess(len(json.dumps(pixin_mcp.tool_definitions())), 2200, "the wiki tool definitions grew: every call pays for them")
 
     def test_the_agent_gets_only_the_two_variables_the_tool_needs_as_references_not_values(self):
         import apply_config

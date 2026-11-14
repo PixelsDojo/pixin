@@ -134,20 +134,16 @@ def _schema(props, required=()):
 
 
 TOOLS = {
-    "wiki_search": (tool_wiki_search,
-                    "Search the PUBLISHED Pixels Dojo wiki. Returns up to 5 pages (title, link, short summary). Use before answering from the wiki.",
-                    _schema({"query": {"type": "string", "description": "Words to search for. Empty lists the newest pages."},
-                             "limit": {"type": "integer", "description": "1 to 8 (default 5)"}})),
-    "wiki_read": (tool_wiki_read,
-                  "Read one published wiki page by its slug (the last part of its address). Returns headings and the page text (cut at about 3,500 characters).",
+    "wiki_search": (tool_wiki_search, "Search published wiki pages (up to 5: title, link, summary).",
+                    _schema({"query": {"type": "string"}, "limit": {"type": "integer"}})),
+    "wiki_read": (tool_wiki_read, "Read one published wiki page by slug.",
                   _schema({"slug": {"type": "string"}}, ["slug"])),
-    "game_lookup": (tool_game_lookup,
-                    "Ask the site's game data (items, recipes, where to get things, how things work). Returns a short fact with its named sources, or 'Not found.' Never guesses.",
-                    _schema({"question": {"type": "string", "description": "A plain question, e.g. 'where do I get Clayum'"}}, ["question"])),
+    "game_lookup": (tool_game_lookup, "Game data (items, recipes, where to get things): a short fact with sources, or 'Not found.'",
+                    _schema({"question": {"type": "string"}}, ["question"])),
     "wiki_create_draft": (tool_wiki_create_draft,
-                          "Save a wiki DRAFT. It is never public: only the owner can publish it. Structure: title (3-120 chars), summary (40-160 chars), category, "
-                          "difficulty, keywords (list), blocks (at least one h2; types h2, h3, p, tldr with text; ul, ol with items), sources (list of {label, url, https}). "
-                          "Links inside text only to pixelsdojo.xyz, as [label](url). Give an idempotency_key to make a retry safe.",
+                          "Save a wiki DRAFT (never public; only the owner publishes). title, summary (40-160 chars), category, blocks "
+                          "(one h2 at least; h2/h3/p/tldr take text, ul/ol take items), keywords, sources [{label,url}], idempotency_key. "
+                          "Links in text only to pixelsdojo.xyz as [label](url).",
                           _schema({"title": {"type": "string"}, "summary": {"type": "string"}, "category": {"type": "string"},
                                    "difficulty": {"type": "string", "enum": ["Beginner", "Intermediate", "Advanced"]},
                                    "keywords": {"type": "array", "items": {"type": "string"}},
@@ -157,9 +153,7 @@ TOOLS = {
                                    "sources": {"type": "array", "items": {"type": "object", "properties": {
                                        "label": {"type": "string"}, "url": {"type": "string"}}, "required": ["label", "url"]}},
                                    "idempotency_key": {"type": "string"}}, ["title", "summary", "category", "blocks"])),
-    "list_my_drafts": (tool_list_my_drafts,
-                       "List the pages you created and their status (draft = waiting for the owner, published = approved).",
-                       _schema({})),
+    "list_my_drafts": (tool_list_my_drafts, "Your pages and their status (draft = waiting for the owner, published = approved).", _schema({})),
 }
 TOOL_NAMES = tuple(TOOLS)
 

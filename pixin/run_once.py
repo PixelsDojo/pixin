@@ -12,6 +12,8 @@ with the prefix "[pixin-run-once]", and a marker file (PIXIN_DATA_DIR/run-once.j
 value never runs twice in a row (a restart, a redeploy or a crash mid-job all see the marker). To run it again, change the
 value: add anything after a colon, e.g. voice_check:2, voice_check:3 ... To switch it off, delete the variable.
 
+The last line says PASSED, FAILED (a real answer broke a rule) or INCOMPLETE (some questions could not be asked, e.g. a provider limit;
+that is not a failure: run it again later with a new value).
 Safety is the jobs' own: the voice check asks only the models Pixin already uses (an OpenRouter model must end in ":free"),
 stops at PIXIN_VOICE_DAILY_CALLS calls per provider per UTC day (default 24, counted in the same on-volume ledger as the probe)
 and PIXIN_VOICE_MAX_CALLS per run; the coverage job only reads and saves one draft, and waits out the door's rate limit.
@@ -124,11 +126,11 @@ def main(env=None, runner=run_job, marker_path=None, now=time.time):
     write_marker({"value": value, "job": job, "started": started, "status": "started"}, marker_path)
     say("===== START %s (PIXIN_RUN_ONCE=%s) at %s =====" % (job, value, started))
     code, last = runner(job)
-    status = "finished OK" if code == 0 else ("FAILED (exit %s)" % code)
+    status = "finished OK" if code == 0 else ("INCOMPLETE (some questions could not be asked; nothing broke a rule)" if code == 3 else "FAILED (exit %s)" % code)
     write_marker({"value": value, "job": job, "started": started, "finished": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(now())),
                   "status": status, "exit": code}, marker_path)
     say("===== END %s: %s =====" % (job, status))
-    say("RESULT: %s %s" % (job, "PASSED" if code == 0 else "FAILED"))
+    say("RESULT: %s %s" % (job, "PASSED" if code == 0 else ("INCOMPLETE" if code == 3 else "FAILED")))
     say("Done. This value will not run again until it is changed (for example to %s)." % next_value(value))
     return 0
 

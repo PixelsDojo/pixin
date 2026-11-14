@@ -18,7 +18,7 @@
 # that still contains it); WebUI terminal off; login; Pixin replies with exactly the four tools; every
 # request to the OpenRouter stand-in is for a :free model; permission tampering reverted (within a minute and at
 # restart); a restart keeps the session; an old Railway-style volume is cleaned up and re-probed; boots with no key
-# or no password. Section 17: PIXIN_RUN_ONCE runs the coverage job / the voice check once at boot (marker, budgets, log). Section 16 runs the REAL Pixels Dojo site (the commit pinned in scripts/site-commit.txt) next to the real
+# or no password. Section 18: a tokens-per-minute 429 on the primary model makes Hermes answer from the next model. Section 17: PIXIN_RUN_ONCE runs the coverage job / the voice check once at boot (marker, budgets, log). Section 16 runs the REAL Pixels Dojo site (the commit pinned in scripts/site-commit.txt) next to the real
 # container, with a scripted fake model that calls Pixin's wiki tools: nine tools exactly, "where do I get Clayum" answered
 # from game_lookup with named sources, a draft created and proven invisible to the public, a publish attempt refused by the
 # tool and by the door, the coverage job run, no secret in logs or config.
@@ -131,7 +131,7 @@ cat > "$WORK/providers.json" <<EOF
  {"name":"fakeq","kind":"openai","baseUrl":"http://127.0.0.1:8104/v1","keyEnv":"FAKEQ_KEY","agent":{"provider":"fakeq","custom":true}}]}
 EOF
 : > "$WORK/calls.jsonl"
-start_fake openrouter 8100 FAKE_KEY=gate-or-key-0123456789abcdef FAKE_OPENROUTER=1 FAKE_MODELS="or/model-a:free,or/model-b:free,or/paid-large"
+start_fake openrouter 8100 FAKE_429_FLAG="$WORK/flag-openrouter" FAKE_KEY=gate-or-key-0123456789abcdef FAKE_OPENROUTER=1 FAKE_MODELS="or/model-a:free,or/model-b:free,or/paid-large"
 start_fake fakea 8101 FAKE_KEY=gate-a-key-0123456789abcdef FAKE_MODELS="a-2.0-70b,a-1.0-8b" FAKE_429_MODELS=a-2.0-70b FAKE_DELAY=0.4
 start_fake fakeb 8102 FAKE_KEY=gate-b-key-0123456789abcdef FAKE_MODELS="b-1.0-8b" FAKE_DELAY=9
 start_fake fakec 8103 FAKE_KEY=c-key FAKE_MODELS="c-1.0-8b,c-0.9-8b" FAKE_DELAY=0.4 FAKE_BLOCK_UA=Python-urllib
@@ -231,6 +231,17 @@ EOF
 read -r TOOLS NWT NBAD <<< "$(tools_report)"
 check "the model request carried exactly the nine tools: clarify,memory,session_search,todo_list + the five wiki tools (got: $TOOLS)" "$(yn "$TOOLS" clarify,mcp__pixin__game_lookup,mcp__pixin__list_my_drafts,mcp__pixin__wiki_create_draft,mcp__pixin__wiki_read,mcp__pixin__wiki_search,memory,session_search,todo_list)"
 check "no request ever carried any other tool ($NBAD odd ones)" "$([ "$NBAD" = 0 ] && [ "$NWT" -ge 1 ] && echo yes || echo no)"
+PROMPT=$(python3 - "$WORK/calls.jsonl" <<'PYEND'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1])]
+r = [x for x in rows if "clarify" in x["tools"]][-1]
+t = lambda n: int(round(n / 4.0))
+print(t(r["system_chars"]), t(r["tools_chars"]), t(r["body_chars"]))
+PYEND
+)
+read -r PT_SYS PT_TOOLS PT_BODY <<< "$PROMPT"
+echo "  INFO  every model call carries about $PT_BODY tokens (system prompt $PT_SYS incl. SOUL.md, tool definitions $PT_TOOLS; characters/4). Measured before the trim: 7061."
+check "the prompt stays small: under 6,300 estimated tokens per call (got $PT_BODY; a small free tier limits tokens per minute)" "$([ "${PT_BODY:-99999}" -lt 6300 ] && echo yes || echo no)"
 check "Pixin's rules (SOUL.md) were in the system prompt" "$(grep -q '"soul_in_system": true' "$WORK/calls.jsonl" && echo yes || echo no)"
 check "the chat really went to the OpenRouter stand-in (so its :free check below is not silence)" "$(python3 - "$WORK/calls.jsonl" <<'EOF'
 import json, sys
@@ -608,6 +619,53 @@ start_container "${ALL_KEYS[@]}" "${RO_VARS[@]}" -e PIXIN_RUN_ONCE=format_disk
 wait_health >/dev/null
 check "an unknown PIXIN_RUN_ONCE value is explained in the log and nothing is run" "$(wait_log 'is not a job. Use one of: coverage, voice_check, voice_check_all' 120)"
 check "...no START line for it" "$(docker logs $CTN 2>&1 | grep -c 'START format_disk' | grep -qx 0 && echo yes || echo no)"
+
+echo "== 18. a tokens-per-minute 429 on the primary model: Hermes falls back to the next model instead of failing the reply"
+docker rm -f "$CTN" >/dev/null 2>&1
+rm -f "$WORK/flag-openrouter"
+: > "$WORK/calls.jsonl"
+start_container "${ALL_KEYS[@]}" "${RO_VARS[@]}"
+check "(429 test) Pixin becomes healthy" "$(wait_health && echo yes || echo no)"
+read -r PRIM NFB NOTHER _ _ _ <<< "$(cfg_py)"
+check "the primary model is the OpenRouter stand-in (the one that will be limited) (got: $PRIM), with at least 2 fallbacks ($NFB)" "$([ "$PRIM" = openrouter ] && [ "${NFB:-0}" -ge 2 ] && echo yes || echo no)"
+login "$WORK/jar18" $PASS_WEB >/dev/null
+SID=$(curl -s -b "$WORK/jar18" -X POST -H 'Content-Type: application/json' -d '{}' $B/api/session/new | python3 -c 'import json,sys;print(json.load(sys.stdin)["session"]["session_id"])')
+ask18() {   # message -> final reply
+    local before now i
+    before=$(session_info "$WORK/jar18" "$SID"); before=${before%%|*}
+    curl -s -b "$WORK/jar18" -X POST -H 'Content-Type: application/json' -d "{\"session_id\":\"$SID\",\"message\":\"$1\"}" $B/api/chat/start >/dev/null
+    for i in $(seq 1 90); do
+        now=$(session_info "$WORK/jar18" "$SID")
+        [ "${now%%|*}" -gt "${before:-0}" ] 2>/dev/null && break
+        sleep 1
+    done
+    echo "${now#*|}"
+}
+R=$(ask18 "Hello, baseline before the limit")
+check "baseline: the primary answers normally ('$R')" "$(yn "$R" "Hello from the fake model.")"
+: > "$WORK/calls.jsonl"
+touch "$WORK/flag-openrouter"            # from now on the primary answers HTTP 429 'tokens per minute (TPM) ... try again in 18s'
+T0=$(date +%s)
+R=$(ask18 "Still there? Answer please.")
+T1=$(date +%s)
+rm -f "$WORK/flag-openrouter"
+check "the reply was NOT lost: Pixin still answered ('$R') although the primary returned 429" "$(yn "$R" "Hello from the fake model.")"
+check "the primary really did answer 429 (the stand-in logged it)" "$(python3 - "$WORK/calls.jsonl" <<'PYEND'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1])]
+print("yes" if any(r["server"] == "openrouter" and r.get("status") == 429 and "clarify" in r["tools"] for r in rows) else "no")
+PYEND
+)"
+check "the answer came from the NEXT model in the chain (a different provider answered the chat, with the nine tools)" "$(python3 - "$WORK/calls.jsonl" <<'PYEND'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1])]
+ok = [r for r in rows if r["server"] != "openrouter" and r.get("status") == 200 and "clarify" in r["tools"]]
+print("yes" if ok else "no")
+PYEND
+)"
+check "it did not sit out the provider's wait over and over: the reply took $((T1 - T0)) s (limit 75 s)" "$([ $((T1 - T0)) -le 75 ] && echo yes || echo no)"
+read -r _ _ _ _ TS _ <<< "$(cfg_py)"
+check "the toolsets are unchanged afterwards (the 429 changed no setting)" "$(yn "$TS" yes)"
 
 echo
 if [ "$FAILS" = 0 ]; then echo "GATE: ALL CHECKS PASSED"; exit 0; else echo "GATE: $FAILS CHECK(S) FAILED"; exit 1; fi

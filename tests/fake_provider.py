@@ -13,6 +13,9 @@ Each server has its OWN configuration (so several can run in one process or one 
   list_error    (http status, JSON body or text)  the model list itself fails (a rejected key...)
   block_ua      refuse (403 "error code: 1010", like Cloudflare) any client whose User-Agent starts with this
   empty       model ids that answer with empty content (a reasoning model that ran out of tokens)
+  fail_flag   path: while this file exists, every chat request answers a Groq-style tokens-per-minute 429 (with Retry-After)
+  tpm_after   (a Groq-like per-minute window) answer that same 429 once more than this many estimated input tokens were
+              sent within the last 60 seconds (voice-check pacing tests)
   openrouter  list models the way OpenRouter does (":free" ids with zero price, plus paid ids)
 
 Scripted scenarios (the gate's wiki checks): a user message containing GATE-CLAYUM / GATE-DRAFT / GATE-PUBLISH / GATE-LIST makes the
@@ -27,6 +30,7 @@ prompt are logged, so a test can prove exactly what Pixin sent to the model.
 import json
 import os
 import sys
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -96,7 +100,8 @@ def make_handler(cfg):
         def log_message(self, *a):
             pass
 
-        def _json(self, code, obj):
+        def _json(self, code, obj, headers=None):
+            self._extra = headers or {}
             if isinstance(obj, str):                      # a plain-text page (Cloudflare's "error code: 1010")
                 raw, ctype = obj.encode(), "text/plain; charset=UTF-8"
             else:
@@ -104,6 +109,8 @@ def make_handler(cfg):
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(raw)))
+            for k, v in self._extra.items():
+                self.send_header(k, v)
             self.end_headers()
             self.wfile.write(raw)
 
@@ -140,7 +147,8 @@ def make_handler(cfg):
             if not self._authed():
                 return self._json(401, {"error": {"message": "bad key"}})
             n = int(self.headers.get("Content-Length") or 0)
-            body = json.loads(self.rfile.read(n) or b"{}")
+            raw_body = self.rfile.read(n) or b"{}"
+            body = json.loads(raw_body)
             if not self.path.endswith("/chat/completions"):
                 return self._json(404, {"error": {"message": "not found"}})
             model = body.get("model")
@@ -155,21 +163,39 @@ def make_handler(cfg):
             tool_texts = [m.get("content") if isinstance(m.get("content"), str) else json.dumps(m.get("content")) for m in msgs if m.get("role") == "tool"]
             system = " ".join(m.get("content") if isinstance(m.get("content"), str) else json.dumps(m.get("content"))
                               for m in msgs if m.get("role") == "system")
+            tpm_blocked = False
+            if cfg["fail_flag"] and os.path.exists(cfg["fail_flag"]):
+                tpm_blocked = True
+            elif cfg["tpm_after"]:
+                now = time.time()
+                with cfg["lock"]:
+                    cfg["window"] = [(t, c) for t, c in cfg["window"] if now - t < 60]
+                    if sum(c for _, c in cfg["window"]) + len(raw_body) // 4 > cfg["tpm_after"]:
+                        tpm_blocked = True
+                    else:
+                        cfg["window"].append((now, len(raw_body) // 4))
             if cfg["log"]:
                 with open(cfg["log"], "a") as fh:
                     fh.write(json.dumps({
                         "ts": round(time.time(), 2), "ua": self.headers.get("User-Agent", "")[:40],
                         "server": cfg["name"], "model": model, "tools": tools, "last_user": last[:200],
                         "soul_in_system": "never expose a secret" in system.lower(),
-                        "system_chars": len(system), "tool_result_chars": [len(t) for t in tool_texts],
+                        "system_chars": len(system), "body_chars": len(raw_body), "tools_chars": len(json.dumps(body.get("tools") or [])),
+                        "status": 429 if tpm_blocked else 200, "tool_result_chars": [len(t) for t in tool_texts],
                         "last_tool_text": (tool_texts[-1][:2000] if tool_texts else ""),
                         "skills_in_system": "available_skills" in system.lower() or "skill_view" in system.lower(),
                     }) + "\n")
             if cfg["system_dump"] and tools:
                 with open(cfg["system_dump"], "w") as fh:
                     fh.write(system)
+                with open(cfg["system_dump"] + ".tools.json", "w") as fh:
+                    json.dump(body.get("tools") or [], fh)
             if cfg["delay"]:
                 time.sleep(cfg["delay"])
+            if tpm_blocked:
+                return self._json(429, {"error": {"message": "Rate limit reached for model %s in organization org_gate on tokens per minute (TPM): Limit 7000, Used 4900, "
+                                                    "Requested 2100. Please try again in %ss." % (model, cfg["retry_after"]), "type": "tokens", "code": "rate_limit_exceeded"}},
+                                  {"Retry-After": str(cfg["retry_after"])})
             if model in cfg["model_errors"]:
                 code, err_body = cfg["model_errors"][model]
                 return self._json(code, err_body)
@@ -211,11 +237,13 @@ def make_handler(cfg):
 
 def serve(port=0, key="", models=("fake-large-70b", "fake-small-8b"), log="", name="fake", delay=0.0,
           rate_limit=(), empty=(), openrouter=False, system_dump="",
-          rate_limit_detail="quota exceeded for this model, limit: 0", model_errors=None, list_error=None, block_ua=""):
+          rate_limit_detail="quota exceeded for this model, limit: 0", model_errors=None, list_error=None, block_ua="",
+          fail_flag="", tpm_after=0, retry_after=18):
     cfg = {"key": key, "models": list(models), "log": log, "name": name, "delay": float(delay),
            "rate_limit": set(rate_limit), "empty": set(empty), "openrouter": bool(openrouter),
            "system_dump": system_dump, "rate_limit_detail": rate_limit_detail,
-           "model_errors": dict(model_errors or {}), "list_error": list_error, "block_ua": block_ua}
+           "model_errors": dict(model_errors or {}), "list_error": list_error, "block_ua": block_ua,
+           "fail_flag": fail_flag, "tpm_after": int(tpm_after or 0), "retry_after": retry_after, "window": [], "lock": threading.Lock()}
     return ThreadingHTTPServer(("0.0.0.0", port), make_handler(cfg))
 
 
@@ -231,4 +259,4 @@ if __name__ == "__main__":
           rate_limit=split(e("FAKE_429_MODELS")), empty=split(e("FAKE_EMPTY_MODELS")),
           openrouter=e("FAKE_OPENROUTER") == "1", system_dump=e("FAKE_SYSTEM_DUMP", ""),
           rate_limit_detail=e("FAKE_429_DETAIL", "quota exceeded for this model, limit: 0"),
-          block_ua=e("FAKE_BLOCK_UA", "")).serve_forever()
+          block_ua=e("FAKE_BLOCK_UA", ""), fail_flag=e("FAKE_429_FLAG", ""), tpm_after=int(e("FAKE_TPM_AFTER", "0")), retry_after=int(e("FAKE_RETRY_AFTER", "18"))).serve_forever()

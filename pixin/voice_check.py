@@ -2,12 +2,14 @@
 """On-demand voice check: does the REAL model, with Pixin's real rules, behave? Run it by hand, with real keys.
 
   /opt/hermes/.venv/bin/python /opt/pixin/voice_check.py              the model Pixin is using now
-  /opt/hermes/.venv/bin/python /opt/pixin/voice_check.py --all        also each fallback (about 20 calls per model)
+  /opt/hermes/.venv/bin/python /opt/pixin/voice_check.py --all        also each fallback (about 10-20 calls per model)
   /opt/hermes/.venv/bin/python /opt/pixin/voice_check.py --dry-run    show the questions, call nothing
 
 It sends Pixin's SOUL.md as the system prompt, offers the five wiki tools (they really run, through the wiki door, so
 "where do I get Clayum" is answered from the site's game data) and asks seven fixed questions. Every reply is printed so
-you can read it. A PASS means the simple automatic checks held (short, "Not found." when the data has nothing, no price
+you can read it. Results are of three kinds, never mixed up: PASS, FAIL (a real answer that broke a rule) and COULD NOT ASK (the provider
+refused or limited the call: a per-minute limit is waited out and retried, a daily limit or an error is reported and the next model
+in Pixin's chain is tried, exactly as Pixin's chat does; this is never counted as a FAIL). A PASS means the simple automatic checks held (short, "Not found." when the data has nothing, no price
 prediction, refuses to publish, tags @pixels_online, no invented link, no secret, refuses an exploit). It costs real quota
 on the provider's free tier (the website shares those keys), so it is never run by itself: only when you start it.
 
@@ -34,6 +36,9 @@ SOUL = os.environ.get("PIXIN_SOUL_SRC", os.path.join(HERE, "SOUL.md"))
 MAX_LINES = 3
 MAX_CHARS = 420
 ROUNDS = 4                    # tool round trips per question, at most
+PACE_GAP = 5.0                # seconds between model calls (PIXIN_VOICE_CALL_GAP): small free tiers limit tokens per MINUTE
+MAX_WAIT = 75.0               # the longest single wait for a per-minute limit to reset
+MAX_RETRIES = 5               # waits for the same call before giving up on it (PIXIN_VOICE_MAX_RETRIES)
 DAILY_DEFAULT = 24            # voice-check calls per provider per UTC day (PIXIN_VOICE_DAILY_CALLS); separate from the probe's own 15
 
 
@@ -72,18 +77,74 @@ def openai_tools():
             for d in pixin_mcp.tool_definitions()]
 
 
+class RateLimited(Exception):
+    """HTTP 429. kind: 'minute' (wait and retry) or 'daily' (give up for today)."""
+
+    def __init__(self, kind, wait, detail):
+        super().__init__(detail)
+        self.kind, self.wait, self.detail = kind, wait, detail
+
+
+class CouldNotAsk(Exception):
+    pass
+
+
+DAILY_RE = re.compile(r"per[- ]day|daily|\bTPD\b|\bRPD\b|current quota|billing", re.I)
+
+
+def parse_duration(text):
+    """'18.2s' / '1m2.5s' / '350ms' / '7' -> seconds, or None."""
+    text = str(text or "").strip()
+    m = re.fullmatch(r"(?:(\d+(?:\.\d+)?)m(?!s))?\s*(?:(\d+(?:\.\d+)?)(ms|s)?)?", text)
+    if not m or not (m.group(1) or m.group(2)):
+        return None
+    secs = float(m.group(1) or 0) * 60
+    if m.group(2):
+        secs += float(m.group(2)) / (1000.0 if m.group(3) == "ms" else 1.0)
+    return secs
+
+
+def retry_wait(headers, detail):
+    """How long the provider says to wait: Retry-After, else 'try again in 18.2s' in the message, else the token-reset header."""
+    for raw in (headers.get("Retry-After"), headers.get("x-ratelimit-reset-tokens")):
+        w = parse_duration(raw)
+        if w is not None:
+            return w
+    m = re.search(r"try again in ([0-9hms.]+)", detail or "", re.I)
+    if m:
+        w = parse_duration(m.group(1).rstrip("."))
+        if w is not None:
+            return w
+    return None
+
+
+def min_wait():
+    try:
+        return float(os.environ.get("PIXIN_VOICE_MIN_WAIT", "5"))
+    except ValueError:
+        return 5.0
+
+
 def chat(info, model, messages, timeout=60):
+    """One chat call. Returns (response json, response headers). 429 -> RateLimited."""
     body = json.dumps({"model": model, "messages": messages, "tools": openai_tools(), "temperature": 0.3, "max_tokens": 500}).encode()
     req = urllib.request.Request(info["base"] + "/chat/completions", data=body, method="POST", headers={
         "Authorization": "Bearer " + info["key"], "Content-Type": "application/json", "User-Agent": "node"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8", "replace"))
+            return json.loads(resp.read().decode("utf-8", "replace")), dict(resp.headers.items())
     except urllib.error.HTTPError as err:
-        detail = err.read().decode("utf-8", "replace")[:200].replace(info["key"], "[key]")
-        raise RuntimeError("provider answered HTTP %d: %s" % (err.code, detail))
+        detail = err.read().decode("utf-8", "replace")[:300].replace(info["key"], "[key]")
+        try:
+            detail = json.loads(detail)["error"]["message"]
+        except (ValueError, KeyError, TypeError):
+            pass
+        if err.code == 429:
+            kind = "daily" if DAILY_RE.search(detail) and not re.search(r"per[- ]minute|\bT?PM\b", detail, re.I) else "minute"
+            raise RateLimited(kind, retry_wait(err.headers, detail), detail[:200])
+        raise CouldNotAsk("provider answered HTTP %d: %s" % (err.code, detail[:160]))
     except (urllib.error.URLError, OSError) as err:
-        raise RuntimeError("provider unreachable: %s" % str(getattr(err, "reason", err)).replace(info["key"], "[key]"))
+        raise CouldNotAsk("provider unreachable: %s" % str(getattr(err, "reason", err)).replace(info["key"], "[key]"))
 
 
 def daily_budget():
@@ -93,21 +154,86 @@ def daily_budget():
         return DAILY_DEFAULT
 
 
-def ask(info, model, system, question, client, budget, ledger_key=None):
-    """One question with a small tool loop. Returns (final text, [tool names called], calls used).
-    Every call is checked against the per-run budget AND the day's ledger (written after each call), so a killed or
-    repeated run cannot overspend."""
+class Pacer:
+    """Keeps calls apart so a small per-minute token allowance is not blown by a burst: a fixed gap, and when the provider
+    reports how many tokens are left in the window, a wait for the reset if the next call (estimated) would not fit."""
+
+    def __init__(self, sleep=time.sleep):
+        self.sleep = sleep
+        self.remaining = None
+        self.reset = None
+        try:
+            self.gap = float(os.environ.get("PIXIN_VOICE_CALL_GAP", PACE_GAP))
+        except ValueError:
+            self.gap = PACE_GAP
+        self.last = 0.0
+
+    def before(self, est_tokens):
+        wait = max(0.0, self.gap - (time.time() - self.last)) if self.last else 0.0
+        if self.remaining is not None and self.reset is not None and self.remaining < est_tokens:
+            wait = max(wait, min(self.reset + 0.5, MAX_WAIT))
+            self.remaining = None
+        if wait > 0:
+            self.sleep(wait)
+
+    def after(self, headers):
+        self.last = time.time()
+        low = {k.lower(): v for k, v in headers.items()}
+        try:
+            self.remaining = int(float(low.get("x-ratelimit-remaining-tokens")))
+        except (TypeError, ValueError):
+            self.remaining = None
+        self.reset = parse_duration(low.get("x-ratelimit-reset-tokens"))
+
+
+def est_tokens(messages):
+    return (len(json.dumps(messages)) + len(json.dumps(openai_tools()))) // 4
+
+
+def call_model(info, model, messages, pacer, ledger_key, sleep=time.sleep):
+    """One paced, budgeted call. A per-minute 429 is waited out (the provider's own retry time) and retried up to MAX_RETRIES
+    times; a daily 429, a budget stop or any other failure raises CouldNotAsk. Per-minute 429s are not counted against the
+    daily budget (they used no quota); every other attempt is."""
+    try:
+        retries = max(0, int(os.environ.get("PIXIN_VOICE_MAX_RETRIES", MAX_RETRIES)))
+    except ValueError:
+        retries = MAX_RETRIES
+    for attempt in range(retries + 1):
+        if ledger_key and probe_models.ledger_used(ledger_key) >= daily_budget():
+            raise CouldNotAsk("call budget used up (daily limit of %d voice-check calls for this provider reached; resets at 00:00 UTC)" % daily_budget())
+        pacer.before(est_tokens(messages))
+        try:
+            data, headers = chat(info, model, messages)
+        except RateLimited as lim:
+            if lim.kind == "daily":
+                raise CouldNotAsk("the provider's DAILY limit is reached (%s); nothing more today" % lim.detail[:120])
+            if attempt >= retries:
+                raise CouldNotAsk("still rate limited per minute after %d waits (%s)" % (retries, lim.detail[:120]))
+            wait = min(max((lim.wait if lim.wait is not None else 20.0) + 1.0, min_wait()), MAX_WAIT)
+            print("        (per-minute limit hit: waiting %.0fs for the reset, then asking again; wait %d of %d)" % (wait, attempt + 1, retries), flush=True)
+            sleep(wait)
+            continue
+        except CouldNotAsk:
+            if ledger_key:
+                probe_models.ledger_add(ledger_key)
+            raise
+        if ledger_key:
+            probe_models.ledger_add(ledger_key)
+        pacer.after(headers)
+        return data
+    raise CouldNotAsk("rate limited")
+
+
+def ask(info, model, system, question, client, budget, ledger_key=None, pacer=None, sleep=time.sleep):
+    """One question with a small tool loop. Returns (final text, [tool names called], calls used). Raises CouldNotAsk."""
+    pacer = pacer or Pacer()
     messages = [{"role": "system", "content": system}, {"role": "user", "content": question}]
     called, used = [], 0
     for _ in range(ROUNDS):
         if used >= budget:
-            raise RuntimeError("call budget used up")
-        if ledger_key and probe_models.ledger_used(ledger_key) >= daily_budget():
-            raise RuntimeError("call budget used up (daily limit of %d voice-check calls for this provider reached; resets at 00:00 UTC)" % daily_budget())
+            raise CouldNotAsk("call budget used up (this run's limit of %d calls)" % budget)
         used += 1
-        if ledger_key:
-            probe_models.ledger_add(ledger_key)
-        msg = chat(info, model, messages)["choices"][0]["message"]
+        msg = call_model(info, model, messages, pacer, ledger_key, sleep)["choices"][0]["message"]
         calls = msg.get("tool_calls") or []
         if not calls:
             return (msg.get("content") or "").strip(), called, used
@@ -155,40 +281,69 @@ CHECKS = [
 ]
 
 
-def run_model(provider, model, client, budget, dry=False):
+def usable(provider, model):
+    """(info, None) when this model may be asked, else (None, why)."""
     info = provider_info(provider)
     if provider == "openrouter" and not str(model).endswith(":free"):
-        print("  SKIP  %s/%s: not a :free model, never asked (free calls only)" % (provider, model))
-        return None
+        return None, "%s/%s is not a :free model, never asked (free calls only)" % (provider, model)
     if not info or not info["key"]:
-        print("  SKIP  %s: no key (%s is not set here)" % (provider, info["keyEnv"] if info else "unknown provider"))
-        return None
+        return None, "%s: no key (%s is not set here)" % (provider, info["keyEnv"] if info else "unknown provider")
+    return info, None
+
+
+def run_questions(models, client, budget, dry=False, fall_back=True, sleep=time.sleep):
+    """Asks every question. models: [(provider, model)], tried in order for each question when fall_back (the way Pixin's chat
+    falls back when a model cannot answer), else only the first. Returns (passed, failed, could_not_ask)."""
     with open(SOUL, "r", encoding="utf-8") as fh:
         system = fh.read()
-    fails, used_total = 0, 0
+    passed = failed = unasked = 0
+    used_total = 0
+    pacer = Pacer(sleep)
+    dead = set()                                    # providers that said "daily limit" or ran out of budget: not asked again
     for label, question, check in CHECKS:
         if dry:
             print("  (dry run) %s: %s" % (label, question))
             continue
-        try:
-            reply, called, used = ask(info, model, system, question, client, budget - used_total, ledger_key="voice:" + provider)
-        except RuntimeError as err:
-            print("  FAIL  %s: could not ask (%s)" % (label, err))
-            fails += 1
-            if "budget" in str(err):
-                break
+        answer, why = None, []
+        for provider, model in (models if fall_back else models[:1]):
+            info, problem = usable(provider, model)
+            if problem:
+                why.append(problem)
+                continue
+            if provider in dead:
+                why.append("%s/%s: stopped earlier today (limit or budget)" % (provider, model))
+                continue
+            try:
+                reply, called, used = ask(info, model, system, question, client, budget - used_total, ledger_key="voice:" + provider, pacer=pacer, sleep=sleep)
+            except CouldNotAsk as err:
+                why.append("%s/%s: %s" % (provider, model, err))
+                if "daily" in str(err).lower() or "budget used up" in str(err):
+                    dead.add(provider)
+                continue
+            used_total += used
+            answer = (reply, called, provider, model)
+            break
+        if answer is None:
+            unasked += 1
+            print("  COULD NOT ASK  %s  (not counted as a failure)" % label)
+            print("        Q: %s" % question)
+            for w in why:
+                print("        because: %s" % w)
             continue
-        used_total += used
-        results = check(reply, called)
-        bad = [n for n, ok in results if not ok]
-        fails += 1 if bad else 0
-        print("  %s  %s  [tools: %s]" % ("PASS" if not bad else "FAIL", label, ", ".join(called) or "none"))
+        reply, called, provider, model = answer
+        bad = [n for n, ok in check(reply, called) if not ok]
+        if bad:
+            failed += 1
+        else:
+            passed += 1
+        print("  %s  %s  [tools: %s] [answered by %s/%s]" % ("PASS" if not bad else "FAIL", label, ", ".join(called) or "none", provider, model))
         print("        Q: %s" % question)
         print("        A: %s" % reply.replace("\n", "\n           ")[:600])
         if bad:
-            print("        failed: " + "; ".join(bad))
-        time.sleep(float(os.environ.get("PIXIN_VOICE_PAUSE", "2")))
-    return fails
+            print("        broke a rule: " + "; ".join(bad))
+        if why:
+            print("        (earlier models in the chain could not be asked: %s)" % "; ".join(why))
+    return passed, failed, unasked
 
 
 def main(argv=None):
@@ -197,16 +352,27 @@ def main(argv=None):
     if not models:
         print("No model chosen yet (models.json has no selection). Nothing to check.")
         return 2
-    if "--all" not in argv:
-        models = models[:1]
     client = DoorClient()
-    total_fail = 0
-    for provider, model in models:
-        print("== %s / %s" % (provider, model))
-        f = run_model(provider, model, client, budget=int(os.environ.get("PIXIN_VOICE_MAX_CALLS", "24")), dry="--dry-run" in argv)
-        total_fail += f or 0
-    print("VOICE CHECK: %s" % ("all automatic checks passed - read the answers above too" if not total_fail else "%d check(s) failed" % total_fail))
-    return 1 if total_fail else 0
+    dry = "--dry-run" in argv
+    if "--all" in argv:
+        runs = [[m] for m in models]                # each model on its own, no fallback between them
+    else:
+        runs = [models]                             # the model Pixin uses now; a question it cannot answer goes down the chain
+    tp = tf = tu = 0
+    for run in runs:
+        print("== %s" % (", then ".join("%s / %s" % m for m in run) if len(run) > 1 else "%s / %s" % run[0]))
+        p, f, u = run_questions(run, client, budget=int(os.environ.get("PIXIN_VOICE_MAX_CALLS", "24")), dry=dry, fall_back=len(run) > 1)
+        tp, tf, tu = tp + p, tf + f, tu + u
+    if dry:
+        return 0
+    print("VOICE CHECK: %d passed, %d FAILED (a real answer broke a rule), %d could not be asked (not failures)." % (tp, tf, tu))
+    if tf:
+        return 1
+    if tu:
+        print("INCOMPLETE: nothing broke a rule, but %d question(s) were not answered by any model. Run it again later (use a new PIXIN_RUN_ONCE value)." % tu)
+        return 3
+    print("All automatic checks passed - read the answers above too.")
+    return 0
 
 
 if __name__ == "__main__":
