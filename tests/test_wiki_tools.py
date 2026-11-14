@@ -354,7 +354,7 @@ class VoiceCheckTests(DoorCase):
         self.assertEqual(r.returncode, 3, r.stdout)
         self.assertIn("DAILY limit is reached", r.stdout)
         self.assertEqual(self.fake_calls(), 1)                               # asked once; the other six questions made no call
-        self.assertIn("stopped earlier today", r.stdout)
+        self.assertIn("not asked again today because: the provider's DAILY limit is reached", r.stdout)
         self.assertIn("0 FAILED", r.stdout)
 
     def test_a_question_the_primary_cannot_answer_goes_down_the_chain_like_pixins_chat(self):
@@ -378,6 +378,36 @@ class VoiceCheckTests(DoorCase):
         self.assertIn("answered by fakew/m2", r.stdout)
         self.assertIn("earlier models in the chain could not be asked", r.stdout)
         self.assertEqual(r.returncode, 1)                                    # the fallback's answers break the rules (it is a rule-ignoring fake)
+
+    def test_a_400_for_an_invented_tool_name_is_asked_once_more_then_goes_to_the_next_model_and_never_stops_the_provider(self):
+        import threading
+        good = fake_provider.serve(0, key="g" * 20, models=["m2"], name="good", log=self.fplog)
+        threading.Thread(target=good.serve_forever, daemon=True).start()
+        flag = os.path.join(self.tmp, "badtool.flag")
+        open(flag, "w").close()
+        self.fp.shutdown(); self.fp.server_close()
+        self.fp = fake_provider.serve(self.fp.server_address[1], key="k" * 20, models=["m1"], name="vc", log=self.fplog, bad_tool_flag=flag)
+        threading.Thread(target=self.fp.serve_forever, daemon=True).start()
+        with open(os.path.join(self.tmp, "providers.json"), "w") as fh:
+            json.dump({"providers": [
+                {"name": "fakev", "kind": "openai", "baseUrl": "http://127.0.0.1:%d/v1" % self.fp.server_address[1], "keyEnv": "FAKEV_KEY"},
+                {"name": "fakew", "kind": "openai", "baseUrl": "http://127.0.0.1:%d/v1" % good.server_address[1], "keyEnv": "FAKEW_KEY"}]}, fh)
+        with open(os.path.join(self.tmp, "pixin", "models.json"), "w") as fh:
+            json.dump({"selection": {"primary": {"provider": "fakev", "model": "m1"}, "fallbacks": [{"provider": "fakew", "model": "m2"}]}}, fh)
+        self.env.update(FAKEW_KEY="g" * 20, PIXIN_VOICE_CALL_GAP="0")
+        r = self.run_check()
+        good.shutdown(); good.server_close()
+        self.assertIn("the model invented a tool name, HTTP 400", r.stdout)
+        self.assertIn("asking the same question once more", r.stdout)
+        self.assertIn("invented a tool name twice", r.stdout)
+        self.assertIn("answered by fakew/m2", r.stdout)                         # the next model answered
+        self.assertNotIn("COULD NOT ASK", r.stdout)
+        self.assertNotIn("not asked again today", r.stdout)                      # the primary was NEVER stopped for the day
+        calls = [json.loads(l) for l in open(self.fplog)]
+        self.assertGreaterEqual(len([c for c in calls if c["server"] == "vc" and c["status"] == 400]), 7)   # asked (twice) on every question
+        # and only a real daily answer or a budget stop ends a provider for the day (tested above): the flag is an explicit field
+        self.assertTrue(voice_check.CouldNotAsk("x", stop_provider=True).stop_provider)
+        self.assertFalse(voice_check.CouldNotAsk("HTTP 400 ... daily ... budget used up").stop_provider)
 
     def test_no_key_is_could_not_ask_not_a_pass_and_not_a_failure(self):
         self.env.pop("FAKEV_KEY")
@@ -455,6 +485,14 @@ class RunOnceTests(DoorCase):
 
     def go(self, value, runner=None):
         return run_once.main({"PIXIN_RUN_ONCE": value} if value is not None else {}, runner or self.runner, self.marker)
+
+    def test_the_job_list_has_chain_and_probe_and_they_make_no_wiki_or_model_calls_of_their_own(self):
+        self.assertEqual(sorted(run_once.JOBS), ["chain", "coverage", "probe", "voice_check", "voice_check_all"])
+        self.assertEqual(run_once.JOBS["chain"], [[os.path.join(ROOT, "pixin", "chain_report.py")]])
+        self.assertEqual([c[1:] for c in run_once.JOBS["probe"][:1]], [["--retry-missing"]])
+        self.assertEqual(run_once.JOBS["probe"][1], [os.path.join(ROOT, "pixin", "chain_report.py")])
+        self.assertEqual(run_once.parse("probe:2"), ("probe", None))
+        self.assertEqual(run_once.parse("chain"), ("chain", None))
 
     def test_the_suggested_next_value_counts_up(self):
         self.assertEqual(run_once.next_value("coverage"), "coverage:2")

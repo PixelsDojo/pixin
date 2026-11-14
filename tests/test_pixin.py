@@ -226,6 +226,105 @@ class ProbeAgainstFakeTests(ProbeEnv):
         self.assertGreaterEqual(len(others), 2)
         self.assertNotIn("key-aaa", open(pm.models_path()).read())
 
+    # ---- models that invent tool names ---------------------------------------------------------------------
+    def test_a_model_that_invents_a_tool_name_is_ranked_below_every_model_that_does_not_even_if_it_answers_better(self):
+        self.add("aaa", models=["a-9.0-70b"], invent=["a-9.0-70b"])                    # newest/biggest, but invents "list_no_drafts" (HTTP 200)
+        self.add("bbb", models=["b-1.0-8b"])
+        self.add("ccc", models=["c-1.0-8b"])
+        self.finish_setup()
+        res = pm.run_probe()
+        sel = res["selection"]
+        self.assertNotEqual(sel["primary"]["provider"], "aaa")
+        aaa = [r for st in res["providers"] if st["name"] == "aaa" for r in st["results"]][0]
+        self.assertTrue(aaa["toolInvented"])
+        self.assertEqual(aaa["tier"], 3)
+        self.assertEqual(aaa["error"], "invents-tool-names")
+        self.assertIn("list_no_drafts", aaa["detail"])
+        # it is still available, as the very last resort, after every model that calls tools correctly
+        self.assertEqual([f["provider"] for f in sel["fallbacks"]][-1], "aaa")
+
+    def test_groqs_http_400_tool_call_validation_failed_counts_as_an_invented_name_not_as_a_dead_provider(self):
+        self.add("ggg", models=["g-9.0-70b", "g-1.0-8b"], invent400=["g-9.0-70b"])
+        self.add("hhh", models=["h-1.0-8b"])
+        self.finish_setup()
+        res = pm.run_probe()
+        ggg = [r for st in res["providers"] if st["name"] == "ggg" for r in st["results"]]
+        bad = [r for r in ggg if r["model"] == "g-9.0-70b"][0]
+        good = [r for r in ggg if r["model"] == "g-1.0-8b"][0]
+        self.assertTrue(bad["toolInvented"])
+        self.assertEqual(bad["tier"], 3)
+        self.assertEqual(good["tier"], 0)                                                 # the provider's other model is fine and usable
+        st = [x for x in res["providers"] if x["name"] == "ggg"][0]
+        self.assertNotIn("error", st)                                                     # the provider was NOT stopped
+        self.assertIn("invents_tool_names=1", pm.provider_line(st))
+        chain = [res["selection"]["primary"]["model"]] + [f["model"] for f in res["selection"]["fallbacks"]]
+        self.assertLess(chain.index("g-1.0-8b"), chain.index("g-9.0-70b"))
+
+    def test_when_nothing_else_exists_a_tool_name_inventor_is_still_used_rather_than_no_model(self):
+        self.add("zzz", models=["z-1.0-8b"], invent=["z-1.0-8b"])
+        self.finish_setup()
+        sel = pm.run_probe()["selection"]
+        self.assertEqual(sel["primary"]["model"], "z-1.0-8b")
+        self.assertIn("invents tool names", sel["primary"]["tier"])
+
+    def test_the_tool_test_offers_pixins_real_five_tools_and_asks_for_the_no_argument_one(self):
+        import pixin_mcp
+        self.assertEqual({t["function"]["name"] for t in pm.TOOLS}, set(pixin_mcp.TOOL_NAMES))
+        self.assertEqual(pm.EXPECTED_TOOL, "list_my_drafts")
+
+    def test_retry_missing_tests_again_only_the_providers_outside_the_chain_and_ignores_their_timer(self):
+        good = self.add("aaa", models=["a-1.0-8b"])
+        self.add("bbb", models=["b-1.0-8b"], rate_limit=["b-1.0-8b"], rate_limit_detail=self.DAILY)      # out of daily quota right now
+        self.finish_setup()
+        res = pm.run_probe()
+        pm.write_result(res)
+        self.assertEqual({res["selection"]["primary"]["provider"]} | {f["provider"] for f in res["selection"]["fallbacks"]}, {"aaa"})
+        before_a = self.calls(good)
+        bbb = [f for f in self.fakes if f.log.endswith("bbb.jsonl")][0]
+        before_b = self.calls(bbb)
+        self.assertGreater([st for st in res["providers"] if st["name"] == "bbb"][0]["retryAt"], time.time())   # backing off for hours
+        import contextlib, io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            pm.main(["--retry-missing"])
+        out = buf.getvalue()
+        self.assertIn("testing again the providers that are not in the chain: bbb", out)
+        self.assertGreater(self.calls(bbb), before_b)                                     # bbb was asked again despite its backoff timer
+        self.assertEqual(self.calls(good), before_a)                                      # aaa (in the chain) was not touched
+        self.assertIn("[pixin-chain]", out)                                               # and the chain report follows
+        self.assertIn("OUT bbb", out)
+
+    def test_retry_missing_with_everything_in_the_chain_does_nothing(self):
+        self.add("aaa", models=["a-1.0-8b"])
+        self.finish_setup()
+        pm.write_result(pm.run_probe())
+        import contextlib, io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            pm.main(["--retry-missing"])
+        self.assertIn("already in the chain", buf.getvalue())
+
+    def test_the_chain_report_names_every_provider_in_or_out_with_the_reason_and_never_a_key(self):
+        import chain_report
+        self.add("aaa", models=["a-1.0-8b"])
+        self.add("nokey", models=["n-1.0-8b"])
+        self.add("quota", models=["q-1.0-8b"], rate_limit=["q-1.0-8b"], rate_limit_detail=self.DAILY)
+        self.add("inventor", models=["i-1.0-8b"], invent=["i-1.0-8b"])
+        os.environ.pop("PIXINTEST_NOKEY")
+        self.finish_setup()
+        res = pm.run_probe()
+        pm.write_result(res)
+        text = "\n".join(chain_report.lines(pm.read_previous(), pm.load_providers(), ledger={"aaa": 3}, budgets={"aaa": 15}))
+        self.assertIn("PRIMARY ", text)
+        self.assertIn("IN  aaa | probe calls today 3/15", text)
+        self.assertIn("OUT nokey: PIXINTEST_NOKEY is not set", text)
+        self.assertIn("OUT quota:", text)
+        self.assertIn("PIXIN_RUN_ONCE=probe tries now", text)
+        self.assertIn("in the chain only as a last resort", text)
+        self.assertIn("i-1.0-8b", text)
+        self.assertNotIn("key-aaa-0123", text)
+        self.assertTrue(all(l.startswith("[pixin-chain] ") for l in text.splitlines()))
+
     # ---- quota: the live-log burn -------------------------------------------------------------------------
     def test_a_no_free_tier_429_is_that_models_failure_not_the_providers(self):
         self.add("g", models=["old-8b", "new-a-70b", "new-b-70b"], rate_limit=["new-a-70b", "new-b-70b"])  # "limit: 0"
@@ -600,7 +699,7 @@ class ApplyConfigTests(unittest.TestCase):
 
     def test_only_the_four_toolsets_on_every_platform(self):
         cfg = apply_config.build_config({}, None, PROVIDERS)
-        want = ["memory", "todo", "session_search", "clarify", "pixin"]
+        want = ["memory", "session_search", "clarify", "pixin"]
         self.assertEqual(sorted(cfg["platform_toolsets"]), sorted(apply_config.PLATFORMS))
         for plat, ts in cfg["platform_toolsets"].items():
             self.assertEqual(ts, want, plat)
@@ -709,7 +808,7 @@ class ApplyMainTests(unittest.TestCase):
         self.assertEqual(apply_config.main(), 0)
         cfg = yaml.safe_load(open(apply_config.CONFIG_PATH))
         self.assertNotIn("big_example", cfg)
-        self.assertEqual(cfg["platform_toolsets"]["cli"], ["memory", "todo", "session_search", "clarify", "pixin"])
+        self.assertEqual(cfg["platform_toolsets"]["cli"], ["memory", "session_search", "clarify", "pixin"])
         self.assertEqual(cfg["_config_version"], apply_config.agent_config_version())
         self.assertEqual(stat.S_IMODE(os.stat(apply_config.SOUL_DEST).st_mode), 0o444)
         self.assertEqual(open(apply_config.SOUL_DEST).read(), read("pixin/SOUL.md"))
@@ -731,7 +830,7 @@ class ApplyMainTests(unittest.TestCase):
         yaml.safe_dump(cfg, open(apply_config.CONFIG_PATH, "w"))
         apply_config.main(["--if-drift"])
         fixed = yaml.safe_load(open(apply_config.CONFIG_PATH))
-        self.assertEqual(fixed["platform_toolsets"]["cli"], ["memory", "todo", "session_search", "clarify", "pixin"])
+        self.assertEqual(fixed["platform_toolsets"]["cli"], ["memory", "session_search", "clarify", "pixin"])
         self.assertEqual(list(fixed["mcp_servers"]), ["pixin"])
         self.assertEqual(fixed["_config_version"], apply_config.agent_config_version())
 
@@ -779,11 +878,11 @@ class SoulTests(unittest.TestCase):
 
     def test_tool_list_in_soul_matches_the_config(self):
         low = self.text.lower()
-        for word in ("memory", "to-do list", "searching past conversations", "clarifying question"):
+        for word in ("memory", "searching past conversations", "clarifying question"):
             self.assertIn(word, low)
         for tool in apply_config.PIXIN_MCP_TOOLS:
             self.assertIn(tool, low)
-        self.assertIn("nine, no others", low)
+        self.assertIn("eight, no others", low)
         for word in ("no web access", "no files", "no terminal", "no code execution"):
             self.assertIn(word, low)
 

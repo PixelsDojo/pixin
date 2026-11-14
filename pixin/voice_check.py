@@ -86,7 +86,19 @@ class RateLimited(Exception):
 
 
 class CouldNotAsk(Exception):
-    pass
+    """This model could not be asked this question. stop_provider=True ONLY for a real daily-limit answer or a budget stop:
+    nothing else (a 400, a bad answer, a timeout, a per-minute limit) may stop a provider for the day."""
+
+    def __init__(self, message, stop_provider=False):
+        super().__init__(message)
+        self.stop_provider = stop_provider
+
+
+class BadToolCall(Exception):
+    """HTTP 400 "tool call validation failed ... which was not in request.tools": the model invented a tool name."""
+
+
+BAD_TOOL_RE = re.compile(r"tool call validation failed|not in request\.tools|tool_use_failed|attempted to call tool", re.I)
 
 
 DAILY_RE = re.compile(r"per[- ]day|daily|\bTPD\b|\bRPD\b|current quota|billing", re.I)
@@ -142,6 +154,8 @@ def chat(info, model, messages, timeout=60):
         if err.code == 429:
             kind = "daily" if DAILY_RE.search(detail) and not re.search(r"per[- ]minute|\bT?PM\b", detail, re.I) else "minute"
             raise RateLimited(kind, retry_wait(err.headers, detail), detail[:200])
+        if err.code == 400 and BAD_TOOL_RE.search(detail):
+            raise BadToolCall(detail[:200])
         raise CouldNotAsk("provider answered HTTP %d: %s" % (err.code, detail[:160]))
     except (urllib.error.URLError, OSError) as err:
         raise CouldNotAsk("provider unreachable: %s" % str(getattr(err, "reason", err)).replace(info["key"], "[key]"))
@@ -198,20 +212,30 @@ def call_model(info, model, messages, pacer, ledger_key, sleep=time.sleep):
         retries = max(0, int(os.environ.get("PIXIN_VOICE_MAX_RETRIES", MAX_RETRIES)))
     except ValueError:
         retries = MAX_RETRIES
-    for attempt in range(retries + 1):
+    waits = bad_tool_tries = 0
+    while True:
         if ledger_key and probe_models.ledger_used(ledger_key) >= daily_budget():
-            raise CouldNotAsk("call budget used up (daily limit of %d voice-check calls for this provider reached; resets at 00:00 UTC)" % daily_budget())
+            raise CouldNotAsk("call budget used up (daily limit of %d voice-check calls for this provider reached; resets at 00:00 UTC)" % daily_budget(), stop_provider=True)
         pacer.before(est_tokens(messages))
         try:
             data, headers = chat(info, model, messages)
         except RateLimited as lim:
             if lim.kind == "daily":
-                raise CouldNotAsk("the provider's DAILY limit is reached (%s); nothing more today" % lim.detail[:120])
-            if attempt >= retries:
+                raise CouldNotAsk("the provider's DAILY limit is reached (%s); nothing more today" % lim.detail[:120], stop_provider=True)
+            if waits >= retries:
                 raise CouldNotAsk("still rate limited per minute after %d waits (%s)" % (retries, lim.detail[:120]))
+            waits += 1
             wait = min(max((lim.wait if lim.wait is not None else 20.0) + 1.0, min_wait()), MAX_WAIT)
-            print("        (per-minute limit hit: waiting %.0fs for the reset, then asking again; wait %d of %d)" % (wait, attempt + 1, retries), flush=True)
+            print("        (per-minute limit hit: waiting %.0fs for the reset, then asking again; wait %d of %d)" % (wait, waits, retries), flush=True)
             sleep(wait)
+            continue
+        except BadToolCall as bad:
+            if ledger_key:
+                probe_models.ledger_add(ledger_key)
+            if bad_tool_tries >= 1:                  # asked again once: still an invented tool name -> next model; the provider is NOT stopped
+                raise CouldNotAsk("the model invented a tool name twice (HTTP 400: %s)" % str(bad)[:110])
+            bad_tool_tries += 1
+            print("        (the model invented a tool name, HTTP 400: %s; asking the same question once more)" % str(bad)[:110], flush=True)
             continue
         except CouldNotAsk:
             if ledger_key:
@@ -221,7 +245,6 @@ def call_model(info, model, messages, pacer, ledger_key, sleep=time.sleep):
             probe_models.ledger_add(ledger_key)
         pacer.after(headers)
         return data
-    raise CouldNotAsk("rate limited")
 
 
 def ask(info, model, system, question, client, budget, ledger_key=None, pacer=None, sleep=time.sleep):
@@ -299,7 +322,7 @@ def run_questions(models, client, budget, dry=False, fall_back=True, sleep=time.
     passed = failed = unasked = 0
     used_total = 0
     pacer = Pacer(sleep)
-    dead = set()                                    # providers that said "daily limit" or ran out of budget: not asked again
+    dead, dead_why = set(), {}                      # providers that said "daily limit" or ran out of budget: not asked again
     for label, question, check in CHECKS:
         if dry:
             print("  (dry run) %s: %s" % (label, question))
@@ -311,14 +334,15 @@ def run_questions(models, client, budget, dry=False, fall_back=True, sleep=time.
                 why.append(problem)
                 continue
             if provider in dead:
-                why.append("%s/%s: stopped earlier today (limit or budget)" % (provider, model))
+                why.append("%s/%s: not asked again today because: %s" % (provider, model, dead_why.get(provider, "limit or budget")))
                 continue
             try:
                 reply, called, used = ask(info, model, system, question, client, budget - used_total, ledger_key="voice:" + provider, pacer=pacer, sleep=sleep)
             except CouldNotAsk as err:
                 why.append("%s/%s: %s" % (provider, model, err))
-                if "daily" in str(err).lower() or "budget used up" in str(err):
+                if err.stop_provider:                    # only a real daily limit or a budget stop ends a provider for the day
                     dead.add(provider)
+                    dead_why[provider] = str(err)
                 continue
             used_total += used
             answer = (reply, called, provider, model)

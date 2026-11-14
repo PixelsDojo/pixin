@@ -25,6 +25,8 @@ if [ ! -s "$PIXIN_DATA_DIR/models.json" ]; then
 fi
 
 "$PY" /opt/pixin/apply_config.py || echo "[pixin] WARNING: apply_config failed; Hermes keeps its current config"
+# Which models Pixin answers with, and why each other provider is out (no network, no calls)
+s6-setuidgid hermes "$PY" /opt/pixin/chain_report.py || true
 # Self-check: what this container really contains and what it runs. If a log shows "Syncing bundled skills" or
 # "service dashboard: starting" (the agent's own startup) after the boot banner, this line says whether they are possible.
 echo "[pixin] self-check: bundled-skills-folder=$([ -d /opt/hermes/skills ] && echo PRESENT || echo absent)" \

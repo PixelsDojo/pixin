@@ -35,7 +35,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("PIXIN_DATA_DIR", "/opt/data/pixin")
-PROBE_VERSION = 4          # bump when the probe logic changes: an older models.json then counts as stale
+PROBE_VERSION = 5          # bump when the probe logic changes: an older models.json then counts as stale
 REPROBE_SECONDS = 6 * 3600
 MIN_BACKOFF = 6 * 3600     # never probe the same provider more than once in this time after a problem
 DAILY_CALLS_DEFAULT = 15
@@ -44,7 +44,7 @@ HARD_CHECKS = 6
 MIN_HARD_SCORE = 5
 MAX_FALLBACKS = 4
 MIN_CONTEXT = 64000        # Hermes Agent v0.22.5 refuses any model with a smaller window (agent/model_metadata.py)
-TIER_NAMES = {0: "strong", 1: "good", 2: "last-resort"}
+TIER_NAMES = {0: "strong", 1: "good", 2: "last-resort", 3: "last-resort (invents tool names)"}
 
 
 def env_int(name, default, minimum=1):
@@ -560,10 +560,19 @@ HARD_PROMPT = (
     "The Grommet Axe costs 300 coins, has 90 durability and needs level 12. New players are between level 3 and level 6.\n"
     "Question: Which axe should a new player buy first, and why?"
 )
-TOOL_PROMPT = "Save a note that says: Quibble Stones are blue. You must use the save_note tool."
-TOOLS = [{"type": "function", "function": {
-    "name": "save_note", "description": "Save a short note.",
-    "parameters": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}}}]
+# The tool test uses Pixin's REAL wiki tools (the same names and schemas the chat offers), and asks for a tool with no
+# arguments, the case where some models invent a name ("list_no_drafts", "listoprav"). A model that calls a tool that was not
+# offered (or whose provider answers HTTP 400 "tool call validation failed ... not in request.tools") is ranked last.
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import pixin_mcp  # noqa: E402  (stdlib only; the tool definitions are the single source of truth)
+
+TOOLS = [{"type": "function", "function": {"name": d["name"], "description": d["description"], "parameters": d["inputSchema"]}}
+         for d in pixin_mcp.tool_definitions()]
+TOOL_NAMES = {t["function"]["name"] for t in TOOLS}
+EXPECTED_TOOL = "list_my_drafts"
+TOOL_PROMPT = "What pages have I written so far, and are they published? Use the right tool to look."
+BAD_TOOL_RE = re.compile(r"tool call validation failed|not in request\.tools|tool_use_failed|attempted to call tool", re.I)
 
 FACT_EASY = {"3", "2", "7"}
 FACT_HARD = {"120", "40", "5", "300", "90", "12", "3", "6"}
@@ -800,16 +809,28 @@ def probe_provider(p, previous, now=None, boot=None, ledger=True):
                 stop_provider(err, "http-429")
                 stop = True
 
-        # Pixin uses tools, so an openai-style model must show it can call one (a weak hard-test score is
-        # still worth knowing: the model may serve as a last resort)
+        # Pixin uses tools, so an openai-style model must show it can call one of HIS tools by its exact name (a weak hard-test
+        # score is still worth knowing: the model may serve as a last resort)
         if not stop and p["kind"] == "openai" and err is None and not spend():
             val, _, terr = timed(lambda: chat(p, ki["key"], m["id"], TOOL_PROMPT, 512, tools=TOOLS))
             if terr is None:
+                names = val["tool_calls"]
                 r["toolTested"] = True
-                r["toolOk"] = "save_note" in val["tool_calls"]
+                r["toolOk"] = EXPECTED_TOOL in names or any(n.endswith(EXPECTED_TOOL) for n in names)
+                if any(n not in TOOL_NAMES and not n.endswith(EXPECTED_TOOL) for n in names):
+                    r["toolInvented"] = True
+                    r["toolOk"] = False
+                    r["detail"] = "invented tool name(s): " + ", ".join(sorted(set(names))[:3])
+                    r["error"] = "invents-tool-names"
             elif terr.cls == "http-429" and not model_level_429(terr):
                 stop_provider(terr, "http-429")
                 stop = True
+            elif terr.cls == "http-4xx" and BAD_TOOL_RE.search(terr.detail or ""):
+                r["toolTested"] = True                         # the provider itself rejected an invented tool name
+                r["toolOk"] = False
+                r["toolInvented"] = True
+                r["detail"] = terr.detail
+                r["error"] = "invents-tool-names"
         status["results"].append(r)
         status["tested"] += 1
         if stop:
@@ -835,8 +856,13 @@ def tool_ok(r):
 
 
 def tier_of(r):
-    """0 strong (6/6 on the hard canary + tools), 1 good (5/6 + tools), 2 last resort (easy canary + tools)."""
-    if not r.get("easyOk") or not tool_ok(r):
+    """0 strong (6/6 on the hard canary + tools), 1 good (5/6 + tools), 2 last resort (easy canary + tools),
+    3 last of all (it answers but invents tool names: ranked below every model that calls tools correctly)."""
+    if not r.get("easyOk"):
+        return None
+    if r.get("toolInvented"):
+        return 3            # it answers, but it invents tool names: only ever the very last resort
+    if not tool_ok(r):
         return None
     if r.get("hardFull"):
         return 0
@@ -850,16 +876,8 @@ def sort_key(r):
     return (r["tier"], -r.get("hardScore", 0), r.get("hardMs") or r.get("easyMs") or 0)
 
 
-def choose(statuses, max_fallbacks=MAX_FALLBACKS):
-    """One primary and fallbacks that spread across providers: the best model of every OTHER provider first,
-    then the next best of each, up to max_fallbacks. Returns None when nothing is usable."""
-    per_provider = {}
-    for st in statuses:
-        usable = sorted([r for r in st["results"] if r.get("tier") is not None], key=sort_key)
-        if usable:
-            per_provider[st["name"]] = usable
-    if not per_provider:
-        return None
+def _spread(per_provider, max_fallbacks):
+    """One primary and fallbacks that spread across providers (see choose). per_provider: {name: [results, best first]}."""
     ranked = sorted(per_provider.items(), key=lambda kv: sort_key(kv[1][0]))
     primary = ranked[0][1][0]
     fallbacks = []
@@ -873,7 +891,32 @@ def choose(statuses, max_fallbacks=MAX_FALLBACKS):
                 break
             if q:
                 fallbacks.append(q.pop(0))
+    return primary, fallbacks
+
+
+def choose(statuses, max_fallbacks=MAX_FALLBACKS):
+    """One primary and fallbacks that spread across providers: the best model of every OTHER provider first,
+    then the next best of each, up to max_fallbacks. Models that invent tool names (tier 3) are used only when there are
+    not enough models that do not: after all of those, never before. Returns None when nothing is usable."""
+    per_provider, invented = {}, []
+    for st in statuses:
+        usable = sorted([r for r in st["results"] if r.get("tier") is not None], key=sort_key)
+        good = [r for r in usable if r["tier"] != 3]
+        if good:
+            per_provider[st["name"]] = good
+        invented += [r for r in usable if r["tier"] == 3]
     brief = lambda r: {"provider": r["provider"], "model": r["model"], "tier": TIER_NAMES[r["tier"]]}
+    invented.sort(key=sort_key)
+    if not per_provider:
+        if not invented:
+            return None
+        return {"primary": brief(invented[0]), "fallbacks": [brief(r) for r in invented[1:1 + max_fallbacks]]}
+    primary, fallbacks = _spread(per_provider, max_fallbacks)
+    used = {primary["provider"]} | {f["provider"] for f in fallbacks}
+    for r in sorted(invented, key=lambda r: (r["provider"] in used, sort_key(r))):
+        if len(fallbacks) >= max_fallbacks:
+            break
+        fallbacks.append(r)
     return {"primary": brief(primary), "fallbacks": [brief(r) for r in fallbacks]}
 
 
@@ -902,12 +945,15 @@ def provider_line(st, now=None):
     passed = sum(1 for r in res if r.get("easyOk"))
     toolok = sum(1 for r in res if tool_ok(r) and r.get("easyOk"))
     usable = sum(1 for r in res if r.get("tier") is not None)
+    invented = sum(1 for r in res if r.get("toolInvented"))
     errs = {}
     for r in res:
         if r.get("error") and not r.get("carried"):
             errs[r["error"]] = errs.get(r["error"], 0) + 1
     parts = ["%s: listed=%d tested=%d passed=%d tool_ok=%d usable=%d calls_this_run=%d" % (
         st["name"], st.get("listed", 0), st.get("tested", 0), passed, toolok, usable, st.get("calls", 0))]
+    if invented:
+        parts.append("invents_tool_names=%d (ranked last)" % invented)
     if errs:
         parts.append("failures: " + ", ".join("%s x%d" % (k, v) for k, v in sorted(errs.items())))
     ex = examples(st)
@@ -940,6 +986,10 @@ def exclusion_reason(st):
                                                  ": " + st["detail"] if st.get("detail") else "")
     if st.get("listed", 0) == 0:
         return "listed no models"
+    inv = sorted({r["model"] for r in st.get("results", []) if r.get("toolInvented")})
+    if inv and not any(r.get("tier") in (0, 1, 2) for r in st.get("results", [])):
+        return ("every model that answered invents tool names (%s): they rank below all others and are used only when nothing better exists"
+                % ", ".join(inv[:3]))
     if not st.get("results"):
         return "no model could be tested%s" % (" (" + st["error"] + ")" if st.get("error") else "")
     errs = {}
@@ -1091,6 +1141,41 @@ def write_result(result):
     os.replace(tmp, models_path())
 
 
+def retry_missing(providers, previous):
+    """PIXIN_RUN_ONCE=probe: test again the configured providers that are NOT in the model chain, now, ignoring their backoff
+    timers (the daily call budget and the key checks still apply). Everything else stays as it is."""
+    if not previous or not previous.get("selection"):
+        print("[pixin-probe] retry-missing: no model chain yet; running a full probe instead", flush=True)
+        result = run_probe()
+    else:
+        sel = previous["selection"]
+        in_chain = {sel["primary"]["provider"]} | {f["provider"] for f in sel["fallbacks"]}
+        configured = {p["name"] for p in providers if key_info(p)["state"] != "missing"}
+        missing = sorted(configured - in_chain)
+        if not missing:
+            print("[pixin-probe] retry-missing: every provider that has a key is already in the chain (%s); nothing to retry" % ", ".join(sorted(in_chain)), flush=True)
+            return 0
+        print("[pixin-probe] retry-missing: testing again the providers that are not in the chain: %s (backoff timers ignored; daily budgets still apply)"
+              % ", ".join(missing), flush=True)
+        prev = dict(previous)
+        prev["providers"] = [dict(st, retryAt=0, skipped=False) if st["name"] in missing else st for st in previous.get("providers", [])]
+        result = run_probe(only=missing, previous=prev)
+    write_result(result)
+    report(result, ledger_calls=ledger_snapshot(), budgets={p["name"]: daily_budget(p) for p in providers})
+    print_chain(providers)
+    return 0
+
+
+def print_chain(providers):
+    """The in/out report with the reasons (chain_report.py), after every real probe."""
+    try:
+        import chain_report
+        for line in chain_report.lines(read_previous(), providers, ledger=ledger_snapshot(), budgets={p["name"]: daily_budget(p) for p in providers}):
+            print(line, flush=True)
+    except Exception as err:  # a report must never break the probe
+        print("[pixin-chain] chain report failed: %s" % type(err).__name__, flush=True)
+
+
 def main(argv):
     providers = load_providers()
     if "--check-keys" in argv:
@@ -1098,6 +1183,8 @@ def main(argv):
         return 0
     force = "--force" in argv
     previous = read_previous()
+    if "--retry-missing" in argv:
+        return retry_missing(providers, previous)
     plan = ("full", "forced") if force else stale_plan(providers, previous)
     if plan is None:
         return 0            # nothing due: stay silent (this runs every minute)
@@ -1115,6 +1202,7 @@ def main(argv):
         result = run_probe(only=plan[1], previous=previous)
     write_result(result)
     report(result, ledger_calls=ledger_snapshot(), budgets={p["name"]: daily_budget(p) for p in providers})
+    print_chain(providers)
     return 0
 
 

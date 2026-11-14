@@ -6,6 +6,8 @@ For when there is no shell (the WebUI terminal is off by design). Set the variab
   voice_check        the voice check on the model Pixin uses now (about 10-20 free-tier calls)
   voice_check_all    the voice check on the primary and every fallback model
   coverage           the wiki coverage map: reads the wiki through the door, saves ONE draft ("Pixin: wiki coverage map")
+  chain              which models Pixin answers with and WHY every other provider is out (no calls at all)
+  probe              test again, now, the providers that are not in the chain (backoff timers ignored; daily budgets apply)
 
 Railway redeploys when a variable changes; at that boot the job runs once, every output line is printed to the deploy log
 with the prefix "[pixin-run-once]", and a marker file (PIXIN_DATA_DIR/run-once.json) is written BEFORE the job starts. The same
@@ -34,9 +36,14 @@ PREFIX = "[pixin-run-once] "
 JOB_TIMEOUT = 20 * 60
 
 JOBS = {
-    "voice_check": [os.path.join(HERE, "voice_check.py")],
-    "voice_check_all": [os.path.join(HERE, "voice_check.py"), "--all"],
-    "coverage": [os.path.join(HERE, "wiki_coverage.py"), "--save"],
+    "voice_check": [[os.path.join(HERE, "voice_check.py")]],
+    "voice_check_all": [[os.path.join(HERE, "voice_check.py"), "--all"]],
+    "coverage": [[os.path.join(HERE, "wiki_coverage.py"), "--save"]],
+    # no calls at all: which models Pixin uses and WHY every other provider is out
+    "chain": [[os.path.join(HERE, "chain_report.py")]],
+    # test again, now, the providers that are not in the chain (their backoff timers are ignored; daily budgets still apply);
+    # the config follows within a minute (the probe service applies it), then the chain is printed
+    "probe": [[os.path.join(HERE, "probe_models.py"), "--retry-missing"], [os.path.join(HERE, "chain_report.py")]],
 }
 
 
@@ -80,30 +87,34 @@ def say(line):
 
 
 def run_job(job, timeout=JOB_TIMEOUT):
-    """Runs the job, prints every output line with the prefix, returns (exit code, last lines)."""
-    cmd = [PY] + JOBS[job]
+    """Runs the job's command(s) one after the other, prints every output line with the prefix, returns (exit code, last lines).
+    The exit code is the first non-zero one, else 0."""
     env = dict(os.environ, PYTHONUNBUFFERED="1")
-    last = []
-    try:
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
-    except OSError as err:
-        say("could not start the job: %s" % err)
-        return 127, []
+    last, result = [], 0
     deadline = time.time() + timeout
-    try:
-        for line in proc.stdout:
-            line = line.rstrip("\n")
-            say("  " + line)
-            last.append(line)
-            last = last[-6:]
-            if time.time() > deadline:
-                proc.kill()
-                say("stopped: the job ran for more than %d minutes" % (timeout // 60))
-                return 124, last
-        return proc.wait(timeout=30), last
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        return 124, last
+    for args in JOBS[job]:
+        try:
+            proc = subprocess.Popen([PY] + args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+        except OSError as err:
+            say("could not start the job: %s" % err)
+            return 127, last
+        try:
+            for line in proc.stdout:
+                line = line.rstrip("\n")
+                say("  " + line)
+                last.append(line)
+                last = last[-6:]
+                if time.time() > deadline:
+                    proc.kill()
+                    say("stopped: the job ran for more than %d minutes" % (timeout // 60))
+                    return 124, last
+            code = proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            return 124, last
+        if code and not result:
+            result = code
+    return result, last
 
 
 def main(env=None, runner=run_job, marker_path=None, now=time.time):

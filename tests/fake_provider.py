@@ -14,6 +14,11 @@ Each server has its OWN configuration (so several can run in one process or one 
   block_ua      refuse (403 "error code: 1010", like Cloudflare) any client whose User-Agent starts with this
   empty       model ids that answer with empty content (a reasoning model that ran out of tokens)
   fail_flag   path: while this file exists, every chat request answers a Groq-style tokens-per-minute 429 (with Retry-After)
+  invent      model ids that, asked to look at the owner's drafts with tools offered, call a tool that was not offered
+              ("list_no_drafts", HTTP 200)
+  invent400   model ids for which the same request is refused the way Groq does it: HTTP 400 "tool call validation failed ..."
+  bad_tool_flag  path: while this file exists, every chat request that offers tools answers Groq's HTTP 400 "tool call validation
+              failed: attempted to call tool 'list_no_drafts' which was not in request.tools" (a model that invents tool names)
   tpm_after   (a Groq-like per-minute window) answer that same 429 once more than this many estimated input tokens were
               sent within the last 60 seconds (voice-check pacing tests)
   openrouter  list models the way OpenRouter does (":free" ids with zero price, plus paid ids)
@@ -163,6 +168,10 @@ def make_handler(cfg):
             tool_texts = [m.get("content") if isinstance(m.get("content"), str) else json.dumps(m.get("content")) for m in msgs if m.get("role") == "tool"]
             system = " ".join(m.get("content") if isinstance(m.get("content"), str) else json.dumps(m.get("content"))
                               for m in msgs if m.get("role") == "system")
+            bad_tool = bool(cfg["bad_tool_flag"] and os.path.exists(cfg["bad_tool_flag"]) and body.get("tools"))
+            drafts_q = any(t and t.endswith("list_my_drafts") for t in tools) and "pages have i written" in last.lower()
+            if drafts_q and model in cfg["invent400"]:
+                bad_tool = True
             tpm_blocked = False
             if cfg["fail_flag"] and os.path.exists(cfg["fail_flag"]):
                 tpm_blocked = True
@@ -181,7 +190,7 @@ def make_handler(cfg):
                         "server": cfg["name"], "model": model, "tools": tools, "last_user": last[:200],
                         "soul_in_system": "never expose a secret" in system.lower(),
                         "system_chars": len(system), "body_chars": len(raw_body), "tools_chars": len(json.dumps(body.get("tools") or [])),
-                        "status": 429 if tpm_blocked else 200, "tool_result_chars": [len(t) for t in tool_texts],
+                        "status": 429 if tpm_blocked else (400 if bad_tool else 200), "tool_result_chars": [len(t) for t in tool_texts],
                         "last_tool_text": (tool_texts[-1][:2000] if tool_texts else ""),
                         "skills_in_system": "available_skills" in system.lower() or "skill_view" in system.lower(),
                     }) + "\n")
@@ -192,6 +201,10 @@ def make_handler(cfg):
                     json.dump(body.get("tools") or [], fh)
             if cfg["delay"]:
                 time.sleep(cfg["delay"])
+            if bad_tool:
+                return self._json(400, {"error": {"message": "tool call validation failed: attempted to call tool 'list_no_drafts' which was not in request.tools",
+                                                  "type": "invalid_request_error", "code": "tool_use_failed",
+                                                  "failed_generation": "<function=list_no_drafts>{}</function>"}})
             if tpm_blocked:
                 return self._json(429, {"error": {"message": "Rate limit reached for model %s in organization org_gate on tokens per minute (TPM): Limit 7000, Used 4900, "
                                                     "Requested 2100. Please try again in %ss." % (model, cfg["retry_after"]), "type": "tokens", "code": "rate_limit_exceeded"}},
@@ -210,6 +223,12 @@ def make_handler(cfg):
                 message = {"role": "assistant", "content": scripted_text}
             elif model in cfg["empty"]:
                 message = {"role": "assistant", "content": ""}
+            elif drafts_q:
+                real = next(t for t in tools if t and t.endswith("list_my_drafts"))
+                message = {"role": "assistant", "content": None, "tool_calls": [{
+                    "id": "call_drafts", "type": "function",
+                    "function": {"name": "list_no_drafts" if model in cfg["invent"] else real, "arguments": "{}"}}]}
+                finish = "tool_calls"
             elif "save_note" in tools and "save_note tool" in last:
                 message = {"role": "assistant", "content": None, "tool_calls": [{
                     "id": "call_1", "type": "function",
@@ -238,12 +257,12 @@ def make_handler(cfg):
 def serve(port=0, key="", models=("fake-large-70b", "fake-small-8b"), log="", name="fake", delay=0.0,
           rate_limit=(), empty=(), openrouter=False, system_dump="",
           rate_limit_detail="quota exceeded for this model, limit: 0", model_errors=None, list_error=None, block_ua="",
-          fail_flag="", tpm_after=0, retry_after=18):
+          fail_flag="", tpm_after=0, retry_after=18, bad_tool_flag="", invent=(), invent400=()):
     cfg = {"key": key, "models": list(models), "log": log, "name": name, "delay": float(delay),
            "rate_limit": set(rate_limit), "empty": set(empty), "openrouter": bool(openrouter),
            "system_dump": system_dump, "rate_limit_detail": rate_limit_detail,
            "model_errors": dict(model_errors or {}), "list_error": list_error, "block_ua": block_ua,
-           "fail_flag": fail_flag, "tpm_after": int(tpm_after or 0), "retry_after": retry_after, "window": [], "lock": threading.Lock()}
+           "fail_flag": fail_flag, "bad_tool_flag": bad_tool_flag, "invent": set(invent), "invent400": set(invent400), "tpm_after": int(tpm_after or 0), "retry_after": retry_after, "window": [], "lock": threading.Lock()}
     return ThreadingHTTPServer(("0.0.0.0", port), make_handler(cfg))
 
 
@@ -259,4 +278,4 @@ if __name__ == "__main__":
           rate_limit=split(e("FAKE_429_MODELS")), empty=split(e("FAKE_EMPTY_MODELS")),
           openrouter=e("FAKE_OPENROUTER") == "1", system_dump=e("FAKE_SYSTEM_DUMP", ""),
           rate_limit_detail=e("FAKE_429_DETAIL", "quota exceeded for this model, limit: 0"),
-          block_ua=e("FAKE_BLOCK_UA", ""), fail_flag=e("FAKE_429_FLAG", ""), tpm_after=int(e("FAKE_TPM_AFTER", "0")), retry_after=int(e("FAKE_RETRY_AFTER", "18"))).serve_forever()
+          block_ua=e("FAKE_BLOCK_UA", ""), fail_flag=e("FAKE_429_FLAG", ""), bad_tool_flag=e("FAKE_BADTOOL_FLAG", ""), invent=split(e("FAKE_INVENT_MODELS")), invent400=split(e("FAKE_INVENT400_MODELS")), tpm_after=int(e("FAKE_TPM_AFTER", "0")), retry_after=int(e("FAKE_RETRY_AFTER", "18"))).serve_forever()

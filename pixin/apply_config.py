@@ -32,9 +32,9 @@ FALLBACK_CONFIG_VERSION = 51  # Hermes Agent v0.22.5; the real value is read fro
 PIXIN_SKILLS_DIR = "/opt/pixin/skills"  # Pixin's own skills (read-only, in the image); none yet
 
 # The only tools Pixin has. Names are Hermes Agent v0.22.5 toolset names. The four built-in ones, plus "pixin":
-# his own wiki tools (one MCP server, below). The model sees exactly nine tools: clarify, memory, session_search,
-# todo (the four built-in) and the five wiki tools.
-BASE_TOOLSETS = ["memory", "todo", "session_search", "clarify"]
+# his own wiki tools (one MCP server, below). The model sees exactly eight tools: clarify, memory, session_search
+# (the three built-in ones; "todo" was dropped to save about 340 tokens on every call) and the five wiki tools.
+BASE_TOOLSETS = ["memory", "session_search", "clarify"]
 PIXIN_TOOLSETS = BASE_TOOLSETS + ["pixin"]
 PIXIN_MCP_SERVER = "pixin"
 PIXIN_MCP_COMMAND = "/opt/hermes/.venv/bin/python"

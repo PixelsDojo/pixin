@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Prints, in words, which models Pixin answers with and WHY every other provider is not in the chain. No network, no calls.
+
+  /opt/hermes/.venv/bin/python /opt/pixin/chain_report.py
+
+Printed at every boot, after every real probe, and by PIXIN_RUN_ONCE=chain. Every line starts with "[pixin-chain]".
+Reads PIXIN_DATA_DIR/models.json (written by probe_models.py) and the providers list; never prints a key.
+"""
+import json
+import os
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import probe_models as pm  # noqa: E402
+
+P = "[pixin-chain] "
+
+
+def describe_model(r):
+    """One model's result in words: why it is usable, or why it was not."""
+    name = r.get("model", "?")
+    bits = []
+    if r.get("error") == "not-served":
+        return "%s: not served for this key (%s)" % (name, r.get("detail") or "the provider refused it")
+    if r.get("error") and not r.get("easyOk") and r.get("error") != "wrong-answer":
+        return "%s: no answer (%s%s)" % (name, r["error"], ": " + r["detail"] if r.get("detail") else "")
+    if not r.get("easyOk"):
+        return "%s: answered the easy canary wrongly" % name
+    bits.append("easy ok")
+    if r.get("hardTested"):
+        bits.append("hard %s/6" % r.get("hardScore", "?"))
+    elif r.get("error") not in (None, "wrong-answer"):
+        bits.append("hard test: %s" % r["error"])
+    if r.get("toolInvented"):
+        bits.append("INVENTS TOOL NAMES%s (ranked last)" % (" (" + r["detail"] + ")" if r.get("detail") else ""))
+    elif r.get("toolTested") and not r.get("toolOk"):
+        bits.append("tool call: did not call the right tool")
+    elif r.get("toolOk"):
+        bits.append("tools ok")
+    elif r.get("kind") == "gemini":
+        bits.append("tools: taken as ok (the agent's own path)")
+    else:
+        bits.append("tools: not tested yet")
+    tier = pm.tier_of(r)
+    bits.append("-> " + (pm.TIER_NAMES[tier] if tier is not None else "not usable"))
+    return "%s: %s" % (name, ", ".join(bits))
+
+
+def lines(models, providers, now=None, ledger=None, budgets=None):
+    now = now or time.time()
+    out = [P + "===== which models Pixin answers with, and why the others are out ====="]
+    sel = (models or {}).get("selection") if isinstance(models, dict) else None
+    by_name = {st["name"]: st for st in (models or {}).get("providers", [])} if isinstance(models, dict) else {}
+    if not models:
+        out.append(P + "no models.json yet: the model probe has not finished (first boot probes within 2 minutes)")
+    chain = ([sel["primary"]] + list(sel.get("fallbacks") or [])) if sel else []
+    for i, c in enumerate(chain):
+        out.append(P + "%s %s/%s (%s)" % ("PRIMARY " if i == 0 else "fallback %d" % i, c["provider"], c["model"], c["tier"]))
+    if not chain:
+        out.append(P + "NO MODEL: nothing usable yet (see the reasons below)")
+    in_chain = {c["provider"] for c in chain}
+    probed = (models or {}).get("probed_at") if isinstance(models, dict) else None
+    if probed:
+        out.append(P + "last full probe: %s (the probe re-tests every 6 hours, when the keys change, or when a retry time is reached)" % pm.utc(probed))
+    for p in providers:
+        st = by_name.get(p["name"])
+        calls = ""
+        if ledger is not None:
+            calls = " | probe calls today %d/%d" % (ledger.get(p["name"], 0), (budgets or {}).get(p["name"], pm.DAILY_CALLS_DEFAULT))
+        if p["name"] in in_chain:
+            out.append(P + "IN  %s%s" % (p["name"], calls))
+            continue
+        if st is None:
+            ki = pm.key_info(p)
+            if ki["state"] == "missing":
+                out.append(P + "OUT %s: no key set (%s)" % (p["name"], ki["msg"]))
+            else:
+                out.append(P + "OUT %s: has a key but has not been probed yet" % p["name"])
+            continue
+        reason = pm.exclusion_reason(st)
+        retry = ""
+        if st.get("retryAt") and st["retryAt"] > now:
+            retry = " | next automatic try not before %s (PIXIN_RUN_ONCE=probe tries now)" % pm.utc(st["retryAt"])
+        elif st.get("keyState") == "ok":
+            retry = " | next automatic try: the next 6-hourly pass (PIXIN_RUN_ONCE=probe tries now)"
+        out.append(P + "OUT %s: %s%s%s" % (p["name"], reason, retry, calls))
+        results = [r for r in st.get("results", [])]
+        for r in results[:4]:
+            out.append(P + "      " + describe_model(r))
+        if len(results) > 4:
+            out.append(P + "      ... and %d more tested models" % (len(results) - 4))
+    for st in by_name.values():                          # models of providers that ARE in the chain but were not chosen
+        if st["name"] in in_chain:
+            bad = [r for r in st.get("results", []) if r.get("tier") is None or r.get("tier") == 3]
+            chosen = {(c["provider"], c["model"]) for c in chain}
+            for r in bad[:3]:
+                tag = "in the chain only as a last resort" if (st["name"], r.get("model")) in chosen else "not in the chain"
+                out.append(P + "      (%s, %s) %s" % (st["name"], tag, describe_model(r)))
+    return out
+
+
+def read_ledger():
+    """Today's probe call counts, read-only (no lock, nothing written: this may run as root at boot)."""
+    try:
+        with open(pm.ledger_path(), "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    return dict(data.get("calls") or {}) if data.get("day") == pm.today_utc() else {}
+
+
+def main(argv=()):
+    providers = pm.load_providers()
+    models = pm.read_previous()
+    ledger, budgets = read_ledger(), {p["name"]: pm.daily_budget(p) for p in providers}
+    for line in lines(models, providers, ledger=ledger, budgets=budgets):
+        print(line, flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except Exception as err:  # never stop the container from starting
+        print(P + "chain report failed: %s" % type(err).__name__, flush=True)
+        sys.exit(0)

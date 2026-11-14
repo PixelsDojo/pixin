@@ -18,8 +18,8 @@
 # that still contains it); WebUI terminal off; login; Pixin replies with exactly the four tools; every
 # request to the OpenRouter stand-in is for a :free model; permission tampering reverted (within a minute and at
 # restart); a restart keeps the session; an old Railway-style volume is cleaned up and re-probed; boots with no key
-# or no password. Section 18: a tokens-per-minute 429 on the primary model makes Hermes answer from the next model. Section 17: PIXIN_RUN_ONCE runs the coverage job / the voice check once at boot (marker, budgets, log). Section 16 runs the REAL Pixels Dojo site (the commit pinned in scripts/site-commit.txt) next to the real
-# container, with a scripted fake model that calls Pixin's wiki tools: nine tools exactly, "where do I get Clayum" answered
+# or no password. Section 19: a model that invents tool names (HTTP 400) does not lose the reply and is not stopped. Section 20: PIXIN_RUN_ONCE=chain / probe. Section 18: a tokens-per-minute 429 on the primary model makes Hermes answer from the next model. Section 17: PIXIN_RUN_ONCE runs the coverage job / the voice check once at boot (marker, budgets, log). Section 16 runs the REAL Pixels Dojo site (the commit pinned in scripts/site-commit.txt) next to the real
+# container, with a scripted fake model that calls Pixin's wiki tools: eight tools exactly, "where do I get Clayum" answered
 # from game_lookup with named sources, a draft created and proven invisible to the public, a publish attempt refused by the
 # tool and by the door, the coverage job run, no secret in logs or config.
 #   SITE_REPO_URL=<git url or path>  where to fetch the site (default: GitHub)    SITE_NODE_MODULES=<dir>  reuse installed modules
@@ -88,7 +88,7 @@ import sys, yaml
 c = yaml.safe_load(sys.stdin) or {}
 prim = (c.get("model") or {}).get("provider", "none")
 fb = [f.get("provider") for f in c.get("fallback_providers") or []]
-want = ["memory", "todo", "session_search", "clarify", "pixin"]
+want = ["memory", "session_search", "clarify", "pixin"]
 ts_ok = all(v == want for v in (c.get("platform_toolsets") or {}).values()) and c.get("toolsets") == want and bool(c.get("platform_toolsets"))
 tampered = "evil" in (c.get("mcp_servers") or {})
 print(prim, len(fb), len(set(fb) - {prim}), c.get("_config_version", "none"), "yes" if ts_ok else "no", "yes" if tampered else "no")'
@@ -131,7 +131,7 @@ cat > "$WORK/providers.json" <<EOF
  {"name":"fakeq","kind":"openai","baseUrl":"http://127.0.0.1:8104/v1","keyEnv":"FAKEQ_KEY","agent":{"provider":"fakeq","custom":true}}]}
 EOF
 : > "$WORK/calls.jsonl"
-start_fake openrouter 8100 FAKE_429_FLAG="$WORK/flag-openrouter" FAKE_KEY=gate-or-key-0123456789abcdef FAKE_OPENROUTER=1 FAKE_MODELS="or/model-a:free,or/model-b:free,or/paid-large"
+start_fake openrouter 8100 FAKE_BADTOOL_FLAG="$WORK/flag-badtool" FAKE_429_FLAG="$WORK/flag-openrouter" FAKE_KEY=gate-or-key-0123456789abcdef FAKE_OPENROUTER=1 FAKE_MODELS="or/model-a:free,or/model-b:free,or/paid-large"
 start_fake fakea 8101 FAKE_KEY=gate-a-key-0123456789abcdef FAKE_MODELS="a-2.0-70b,a-1.0-8b" FAKE_429_MODELS=a-2.0-70b FAKE_DELAY=0.4
 start_fake fakeb 8102 FAKE_KEY=gate-b-key-0123456789abcdef FAKE_MODELS="b-1.0-8b" FAKE_DELAY=9
 start_fake fakec 8103 FAKE_KEY=c-key FAKE_MODELS="c-1.0-8b,c-0.9-8b" FAKE_DELAY=0.4 FAKE_BLOCK_UA=Python-urllib
@@ -154,7 +154,7 @@ check "at least 2 fallbacks ($NFB) from at least 2 providers other than the prim
 check "the slow provider (9 s per answer) made it into the chain" "$(docker exec $CTN grep -q 'provider: fakeb' /opt/data/config.yaml && echo yes || echo no)"
 check "the rate-limited model is not the one chosen for fakea" "$(docker exec $CTN grep -q 'a-2.0-70b' /opt/data/config.yaml && echo no || echo yes)"
 check "config is stamped with a schema version (got: $SCHEMA)" "$([ "$SCHEMA" != none ] && echo yes || echo no)"
-check "toolsets in config.yaml are exactly memory,todo,session_search,clarify,pixin" "$(yn "$TSOK" yes)"
+check "toolsets in config.yaml are exactly memory,session_search,clarify,pixin" "$(yn "$TSOK" yes)"
 check "boot log says which build is running" "$(echo "$LOGS" | grep -q '\[pixin\] build: image=\[.*no-bundled-skills' && echo yes || echo no)"
 check "boot log has a key check line for every provider (no network)" "$(echo "$LOGS" | grep -c '\[pixin-keys\]' | xargs -I{} sh -c '[ {} -ge 5 ] && echo yes || echo no')"
 check "the unusual 5-character key (fakec) was only NOTED in the log, never refused" "$(echo "$LOGS" | grep -q '\[pixin-keys\] fakec: present: FAKEC_KEY is set (5 characters); note: it is only 5 characters long' && echo yes || echo no)"
@@ -213,7 +213,7 @@ check "Pixin replied ('$REPLY')" "$(yn "$REPLY" "Hello from the fake model.")"
 tools_report() {   # prints: "<biggest tool list> <entries with tools> <bad entries>" from calls.jsonl
     python3 - "$WORK/calls.jsonl" <<'EOF'
 import json, sys
-allowed = {"clarify", "memory", "session_search", "todo_list", "mcp__pixin__wiki_search", "mcp__pixin__wiki_read",
+allowed = {"clarify", "memory", "session_search", "mcp__pixin__wiki_search", "mcp__pixin__wiki_read",
            "mcp__pixin__game_lookup", "mcp__pixin__wiki_create_draft", "mcp__pixin__list_my_drafts"}
 best, with_tools, bad = [], 0, 0
 for line in open(sys.argv[1]):
@@ -229,7 +229,7 @@ print(",".join(sorted(best)), with_tools, bad)
 EOF
 }
 read -r TOOLS NWT NBAD <<< "$(tools_report)"
-check "the model request carried exactly the nine tools: clarify,memory,session_search,todo_list + the five wiki tools (got: $TOOLS)" "$(yn "$TOOLS" clarify,mcp__pixin__game_lookup,mcp__pixin__list_my_drafts,mcp__pixin__wiki_create_draft,mcp__pixin__wiki_read,mcp__pixin__wiki_search,memory,session_search,todo_list)"
+check "the model request carried exactly the eight tools: clarify,memory,session_search + the five wiki tools (got: $TOOLS)" "$(yn "$TOOLS" clarify,mcp__pixin__game_lookup,mcp__pixin__list_my_drafts,mcp__pixin__wiki_create_draft,mcp__pixin__wiki_read,mcp__pixin__wiki_search,memory,session_search)"
 check "no request ever carried any other tool ($NBAD odd ones)" "$([ "$NBAD" = 0 ] && [ "$NWT" -ge 1 ] && echo yes || echo no)"
 PROMPT=$(python3 - "$WORK/calls.jsonl" <<'PYEND'
 import json, sys
@@ -240,8 +240,8 @@ print(t(r["system_chars"]), t(r["tools_chars"]), t(r["body_chars"]))
 PYEND
 )
 read -r PT_SYS PT_TOOLS PT_BODY <<< "$PROMPT"
-echo "  INFO  every model call carries about $PT_BODY tokens (system prompt $PT_SYS incl. SOUL.md, tool definitions $PT_TOOLS; characters/4). Measured before the trim: 7061."
-check "the prompt stays small: under 6,300 estimated tokens per call (got $PT_BODY; a small free tier limits tokens per minute)" "$([ "${PT_BODY:-99999}" -lt 6300 ] && echo yes || echo no)"
+echo "  INFO  every model call carries about $PT_BODY tokens (system prompt $PT_SYS incl. SOUL.md, tool definitions $PT_TOOLS; characters/4). Measured: 7061 before the trim, 6022 after the trim with todo, see the commit."
+check "the prompt stays small: under 5,950 estimated tokens per call (got $PT_BODY; a small free tier limits tokens per minute)" "$([ "${PT_BODY:-99999}" -lt 5950 ] && echo yes || echo no)"
 check "Pixin's rules (SOUL.md) were in the system prompt" "$(grep -q '"soul_in_system": true' "$WORK/calls.jsonl" && echo yes || echo no)"
 check "the chat really went to the OpenRouter stand-in (so its :free check below is not silence)" "$(python3 - "$WORK/calls.jsonl" <<'EOF'
 import json, sys
@@ -289,7 +289,7 @@ N=$(curl -s -b "$WORK/jar2" "$B/api/session?session_id=$SID" | python3 -c 'impor
 check "session and its messages survived (messages: $N)" "$([ "${N:-0}" -ge 2 ] && echo yes || echo no)"
 check "models.json not re-probed by a restart" "$(yn "$M1" "$(docker exec $CTN stat -c %Y /opt/data/pixin/models.json)")"
 read -r PRIM NFB NOTHER SCHEMA TSOK TAMP <<< "$(cfg_py)"
-check "after the restart the toolsets in config.yaml are still exactly memory,todo,session_search,clarify,pixin" "$(yn "$TSOK" yes)"
+check "after the restart the toolsets in config.yaml are still exactly memory,session_search,clarify,pixin" "$(yn "$TSOK" yes)"
 check "the tampering was reverted at restart" "$(yn "$TAMP" no)"
 check "still no schema migration after the restart" "$(docker logs $CTN 2>&1 | grep -q 'Migrating config schema' && echo no || echo yes)"
 check "after the restart and the minute loop, fakeq has still been asked only ONCE (no re-probe of a provider out of quota)" "$(cat "$WORK/calls_all.jsonl" "$WORK/calls.jsonl" > "$WORK/calls_sum.jsonl"; yn "$(fakeq_calls "$WORK/calls_sum.jsonl")" 1)"
@@ -300,7 +300,7 @@ cat "$WORK/calls.jsonl" >> "$WORK/calls_all.jsonl"
 curl -s -b "$WORK/jar2" -X POST -H 'Content-Type: application/json' -d "{\"session_id\":\"$SID\",\"message\":\"Still there?\"}" $B/api/chat/start >/dev/null
 sleep 10
 read -r TOOLS NWT NBAD <<< "$(tools_report)"
-check "after the restart the model still receives exactly the nine tools: clarify,memory,session_search,todo_list + the five wiki tools (got: $TOOLS)" "$(yn "$TOOLS" clarify,mcp__pixin__game_lookup,mcp__pixin__list_my_drafts,mcp__pixin__wiki_create_draft,mcp__pixin__wiki_read,mcp__pixin__wiki_search,memory,session_search,todo_list)"
+check "after the restart the model still receives exactly the eight tools: clarify,memory,session_search + the five wiki tools (got: $TOOLS)" "$(yn "$TOOLS" clarify,mcp__pixin__game_lookup,mcp__pixin__list_my_drafts,mcp__pixin__wiki_create_draft,mcp__pixin__wiki_read,mcp__pixin__wiki_search,memory,session_search)"
 check "after the restart no request carried any other tool ($NBAD odd ones)" "$([ "$NBAD" = 0 ] && [ "$NWT" -ge 1 ] && echo yes || echo no)"
 check "terminal still refused after the restart (400)" "$(yn "$(curl -s -o /dev/null -w '%{http_code}' -b "$WORK/jar2" -X POST -H 'Content-Type: application/json' -d "{\"session_id\":\"$SID\"}" $B/api/terminal/start)" 400)"
 
@@ -488,7 +488,7 @@ print("yes" if len(reply) <= 300 and len([l for l in reply.splitlines() if l.str
 EOF
 )"
 read -r TOOLS NWT NBAD <<< "$(tools_report)"
-check "with the wiki tools on, every model request carried exactly the nine tools (got: $TOOLS; $NBAD odd requests)" "$([ "$NBAD" = 0 ] && [ "$NWT" -ge 1 ] && [ "$(echo "$TOOLS" | tr ',' '\n' | wc -l)" = 9 ] && echo yes || echo no)"
+check "with the wiki tools on, every model request carried exactly the eight tools (got: $TOOLS; $NBAD odd requests)" "$([ "$NBAD" = 0 ] && [ "$NWT" -ge 1 ] && [ "$(echo "$TOOLS" | tr ',' '\n' | wc -l)" = 8 ] && echo yes || echo no)"
 
 R=$(ask_pixin "GATE-DRAFT please save a draft")
 check "a draft was created through the tool ('$R')" "$(echo "$R" | grep -q 'Draft saved, NOT public' && echo yes || echo no)"
@@ -617,7 +617,7 @@ echo "-- a value that is not a job runs nothing"
 docker rm -f "$CTN" >/dev/null 2>&1
 start_container "${ALL_KEYS[@]}" "${RO_VARS[@]}" -e PIXIN_RUN_ONCE=format_disk
 wait_health >/dev/null
-check "an unknown PIXIN_RUN_ONCE value is explained in the log and nothing is run" "$(wait_log 'is not a job. Use one of: coverage, voice_check, voice_check_all' 120)"
+check "an unknown PIXIN_RUN_ONCE value is explained in the log and nothing is run" "$(wait_log 'is not a job. Use one of: chain, coverage, probe, voice_check, voice_check_all' 120)"
 check "...no START line for it" "$(docker logs $CTN 2>&1 | grep -c 'START format_disk' | grep -qx 0 && echo yes || echo no)"
 
 echo "== 18. a tokens-per-minute 429 on the primary model: Hermes falls back to the next model instead of failing the reply"
@@ -656,7 +656,7 @@ rows = [json.loads(l) for l in open(sys.argv[1])]
 print("yes" if any(r["server"] == "openrouter" and r.get("status") == 429 and "clarify" in r["tools"] for r in rows) else "no")
 PYEND
 )"
-check "the answer came from the NEXT model in the chain (a different provider answered the chat, with the nine tools)" "$(python3 - "$WORK/calls.jsonl" <<'PYEND'
+check "the answer came from the NEXT model in the chain (a different provider answered the chat, with the eight tools)" "$(python3 - "$WORK/calls.jsonl" <<'PYEND'
 import json, sys
 rows = [json.loads(l) for l in open(sys.argv[1])]
 ok = [r for r in rows if r["server"] != "openrouter" and r.get("status") == 200 and "clarify" in r["tools"]]
@@ -666,6 +666,64 @@ PYEND
 check "it did not sit out the provider's wait over and over: the reply took $((T1 - T0)) s (limit 75 s)" "$([ $((T1 - T0)) -le 75 ] && echo yes || echo no)"
 read -r _ _ _ _ TS _ <<< "$(cfg_py)"
 check "the toolsets are unchanged afterwards (the 429 changed no setting)" "$(yn "$TS" yes)"
+
+echo "== 19. HTTP 400 'tool call validation failed' (a model that invents tool names): the reply is not lost, and the primary is not stopped"
+: > "$WORK/calls.jsonl"
+touch "$WORK/flag-badtool"               # from now on the primary answers Groq's 400 for every request that offers tools
+R=$(ask18 "Please list my drafts")
+rm -f "$WORK/flag-badtool"
+check "the reply was NOT lost: Pixin still answered ('$R') although the primary refused with HTTP 400" "$(yn "$R" "Hello from the fake model.")"
+check "the primary really answered 400 (the stand-in logged it) and a different provider then answered the chat" "$(python3 - "$WORK/calls.jsonl" <<'PYEND'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1])]
+bad = any(r["server"] == "openrouter" and r.get("status") == 400 and "clarify" in r["tools"] for r in rows)
+ok = any(r["server"] != "openrouter" and r.get("status") == 200 and "clarify" in r["tools"] for r in rows)
+print("yes" if bad and ok else "no")
+PYEND
+)"
+check "the log says why it fell back (request format rejected)" "$(docker logs $CTN 2>&1 | grep -q 'unavailable (request format rejected)' && echo yes || echo no)"
+: > "$WORK/calls.jsonl"
+R=$(ask18 "And now a normal message")
+check "the NEXT message went to the primary again (it was not stopped for the day by one bad answer) ('$R')" "$(python3 - "$WORK/calls.jsonl" <<'PYEND'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1])]
+print("yes" if any(r["server"] == "openrouter" and r.get("status") == 200 and "clarify" in r["tools"] for r in rows) else "no")
+PYEND
+)"
+
+echo "== 20. PIXIN_RUN_ONCE=chain and =probe: which models, why the others are out, and trying the missing ones again now"
+docker rm -f "$CTN" >/dev/null 2>&1                                  # the volume (and its models.json) stays
+: > "$WORK/calls.jsonl"
+start_container "${ALL_KEYS[@]}" "${RO_VARS[@]}" -e PIXIN_RUN_ONCE=chain
+check "(PIXIN_RUN_ONCE=chain) Pixin becomes healthy" "$(wait_health && echo yes || echo no)"
+check "the chain job ran ('RESULT: chain PASSED')" "$(wait_log 'RESULT: chain PASSED' 200)"
+RL=$(docker logs $CTN 2>&1)
+check "the boot log already shows the chain with reasons (before any job): a PRIMARY line and an OUT line for the quota-less provider" "$(echo "$RL" | grep -q '\[pixin-chain\] PRIMARY ' && echo "$RL" | grep -q '\[pixin-chain\] OUT fakeq:' && echo yes || echo no)"
+check "every provider is named IN or OUT, with the reason for OUT (fakeq: no model passed / quota; the model line says what the provider answered)" "$(echo "$RL" | grep -c '\[pixin-chain\] \(IN \|OUT\)' | xargs -I{} sh -c '[ {} -ge 5 ] && echo yes || echo no')"
+check "the chain job made no model call (the stand-ins logged none)" "$(python3 - "$WORK/calls.jsonl" <<'PYEND'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1])]
+print("yes" if not rows else "no")
+PYEND
+)"
+check "no key in the chain report" "$(echo "$RL" | grep '\[pixin-chain\]' | grep -qE 'gate-(or|a|b|q)-key-0123456789abcdef' && echo no || echo yes)"
+docker rm -f "$CTN" >/dev/null 2>&1
+: > "$WORK/calls.jsonl"
+start_container "${ALL_KEYS[@]}" "${RO_VARS[@]}" -e PIXIN_RUN_ONCE=probe
+wait_health >/dev/null
+check "(PIXIN_RUN_ONCE=probe) it tested again the providers that are not in the chain, ignoring their timers" "$(wait_log 'retry-missing: testing again the providers that are not in the chain: fakeq' 200)"
+check "the probe job ended ('RESULT: probe PASSED') and printed the chain afterwards" "$(wait_log 'RESULT: probe PASSED' 200)"
+check "fakeq (out of daily quota, backing off for hours) really was asked again by the job (exactly once: its first 429 stops it)" "$(yn "$(python3 - "$WORK/calls.jsonl" <<'PYEND'
+import json, sys
+print(sum(1 for l in open(sys.argv[1]) if json.loads(l)["server"] == "fakeq"))
+PYEND
+)" 1)"
+check "the providers that were already in the chain were not probed by the job" "$(python3 - "$WORK/calls.jsonl" <<'PYEND'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1])]
+print("yes" if not any(r["server"] in ("fakea", "fakeb", "fakec") for r in rows) else "no")
+PYEND
+)"
 
 echo
 if [ "$FAILS" = 0 ]; then echo "GATE: ALL CHECKS PASSED"; exit 0; else echo "GATE: $FAILS CHECK(S) FAILED"; exit 1; fi

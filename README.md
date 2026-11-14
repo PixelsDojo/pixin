@@ -3,8 +3,8 @@
 Pixin is Pixels Dojo's own AI wiki assistant. He runs on Hermes Agent + Hermes WebUI as one Railway service
 with one volume (`/opt/data`) and his own keys. He is separate from the Lizzyland bots.
 
-**Status: Phase 2.** Hermes + WebUI run and Pixin answers. He has nine tools: the four built-in ones (`memory`,
-`todo`, `session_search`, `clarify`) and five wiki tools (below). No web, files, terminal, code, browser, cron,
+**Status: Phase 2.** Hermes + WebUI run and Pixin answers. He has eight tools: the three built-in ones (`memory`,
+`session_search`, `clarify`; `todo` was dropped to save tokens on every call) and five wiki tools (below). No web, files, terminal, code, browser, cron,
 skills or messaging. Phase 2 adds the wiki door on the site (`PixelsDojo/pixelsdojo`, `routes/pixin-door.js`), his
 tools, his voice and rules (`pixin/SOUL.md`) and his first job.
 
