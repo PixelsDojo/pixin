@@ -116,7 +116,7 @@ check "bundled skills are not in the image" "$(yn "$(docker run --rm --entrypoin
 echo "== 3. the pinned agent itself, inside the image"
 IMG_RUN() { docker run --rm --entrypoint sh -v "$ROOT/tests:/t:ro" -e HERMES_HOME=/tmp/h -e PIXIN_DATA_DIR=/tmp/h/pixin \
     -e PYTHONPATH=/opt/hermes-webui/.pydeps pixin:p1 -c "$1"; }
-OUT=$(IMG_RUN 'mkdir -p /tmp/h/pixin && echo "{\"selection\":{\"primary\":{\"provider\":\"groq\",\"model\":\"m\"},\"fallbacks\":[{\"provider\":\"gemini\",\"model\":\"m\"},{\"provider\":\"nvidia\",\"model\":\"m\"},{\"provider\":\"openrouter\",\"model\":\"m:free\"}]}}" > /tmp/h/pixin/models.json && /opt/hermes/.venv/bin/python /opt/pixin/apply_config.py >/dev/null && cd /opt/hermes && /opt/hermes/.venv/bin/python /t/in_image_checks.py managed' 2>&1); RC=$?
+OUT=$(IMG_RUN 'mkdir -p /tmp/h/pixin && echo "{\"selection\":{\"primary\":{\"provider\":\"groq\",\"model\":\"m\"},\"fallbacks\":[{\"provider\":\"gemini\",\"model\":\"m\"},{\"provider\":\"nvidia\",\"model\":\"m\"},{\"provider\":\"openrouter\",\"model\":\"m:free\"},{\"provider\":\"cerebras\",\"model\":\"m\"},{\"provider\":\"mistral\",\"model\":\"m\"},{\"provider\":\"cloudflare\",\"model\":\"@cf/m\"},{\"provider\":\"ghmodels\",\"model\":\"m\"}]}}" > /tmp/h/pixin/models.json && /opt/hermes/.venv/bin/python /opt/pixin/apply_config.py >/dev/null && cd /opt/hermes && /opt/hermes/.venv/bin/python /t/in_image_checks.py managed' 2>&1); RC=$?
 echo "$OUT" | grep -E "^\s+(PASS|FAIL)" ; [ $RC = 0 ] && ok "in-image agent checks" || { bad "in-image agent checks"; echo "$OUT" | tail -12; }
 OUT=$(IMG_RUN 'mkdir -p /tmp/h && printf "_config_version: 51\nauxiliary:\n  free_only: false\n" > /tmp/h/config.yaml && cd /opt/hermes && /opt/hermes/.venv/bin/python /t/in_image_checks.py control' 2>&1); RC=$?
 echo "$OUT" | grep -E "^\s+(PASS|FAIL)"; [ $RC = 0 ] && ok "in-image control check" || { bad "in-image control check"; echo "$OUT" | tail -8; }
@@ -666,6 +666,15 @@ PYEND
 check "it did not sit out the provider's wait over and over: the reply took $((T1 - T0)) s (limit 75 s)" "$([ $((T1 - T0)) -le 75 ] && echo yes || echo no)"
 read -r _ _ _ _ TS _ <<< "$(cfg_py)"
 check "the toolsets are unchanged afterwards (the 429 changed no setting)" "$(yn "$TS" yes)"
+sleep 70                                  # Hermes parks the rate-limited primary until the provider's own reset (or 60 s at the latest)
+: > "$WORK/calls.jsonl"
+R=$(ask18 "Is the limit over now?")
+check "when the limit has reset Pixin goes back to the TOP of the chain: the primary (OpenRouter stand-in) answered again ('$R')" "$(python3 - "$WORK/calls.jsonl" <<'PYEND'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1])]
+print("yes" if any(r["server"] == "openrouter" and r.get("status") == 200 and "clarify" in r["tools"] for r in rows) else "no")
+PYEND
+)"
 
 echo "== 19. HTTP 400 'tool call validation failed' (a model that invents tool names): the reply is not lost, and the primary is not stopped"
 : > "$WORK/calls.jsonl"

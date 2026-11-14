@@ -46,9 +46,11 @@ SITE_MAX_AGE_S = 8 * 3600        # the website's probe result is used when it is
 SKIP_ERRORS = ("not-served", "wrong-api", "refused")   # remembered failures: rechecked weekly, not every pass
 ENOUGH_DEFAULT = 2               # usable models per provider after which new ones are not explored (budget)
 SKIP_STREAK = 4                  # this many remembered failures in a row stop the exploring for this pass
+EXPLORE_DAYS_DEFAULT = 7         # new candidates are tried at most once a week per provider; every pass only confirms the known-good list
+CHAIN_MAX_DEFAULT = 8            # models in the chain (primary + fallbacks)
 HARD_CHECKS = 6
 MIN_HARD_SCORE = 5
-MAX_FALLBACKS = 4
+MAX_FALLBACKS = 7
 MIN_CONTEXT = 64000        # Hermes Agent v0.22.5 refuses any model with a smaller window (agent/model_metadata.py)
 TIER_NAMES = {0: "strong", 1: "good", 2: "last-resort", 3: "last-resort (invents tool names)"}
 
@@ -204,6 +206,9 @@ def key_info(p):
     """What we know about the key variable WITHOUT any network call. state: ok | missing | unsendable.
     'ok' only means 'there is a value we can send'; the provider decides whether it is a good key. The raw value is used
     exactly as the agent will use it."""
+    if p.get("missingEnv"):
+        return {"state": "missing", "var": p.get("keyEnv"), "key": None, "notes": [],
+                "msg": "%s is not set (%s needs it for its address)" % (", ".join(p["missingEnv"]), p.get("name"))}
     var = None
     raw = None
     for name in (p.get("keyEnv"), p.get("altKeyEnv")):
@@ -252,6 +257,9 @@ def auth_headers(p, key):
         h["x-goog-api-key"] = key
     else:
         h["Authorization"] = "Bearer " + key
+    for k, v in (p.get("extraHeaders") or {}).items():
+        if isinstance(k, str) and isinstance(v, str):
+            h[k] = v
     return h
 
 
@@ -413,9 +421,26 @@ def num(v):
 
 def list_models(p, key):
     base = p["baseUrl"].rstrip("/")
-    url = base + ("/models?pageSize=200" if p["kind"] == "gemini" else "/models")
+    url = p.get("modelsUrl") or (base + ("/models?pageSize=200" if p["kind"] == "gemini" else "/models"))
     body = http_json(url, auth_headers(p, key), None, key)
     out = []
+    fmt = p.get("modelsFormat")
+    if fmt == "cloudflare":        # {"result": [{"name": "@cf/meta/llama-3.3-70b-instruct-fp8-fast", ...}]}
+        for m in (body.get("result") if isinstance(body, dict) else None) or []:
+            mid = (m.get("name") or m.get("id")) if isinstance(m, dict) else None
+            if isinstance(mid, str) and mid:
+                out.append({"id": mid, "contextLen": None})
+        return out
+    if fmt == "github":            # a bare JSON list: [{"id": "openai/gpt-4.1-mini", "supported_output_modalities": ["text"], ...}]
+        rows = body if isinstance(body, list) else (body.get("data") or body.get("models") or [] if isinstance(body, dict) else [])
+        for m in rows:
+            if not isinstance(m, dict) or not isinstance(m.get("id"), str):
+                continue
+            outm = m.get("supported_output_modalities")
+            if isinstance(outm, list) and outm and "text" not in outm:
+                continue
+            out.append({"id": m["id"], "contextLen": None})
+        return out
     if p["kind"] == "gemini":
         for m in body.get("models", []) if isinstance(body, dict) else []:
             name = m.get("name") if isinstance(m, dict) else ""
@@ -709,9 +734,12 @@ def run_tool_test(p, key, r, stop_provider):
     return False
 
 
-def site_candidates(site, eligible, prev_by_model, limit):
-    """The website's models that passed its canaries and that Pixin may use, best first (models Pixin already knows work first)."""
+def site_candidates(site, eligible, prev_by_model, limit, only_known=False):
+    """The website's models that passed its canaries and that Pixin may use, best first (models Pixin already knows work first).
+    only_known: just the models Pixin already knows are good (a normal pass; new ones only when exploring)."""
     out = [r for r in site.get("results", []) if r.get("easy_ok") and r.get("model") in eligible]
+    if only_known:
+        out = [r for r in out if (prev_by_model.get(r["model"]) or {}).get("tier") is not None]
 
     def key(r):
         prev = prev_by_model.get(r["model"])
@@ -775,7 +803,7 @@ def fetch_site_probe(now=None, client=None):
     return out, None
 
 
-def probe_provider(p, previous, now=None, boot=None, ledger=True, site=None):
+def probe_provider(p, previous, now=None, boot=None, ledger=True, site=None, explore=False):
     """Test one provider. Never raises. Gentle by construction: key check first (no calls for a bad key), backoff
     respected, daily call budget enforced and recorded after every call."""
     now = now or time.time()
@@ -871,10 +899,21 @@ def probe_provider(p, previous, now=None, boot=None, ledger=True, site=None):
     skip = {r["model"] for r in prev_results if r.get("error") in SKIP_ERRORS and age(r) < NOT_SERVED_TTL}
     enough = env_int("PIXIN_PROBE_ENOUGH", ENOUGH_DEFAULT)
 
+    # the known-good list, and whether new candidates may be tried now: only when there is no known-good model at all, when the
+    # owner asks (PIXIN_RUN_ONCE=probe), or when the last exploration is a week old. Every other pass only CONFIRMS the known list.
+    known = sorted([r for r in prev_results if r.get("tier") is not None and r["model"] in listed_ids and r["model"] not in skip
+                    and age(r) < CARRY_TTL], key=sort_key)
+    last_explore = (previous or {}).get("exploredAt") or max([r.get("at", 0) for r in prev_results] or [0])
+    explore_days = env_int("PIXIN_PROBE_EXPLORE_DAYS", EXPLORE_DAYS_DEFAULT)
+    explore_due = bool(explore) or not known or (now - last_explore >= explore_days * 86400)
+    status["exploredAt"] = int(now) if explore_due else int(last_explore)
+    if not explore_due:
+        status["explore"] = "confirming the known-good list only; new models are tried again after %s" % utc(last_explore + explore_days * 86400)
+
     # ---- the website's result: reuse it, test only what is specific to Pixin (tool calls) ----
     if site and site.get("results"):
         eligible = {m["id"] for m in pick_candidates(p, models, 10 ** 9, skip_ids=skip)}
-        chosen = site_candidates(site, eligible, prev_by_model, enough + 2)
+        chosen = site_candidates(site, eligible, prev_by_model, enough + 2, only_known=not explore_due)
         if chosen:
             status["source"] = "site"
             status["siteAt"] = site.get("finished_at_s")
@@ -902,8 +941,6 @@ def probe_provider(p, previous, now=None, boot=None, ledger=True, site=None):
 
     candidates = pick_candidates(p, models, env_int("PIXIN_PROBE_MAX_PER_PROVIDER", 8), skip_ids=skip)
     # 1. known-good first: the models that passed most recently are re-checked before anything new is tried
-    known = sorted([r for r in prev_results if r.get("tier") is not None and r["model"] in listed_ids and r["model"] not in skip
-                    and age(r) < CARRY_TTL], key=sort_key)
     known_ids = [r["model"] for r in known]
     cand_by_id = {m["id"]: m for m in candidates}
     known_models = [cand_by_id.get(mid) or {"id": mid} for mid in known_ids]
@@ -912,17 +949,16 @@ def probe_provider(p, previous, now=None, boot=None, ledger=True, site=None):
     fresh = [m for m in rest if m["id"] not in prev_by_model]
     limited = [m for m in rest if prev_by_model.get(m["id"], {}).get("error") == "http-429"]
     seen = [m for m in rest if m not in fresh and m not in limited]
-    ordered = known_models + fresh + seen + limited
+    ordered = known_models + (fresh + seen + limited if explore_due else [])
     candidate_ids = {m["id"] for m in ordered}
     streak = 0
-    quick_done = kept = 0                          # one cheap re-check per pass; the other known-good models are carried
+    quick_done = new_usable = 0                    # one cheap re-check per pass; the other known-good models are carried
 
     for m in ordered:
         is_known = m["id"] in known_ids
-        usable_now = sum(1 for r in status["results"] if r.get("tier_hint")) + kept
-        if not is_known and usable_now >= enough:
+        if not is_known and new_usable >= enough:
             unfinished = None
-            status["note"] = ("enough working models (%d): not trying new ones today, to save the daily budget" % usable_now)
+            status["note"] = ("enough working models (%d new ones found): not trying more today, to save the daily budget" % new_usable)
             break
         if not is_known and streak >= SKIP_STREAK:
             status["note"] = "%d models in a row were refused or not served: stopping the search for today (they are remembered and skipped for a week)" % streak
@@ -933,8 +969,7 @@ def probe_provider(p, previous, now=None, boot=None, ledger=True, site=None):
         pr = prev_by_model.get(m["id"])
         quick = bool(is_known and pr and pr.get("hardTested") and pr.get("fullAt", pr.get("at", 0)) and now - pr.get("fullAt", pr.get("at", 0)) < FULL_RETEST_S)
         if quick and quick_done >= 1:
-            kept += 1                              # not re-checked this pass: kept as it is (3 days), fully re-tested when its day is up
-            continue
+            continue                               # not re-checked this pass: kept as it is (3 days), fully re-tested when its day is up
         r = empty_result(p["name"], p["kind"], m["id"], now)
         why = spend()
         if why:
@@ -1022,6 +1057,8 @@ def probe_provider(p, previous, now=None, boot=None, ledger=True, site=None):
             stop = run_tool_test(p, ki["key"], r, stop_provider)
         r["fullAt"] = int(now)
         r["tier_hint"] = tier_of(r) is not None
+        if not is_known and r["tier_hint"]:
+            new_usable += 1
         status["results"].append(r)
         status["tested"] += 1
         if stop:
@@ -1079,48 +1116,54 @@ def sort_key(r):
     return (r["tier"], -r.get("hardScore", 0), r.get("hardMs") or r.get("easyMs") or 0)
 
 
-def _spread(per_provider, max_fallbacks):
-    """One primary and fallbacks that spread across providers (see choose). per_provider: {name: [results, best first]}."""
-    ranked = sorted(per_provider.items(), key=lambda kv: sort_key(kv[1][0]))
-    primary = ranked[0][1][0]
-    fallbacks = []
-    queues = [(name, list(lst)) for name, lst in ranked]
-    queues[0][1].pop(0)  # the primary itself
-    # round 1: the best model of every OTHER provider. Later rounds fill up, again other providers first.
-    order = queues[1:] + queues[:1]
-    while len(fallbacks) < max_fallbacks and any(q for _, q in order):
-        for name, q in order:
-            if len(fallbacks) >= max_fallbacks:
-                break
-            if q:
-                fallbacks.append(q.pop(0))
-    return primary, fallbacks
+def chain_max():
+    return env_int("PIXIN_CHAIN_MAX", CHAIN_MAX_DEFAULT)
 
 
-def choose(statuses, max_fallbacks=MAX_FALLBACKS):
-    """One primary and fallbacks that spread across providers: the best model of every OTHER provider first,
-    then the next best of each, up to max_fallbacks. Models that invent tool names (tier 3) are used only when there are
-    not enough models that do not: after all of those, never before. Returns None when nothing is usable."""
-    per_provider, invented = {}, []
+def speed_of(r):
+    return r.get("hardMs") or r.get("easyMs") or 0
+
+
+def provider_priority(providers):
+    """{provider name: rank}, lowest first: the 'priority' field in providers.json, else the order of the file."""
+    out = {}
+    for i, p in enumerate(providers):
+        pr = p.get("priority")
+        out[p["name"]] = pr if isinstance(pr, (int, float)) and not isinstance(pr, bool) else 100 + i
+    return out
+
+
+def choose(statuses, max_fallbacks=None, priority=None):
+    """The model chain in a FIXED order, not newest-first:
+       1. the STRONG models (tier 0: 6/6 on the hard canary + tools): the best strong model of the first provider in the priority
+          order (NVIDIA) is the primary, then the best strong model of every other provider in priority order, then the second
+          best of each, and so on;
+       2. then the FAST ones (tier 1 'good', then tier 2 'last resort', quickest first), across providers;
+       3. models that invent tool names (tier 3) only after all of those.
+    The chain is cut at PIXIN_CHAIN_MAX models (default 8). Hermes uses it from the top: on a 429 or a daily limit it moves to the
+    next model, and it goes back to the top when the provider's limit resets. Returns None when nothing is usable."""
+    limit = (max_fallbacks + 1) if max_fallbacks is not None else chain_max()
+    prio = priority or {st["name"]: i for i, st in enumerate(statuses)}
+    rank = lambda name: prio.get(name, 10 ** 6)
+    strong, fast, invented = {}, [], []
     for st in statuses:
         usable = sorted([r for r in st["results"] if r.get("tier") is not None], key=sort_key)
-        good = [r for r in usable if r["tier"] != 3]
-        if good:
-            per_provider[st["name"]] = good
+        if [r for r in usable if r["tier"] == 0]:
+            strong[st["name"]] = [r for r in usable if r["tier"] == 0]
+        fast += [r for r in usable if r["tier"] in (1, 2)]
         invented += [r for r in usable if r["tier"] == 3]
+    seq = []
+    names = sorted(strong, key=rank)
+    while any(strong[n] for n in names):
+        for n in names:
+            if strong[n]:
+                seq.append(strong[n].pop(0))
+    seq += sorted(fast, key=lambda r: (r["tier"], speed_of(r), rank(r["provider"])))
+    seq += sorted(invented, key=lambda r: (rank(r["provider"]), sort_key(r)))
+    if not seq:
+        return None
     brief = lambda r: {"provider": r["provider"], "model": r["model"], "tier": TIER_NAMES[r["tier"]]}
-    invented.sort(key=sort_key)
-    if not per_provider:
-        if not invented:
-            return None
-        return {"primary": brief(invented[0]), "fallbacks": [brief(r) for r in invented[1:1 + max_fallbacks]]}
-    primary, fallbacks = _spread(per_provider, max_fallbacks)
-    used = {primary["provider"]} | {f["provider"] for f in fallbacks}
-    for r in sorted(invented, key=lambda r: (r["provider"] in used, sort_key(r))):
-        if len(fallbacks) >= max_fallbacks:
-            break
-        fallbacks.append(r)
-    return {"primary": brief(primary), "fallbacks": [brief(r) for r in fallbacks]}
+    return {"primary": brief(seq[0]), "fallbacks": [brief(r) for r in seq[1:limit]]}
 
 
 # ---------------------------------------------------------------------------
@@ -1261,8 +1304,25 @@ def load_providers():
             continue
         if only != ["auto"] and p["name"].lower() not in only:
             continue
-        out.append(p)
+        out.append(expand_provider(p))
     return out
+
+
+PLACEHOLDER_RE = re.compile(r"\{([A-Z][A-Z0-9_]*)\}")
+
+
+def expand_provider(p):
+    """A copy of the provider entry with {NAME} in baseUrl/modelsUrl replaced by that environment variable (for example
+    Cloudflare's account id). If a variable listed in extraEnv is not set the entry is marked missingEnv and key_info says so:
+    the provider is then quietly skipped, like one with no key."""
+    q = dict(p)
+    missing = [v for v in (p.get("extraEnv") or []) if not (os.environ.get(v) or "").strip()]
+    q["missingEnv"] = missing
+    if not missing:
+        for field in ("baseUrl", "modelsUrl"):
+            if isinstance(q.get(field), str):
+                q[field] = PLACEHOLDER_RE.sub(lambda m: (os.environ.get(m.group(1)) or "").strip(), q[field])
+    return q
 
 
 def models_path():
@@ -1308,7 +1368,7 @@ def stale_plan(providers, previous, now=None, boot=None):
     return None
 
 
-def run_probe(only=None, previous=None, now=None):
+def run_probe(only=None, previous=None, now=None, explore=False):
     now = now or time.time()
     providers = load_providers()
     if previous is None:
@@ -1322,7 +1382,7 @@ def run_probe(only=None, previous=None, now=None):
         print("[pixin-probe] using the website's own probe result (same keys; read-only through the wiki door) for: %s; Pixin tests only tool calls there"
               % (", ".join(sorted(n for n, v in site_all.items() if v["results"])) or "no provider"), flush=True)
     with ThreadPoolExecutor(max_workers=max(1, len(todo))) as ex:
-        fresh = list(ex.map(lambda p: probe_provider(p, prev_by_name.get(p["name"]), now, site=(site_all or {}).get(p["name"])), todo))
+        fresh = list(ex.map(lambda p: probe_provider(p, prev_by_name.get(p["name"]), now, site=(site_all or {}).get(p["name"]), explore=explore), todo))
     by_name = {st["name"]: st for st in fresh}
     statuses = []
     for p in providers:
@@ -1338,7 +1398,7 @@ def run_probe(only=None, previous=None, now=None):
         "probed_at": int(now) if only is None else int((previous or {}).get("probed_at", now)),
         "configured": sorted(p["name"] for p in providers if key_info(p)["state"] != "missing"),
         "providers": statuses,
-        "selection": choose(statuses),
+        "selection": choose(statuses, priority=provider_priority(providers)),
     }
 
 
@@ -1368,7 +1428,7 @@ def retry_missing(providers, previous):
               % ", ".join(missing), flush=True)
         prev = dict(previous)
         prev["providers"] = [dict(st, retryAt=0, skipped=False) if st["name"] in missing else st for st in previous.get("providers", [])]
-        result = run_probe(only=missing, previous=prev)
+        result = run_probe(only=missing, previous=prev, explore=True)
     write_result(result)
     report(result, ledger_calls=ledger_snapshot(), budgets={p["name"]: daily_budget(p) for p in providers})
     print_chain(providers)

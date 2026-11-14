@@ -167,13 +167,53 @@ class SelectionTests(unittest.TestCase):
         sel = pm.choose(sts)
         self.assertEqual({sel["primary"]["provider"]} | {f["provider"] for f in sel["fallbacks"]}, {"fast", "slow"})
 
-    def test_quality_beats_speed_and_speed_breaks_ties(self):
-        sts = [status("q", result("q", "q1", tier_hard=6, hard_ms=9000)),
-               status("w", result("w", "w1", tier_hard=5, hard_ms=100)),
-               status("z", result("z", "z1", tier_hard=6, hard_ms=500))]
+    def test_the_order_is_fixed_strong_models_in_provider_priority_order_then_the_fast_ones_by_speed(self):
+        sts = [status("slow", result("slow", "s-strong", tier_hard=6, hard_ms=9000), result("slow", "s-fast", tier_hard=5, hard_ms=200)),
+               status("quick", result("quick", "q-strong", tier_hard=6, hard_ms=100), result("quick", "q-fast", tier_hard=5, hard_ms=100)),
+               status("mid", result("mid", "m-good", tier_hard=5, hard_ms=50))]
+        sel = pm.choose(sts, priority={"slow": 1, "quick": 2, "mid": 3})
+        chain = [sel["primary"]["model"]] + [f["model"] for f in sel["fallbacks"]]
+        # strong first, in provider priority order (the slow provider has priority even though the quick one is faster) ...
+        self.assertEqual(chain[:2], ["s-strong", "q-strong"])
+        # ... then the fast (tier 1) ones, quickest first
+        self.assertEqual(chain[2:], ["m-good", "q-fast", "s-fast"])
+
+    def test_the_first_provider_in_the_priority_order_gets_the_primary_even_when_others_are_newer_or_faster(self):
+        sts = [status("groq", result("groq", "g-new", tier_hard=6, hard_ms=50)),
+               status("nvidia", result("nvidia", "n-strong", tier_hard=6, hard_ms=4000), result("nvidia", "n-second", tier_hard=6, hard_ms=5000)),
+               status("mistral", result("mistral", "m-strong", tier_hard=6, hard_ms=300))]
+        sel = pm.choose(sts, priority={"nvidia": 1, "mistral": 2, "groq": 7})
+        self.assertEqual(sel["primary"]["model"], "n-strong")
+        self.assertEqual([f["model"] for f in sel["fallbacks"]], ["m-strong", "g-new", "n-second"])    # best of each provider first, then the seconds
+
+    def test_without_a_priority_the_order_of_the_list_is_the_order(self):
+        sts = [status("b", result("b", "b1", hard_ms=900)), status("a", result("a", "a1", hard_ms=100))]
+        self.assertEqual(pm.choose(sts)["primary"]["model"], "b1")
+
+    def test_providers_json_priority_puts_nvidia_first_and_every_provider_has_one(self):
+        provs = pm.load_providers()
+        prio = pm.provider_priority(provs)
+        self.assertEqual(min(prio, key=prio.get), "nvidia")
+        self.assertEqual(sorted(prio.values()), list(range(1, 9)))
+        self.assertEqual(set(prio), {"nvidia", "mistral", "gemini", "cerebras", "cloudflare", "openrouter", "groq", "ghmodels"})
+
+    def test_the_chain_is_cut_at_the_maximum_and_the_maximum_can_be_changed(self):
+        sts = [status("p%d" % i, result("p%d" % i, "m%d" % i)) for i in range(12)]
         sel = pm.choose(sts)
-        self.assertEqual(sel["primary"]["model"], "z1")
-        self.assertEqual(sel["fallbacks"][-1]["model"], "w1")
+        self.assertEqual(1 + len(sel["fallbacks"]), 8)
+        os.environ["PIXIN_CHAIN_MAX"] = "3"
+        try:
+            self.assertEqual(1 + len(pm.choose(sts)["fallbacks"]), 3)
+        finally:
+            os.environ.pop("PIXIN_CHAIN_MAX")
+
+    def test_a_model_that_invents_tool_names_comes_after_every_strong_and_fast_model(self):
+        inv = result("a", "a-inv", tier_hard=6)
+        inv["toolInvented"], inv["toolOk"] = True, False
+        inv["tier"] = pm.tier_of(inv)
+        sts = [status("a", inv), status("b", result("b", "b-fast", tier_hard=5))]
+        sel = pm.choose(sts, priority={"a": 1, "b": 2})
+        self.assertEqual([sel["primary"]["model"]] + [f["model"] for f in sel["fallbacks"]], ["b-fast", "a-inv"])
 
     def test_last_resort_tier_still_contributes(self):
         weak = result("b", "b1", tier_hard=3)
@@ -225,6 +265,101 @@ class ProbeAgainstFakeTests(ProbeEnv):
         self.assertGreaterEqual(len(sel["fallbacks"]), 2)
         self.assertGreaterEqual(len(others), 2)
         self.assertNotIn("key-aaa", open(pm.models_path()).read())
+
+    # ---- more providers: Cerebras, Mistral, Cloudflare Workers AI, GitHub Models ----------------------------
+    def test_a_provider_whose_extra_variable_is_missing_is_quietly_skipped_like_one_with_no_key(self):
+        os.environ["CLOUDFLARE_API_TOKEN"] = "cf-token-0123456789"
+        os.environ.pop("CLOUDFLARE_ACCOUNT_ID", None)
+        cf = [x for x in pm.load_providers() if x["name"] == "cloudflare"][0]
+        ki = pm.key_info(cf)
+        self.assertEqual(ki["state"], "missing")
+        self.assertIn("CLOUDFLARE_ACCOUNT_ID is not set", ki["msg"])
+        st = pm.probe_provider(cf, None)
+        self.assertEqual(st["calls"], 0)                                                     # not a single call, not an error
+        self.assertFalse(st["configured"])
+        self.assertNotIn("error", st)
+
+    def test_the_account_id_is_put_into_the_cloudflare_addresses(self):
+        os.environ.update(CLOUDFLARE_API_TOKEN="cf-token-0123456789", CLOUDFLARE_ACCOUNT_ID="acc123")
+        cf = [x for x in pm.load_providers() if x["name"] == "cloudflare"][0]
+        self.assertEqual(cf["baseUrl"], "https://api.cloudflare.com/client/v4/accounts/acc123/ai/v1")
+        self.assertTrue(cf["modelsUrl"].startswith("https://api.cloudflare.com/client/v4/accounts/acc123/ai/models/search"))
+        self.assertEqual(pm.key_info(cf)["state"], "ok")
+
+    def test_the_cloudflare_and_github_model_lists_are_understood(self):
+        orig = pm.http_json
+        try:
+            pm.http_json = lambda url, headers, body, key: {"result": [{"name": "@cf/meta/llama-3.3-70b-instruct-fp8-fast"}, {"name": "@cf/qwen/qwq-32b"}, {"x": 1}]}
+            cf = {"name": "cloudflare", "kind": "openai", "baseUrl": "https://x/ai/v1", "modelsUrl": "https://x/ai/models/search", "modelsFormat": "cloudflare", "keyEnv": "K"}
+            self.assertEqual([m["id"] for m in pm.list_models(cf, "k")], ["@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/qwen/qwq-32b"])
+            seen = {}
+
+            def gh(url, headers, body, key):
+                seen["url"], seen["headers"] = url, headers
+                return [{"id": "openai/gpt-4.1-mini", "supported_output_modalities": ["text"]}, {"id": "openai/text-embedding-3-small", "supported_output_modalities": ["embeddings"]},
+                        {"id": "meta/llama-3.3-70b-instruct"}]
+            pm.http_json = gh
+            g = {"name": "ghmodels", "kind": "openai", "baseUrl": "https://models.github.ai/inference", "modelsUrl": "https://models.github.ai/catalog/models",
+                 "modelsFormat": "github", "extraHeaders": {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}, "keyEnv": "K"}
+            self.assertEqual([m["id"] for m in pm.list_models(g, "k")], ["openai/gpt-4.1-mini", "meta/llama-3.3-70b-instruct"])
+            self.assertEqual(seen["url"], "https://models.github.ai/catalog/models")
+            self.assertEqual(seen["headers"]["Accept"], "application/vnd.github+json")        # GitHub's own headers are sent
+            self.assertEqual(seen["headers"]["Authorization"], "Bearer k")
+        finally:
+            pm.http_json = orig
+
+    def test_every_provider_in_the_file_is_a_real_entry_with_its_variable_and_a_https_address(self):
+        provs = {p["name"]: p for p in pm.load_providers()}
+        self.assertEqual(set(provs), {"nvidia", "mistral", "gemini", "cerebras", "cloudflare", "openrouter", "groq", "ghmodels"})
+        want = {"nvidia": "NVIDIA_API_KEY", "mistral": "MISTRAL_API_KEY", "gemini": "GEMINI_API_KEY", "cerebras": "CEREBRAS_API_KEY",
+                "cloudflare": "CLOUDFLARE_API_TOKEN", "openrouter": "OPENROUTER_API_KEY", "groq": "GROQ_API_KEY", "ghmodels": "GITHUB_MODELS_TOKEN"}
+        for name, var in want.items():
+            self.assertEqual(provs[name]["keyEnv"], var, name)
+            self.assertTrue(provs[name]["baseUrl"].startswith("https://"), name)
+            self.assertTrue(provs[name].get("signup") and provs[name].get("freeLimits"), name)
+        self.assertEqual(provs["mistral"]["baseUrl"], "https://api.mistral.ai/v1")
+        self.assertEqual(provs["cerebras"]["baseUrl"], "https://api.cerebras.ai/v1")
+        self.assertEqual(provs["ghmodels"]["baseUrl"], "https://models.github.ai/inference")
+        self.assertTrue(provs["openrouter"]["freeOnly"])                                      # free models only, as before
+        self.assertNotEqual(provs["ghmodels"]["name"], "github-models")                      # that name is an alias for GitHub Copilot in Hermes
+
+    # ---- new models are tried at most once a week; every other pass only confirms the known-good list --------
+    def test_new_candidates_are_tried_at_most_once_a_week_and_every_pass_confirms_the_known_list(self):
+        f = self.add("www", models=["w-b-8b", "w-a-8b"])
+        self.finish_setup()
+        res1 = pm.run_probe()
+        pm.write_result(res1)
+        self.assertEqual(sorted({c for c in self.chat_models(f)}), ["w-a-8b", "w-b-8b"])      # nothing known yet: it explores
+        f.srv.shutdown(); f.srv.server_close()
+        f2 = Fake(tmp=self.tmp, key="key-www-0123456789abcdef", name="www", log=f.log, models=["w-c-70b", "w-b-8b", "w-a-8b"])   # a NEW, bigger model appears
+        self.fakes.append(f2)
+        self.entries[0]["baseUrl"] = f2.url()
+        self.finish_setup()
+        res2 = pm.run_probe(now=time.time() + 7 * 3600)
+        self.assertNotIn("w-c-70b", self.chat_models(f2))                                    # not tried: confirming the known-good list
+        self.assertIn("confirming the known-good list only", res2["providers"][0]["explore"])
+        pm.write_result(res2)
+        base = time.time()
+        for day in range(1, 7):                                                              # a pass every day, as in real life (the probe runs every 6 hours)
+            pm.write_result(pm.run_probe(now=base + day * 24 * 3600 + 3600))
+            self.assertNotIn("w-c-70b", self.chat_models(f2), "day %d" % day)               # never before the week is over
+        res4 = pm.run_probe(now=base + 8 * 24 * 3600)
+        self.assertIn("w-c-70b", self.chat_models(f2))                                       # a week later it is tried
+        self.assertNotIn("explore", res4["providers"][0])
+
+    def test_with_no_known_good_model_a_provider_explores_at_once_whatever_the_week(self):
+        f = self.add("zzz", models=["z-a-8b"], model_errors={"z-a-8b": (404, {"error": {"message": "model not found for account"}})})
+        self.finish_setup()
+        pm.write_result(pm.run_probe())
+        before = len(self.chat_models(f))
+        f.srv.shutdown(); f.srv.server_close()
+        f2 = Fake(tmp=self.tmp, key="key-zzz-0123456789abcdef", name="zzz", log=f.log, models=["z-a-8b", "z-b-70b"])
+        self.fakes.append(f2)
+        self.entries[0]["baseUrl"] = f2.url()
+        self.finish_setup()
+        res = pm.run_probe(now=time.time() + 7 * 3600)
+        self.assertIn("z-b-70b", self.chat_models(f2))                                       # nothing known-good, so a new model is tried now
+        self.assertEqual(res["selection"]["primary"]["model"], "z-b-70b")
 
     # ---- models that invent tool names ---------------------------------------------------------------------
     def test_a_model_that_invents_a_tool_name_is_ranked_below_every_model_that_does_not_even_if_it_answers_better(self):
@@ -997,6 +1132,19 @@ class ApplyConfigTests(unittest.TestCase):
         self.assertEqual(cfg["providers"]["groq"]["base_url"], "https://api.groq.com/openai/v1")
         self.assertEqual(cfg["providers"]["groq"]["key_env"], "GROQ_API_KEY")
         self.assertNotIn("gemini", cfg["providers"])
+
+    def test_the_five_openai_compatible_providers_are_custom_providers_and_the_account_id_stays_a_reference(self):
+        sel = {"selection": {"primary": {"provider": "nvidia", "model": "n"}, "fallbacks": [
+            {"provider": name, "model": "m-" + name} for name in ("cloudflare", "mistral", "cerebras", "ghmodels", "groq", "gemini", "openrouter")]}}
+        cfg = apply_config.build_config({}, sel, PROVIDERS)
+        self.assertEqual(sorted(cfg["providers"]), ["cerebras", "cloudflare", "ghmodels", "groq", "mistral"])   # gemini, openrouter, nvidia are built in
+        self.assertEqual(cfg["providers"]["cloudflare"]["base_url"], "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/ai/v1")
+        self.assertEqual(cfg["providers"]["cloudflare"]["key_env"], "CLOUDFLARE_API_TOKEN")
+        self.assertEqual(cfg["providers"]["ghmodels"]["key_env"], "GITHUB_MODELS_TOKEN")
+        self.assertEqual([f["provider"] for f in cfg["fallback_providers"]][:3], ["cloudflare", "mistral", "cerebras"])
+        for entry in cfg["providers"].values():
+            self.assertEqual(sorted(entry), ["base_url", "key_env", "name", "transport"])        # nothing the agent would warn about
+            self.assertNotRegex(entry["base_url"], r"(?<!\$)\{[A-Z]")                          # no unconverted placeholder
 
     def test_a_custom_provider_entry_has_no_marker_key_the_agent_would_warn_about(self):
         cfg = apply_config.build_config({}, self.SELECTION, PROVIDERS)

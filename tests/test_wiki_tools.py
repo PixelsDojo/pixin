@@ -615,6 +615,18 @@ class SoulAndConfigTests(unittest.TestCase):
         self.assertIs(srv["tools"]["resources"], False)
         self.assertEqual(srv["args"], ["/opt/pixin/pixin_mcp.py"])
 
+    def test_the_providers_report_names_every_provider_its_variable_and_its_order(self):
+        with open(os.path.join(ROOT, "docs", "free-providers.md"), encoding="utf-8") as fh:
+            doc = fh.read()
+        with open(os.path.join(ROOT, "pixin", "providers.json"), encoding="utf-8") as fh:
+            provs = sorted(json.load(fh)["providers"], key=lambda p: p["priority"])
+        for p in provs:
+            self.assertIn("`%s`" % p["keyEnv"], doc, p["name"])
+        self.assertIn("`CLOUDFLARE_ACCOUNT_ID`", doc)
+        self.assertEqual([p["name"] for p in provs], ["nvidia", "mistral", "gemini", "cerebras", "cloudflare", "openrouter", "groq", "ghmodels"])
+        self.assertIn("NVIDIA → Mistral → Gemini → Cerebras → Cloudflare → OpenRouter → Groq → GitHub Models", doc)
+        self.assertIn("How sure are these numbers", doc)
+
     def test_the_image_copies_the_tool_files(self):
         with open(os.path.join(ROOT, "Dockerfile"), encoding="utf-8") as fh:
             d = fh.read()

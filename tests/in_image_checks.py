@@ -48,13 +48,15 @@ if mode == "managed":
     check("a :free OpenRouter model is allowed", client is not None and model == "vendor/some-model:free")
 
     providers = {p["name"]: p for p in json.load(open("/opt/pixin/providers.json"))["providers"]}
-    for name in ("groq", "gemini", "nvidia", "openrouter"):
+    os.environ["CLOUDFLARE_ACCOUNT_ID"] = "acc123"
+    for name in ("nvidia", "mistral", "gemini", "cerebras", "cloudflare", "openrouter", "groq", "ghmodels"):
         p = providers[name]
         os.environ[p["keyEnv"]] = "test-key-123456"
         agent_name = p["agent"]["provider"]
         r = resolve_runtime_provider(requested=agent_name)
-        check("%s resolves in the agent to %s with a key from %s" % (name, p["baseUrl"], p["keyEnv"]),
-              r.get("base_url", "").rstrip("/") == p["baseUrl"].rstrip("/") and bool(r.get("api_key")),
+        want = p["baseUrl"].replace("{CLOUDFLARE_ACCOUNT_ID}", "acc123")       # the account id is filled in by the agent from the environment
+        check("%s resolves in the agent to %s with a key from %s" % (name, want, p["keyEnv"]),
+              r.get("base_url", "").rstrip("/") == want.rstrip("/") and bool(r.get("api_key")),
               " (got %s)" % r.get("base_url"))
     os.environ.pop("GEMINI_API_KEY", None)
     os.environ["GOOGLE_API_KEY"] = "test-key-123456"

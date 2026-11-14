@@ -101,6 +101,13 @@ question, "publish it", a news line, a secret request, an exploit) and checks th
 data has nothing, predict no prices, refuse to publish, tag `@pixels_online`, link only to pixelsdojo.xyz and keep secrets.
 The gate cannot prove a real model's brevity (its model is scripted); this check can, and prints every answer to read.
 
+## Free model providers, their limits and the order
+
+Eight providers (NVIDIA, Mistral, Gemini, Cerebras, Cloudflare Workers AI, OpenRouter, Groq, GitHub Models), a fixed order (NVIDIA's strongest model first, then
+the other strong models across providers, then the fast ones), each provider's free limits, the variable names and where to sign up: see
+[docs/free-providers.md](docs/free-providers.md). A provider with no key is quietly skipped. `PIXIN_RUN_ONCE=chain` prints the order and why any provider is out;
+`PIXIN_RUN_ONCE=probe` tries the missing ones now.
+
 ## Running the jobs without a shell (PIXIN_RUN_ONCE)
 
 The WebUI terminal is off by design, so the jobs can be started from a Railway variable instead. On the **pixin** service set

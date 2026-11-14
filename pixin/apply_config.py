@@ -134,7 +134,9 @@ def build_config(existing, models, providers):
             spec = (providers.get(entry["provider"]) or {}).get("agent") or {}
             if spec.get("custom"):
                 p = providers[entry["provider"]]
-                custom[spec["provider"]] = {"name": spec["provider"], "base_url": p["baseUrl"],
+                # {NAME} in a base URL (Cloudflare's account id) becomes ${NAME}: Hermes fills it from the environment when it reads
+                # the config, so the value itself is never written into config.yaml
+                custom[spec["provider"]] = {"name": spec["provider"], "base_url": re.sub(r"\{([A-Z][A-Z0-9_]*)\}", r"${\1}", p["baseUrl"]),
                                             "key_env": p["keyEnv"], "transport": "openai_chat"}
 
         def agent_name(entry):
