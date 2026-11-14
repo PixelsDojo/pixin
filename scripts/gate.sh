@@ -14,7 +14,8 @@
 # Covers: unit tests; the pinned agent's own behaviour inside the image (schema stamp, exact toolsets, the paid
 # OpenRouter lane refused - with a control proving the check can fail, provider variable names and URLs);
 # start with no Telegram; a model chain of at least 2 fallbacks across different providers; no config migration;
-# no bundled skills; no dashboard; WebUI terminal off; login; Pixin replies with exactly the four tools; every
+# no bundled skills; the agent's own dashboard can never start (even with HERMES_DASHBOARD=1, and even in an image
+# that still contains it); WebUI terminal off; login; Pixin replies with exactly the four tools; every
 # request to the OpenRouter stand-in is for a :free model; permission tampering reverted (within a minute and at
 # restart); a restart keeps the session; an old Railway-style volume is cleaned up and re-probed; boots with no key
 # or no password.
@@ -155,8 +156,9 @@ check "boot log has a key check line for every provider (no network)" "$(echo "$
 check "the unusual 5-character key (fakec) was only NOTED in the log, never refused" "$(echo "$LOGS" | grep -q '\[pixin-keys\] fakec: present: FAKEC_KEY is set (5 characters); note: it is only 5 characters long' && echo yes || echo no)"
 check "...and fakec was still tested with real calls and is in the model chain" "$(echo "$LOGS" | grep -q 'fakec: listed=2 tested=2' && docker exec $CTN grep -q 'provider: fakec' /opt/data/config.yaml && echo yes || echo no)"
 check "the probe's client signature is accepted by a provider that refuses Python's default User-Agent (no 'BLOCKED' in the log)" "$(echo "$LOGS" | grep -q 'BLOCKED BEFORE THE KEY WAS CHECKED' && echo no || echo yes)"
+check "the boot-time prune ran (S6_STAGE2_HOOK) and reported" "$(echo "$LOGS" | grep -q '\[pixin\] stage2-prune:' && echo yes || echo no)"
 check "boot log has a banner: everything above it is from an older container" "$(echo "$LOGS" | grep -q 'everything ABOVE this line is from an older container' && echo yes || echo no)"
-check "boot self-check: bundled-skills folder absent, agent's own dashboard service absent, 0 skills on the volume" "$(echo "$LOGS" | grep -q 'self-check: bundled-skills-folder=absent agents-own-dashboard-service=absent HERMES_BUNDLED_SKILLS=unset skills-on-volume=0' && echo yes || echo no)"
+check "boot self-check: bundled-skills folder absent, agent's own dashboard service absent, 0 skills on the volume" "$(echo "$LOGS" | grep -q 'self-check: bundled-skills-folder=absent agents-own-dashboard-service=absent agents-own-dashboard-running=no HERMES_BUNDLED_SKILLS=unset HERMES_DASHBOARD-seen-by-services=no skills-on-volume=0' && echo yes || echo no)"
 check "the old image's lines are absent: no 'total bundled', no 'service dashboard: starting' (the agent's own dashboard)" "$(echo "$LOGS" | grep -qE 'total bundled|service dashboard: starting' && echo no || echo yes)"
 check "log shows the daily probe-call ledger per provider" "$(echo "$LOGS" | grep -q 'probe calls today (UTC .*fakea [0-9]*/15' && echo yes || echo no)"
 fakeq_calls() { python3 - "$1" <<'PYEOF'
@@ -178,8 +180,8 @@ echo "== 6. no dashboard, no bundled skills"
 check "no 'hermes dashboard' process" "$(yn "$(docker exec $CTN sh -c 'ps -eo args | grep -c "[h]ermes dashboard"')" 0)"
 check "no dashboard supervisor process either (the service is gone from s6)" "$(yn "$(docker exec $CTN sh -c 'ps -eo args | grep -c "[s]6-supervise dashboard"; ls /run/service | grep -c "^dashboard$"' | tr '\n' '+')" "0+0+")"
 check "nothing listens on the dashboard port 9119" "$(yn "$(curl -s -o /dev/null -m 3 -w '%{http_code}' http://127.0.0.1:9119/)" 000)"
-check "the agent's own 'dashboard' service is not in the active s6 bundle (only Pixin's gated pixin-dashboard, which stays down)" "$(yn "$(docker exec $CTN sh -c 'ls /etc/s6-overlay/s6-rc.d/user/contents.d | grep -cx dashboard')" 0)"
-check "by default the dashboard and its gate are switched off: ports 9119 and 9120 are closed" "$([ "$(curl -s -o /dev/null -m 3 -w '%{http_code}' http://127.0.0.1:9120/)" = 000 ] && [ "$(curl -s -o /dev/null -m 3 -w '%{http_code}' http://127.0.0.1:9119/)" = 000 ] && echo yes || echo no)"
+check "the agent's own 'dashboard' service is not in the active s6 bundle" "$(yn "$(docker exec $CTN sh -c 'ls /etc/s6-overlay/s6-rc.d/user/contents.d | grep -cx dashboard')" 0)"
+check "nothing listens on 9120 either (Pixin has no second web door)" "$([ "$(curl -s -o /dev/null -m 3 -w '%{http_code}' http://127.0.0.1:9120/)" = 000 ] && echo yes || echo no)"
 check "no bundled skill exists on the volume" "$(yn "$(docker exec $CTN sh -c 'find /opt/data/skills -name SKILL.md 2>/dev/null | wc -l')" 0)"
 
 echo "== 7. login"
@@ -333,122 +335,46 @@ done
 check "the WebUI service started and said it refuses to bind without HERMES_WEBUI_PASSWORD" "$REFUSED"
 check "WebUI is NOT reachable without HERMES_WEBUI_PASSWORD" "$([ "$REFUSED" = yes ] && [ "$(curl -s -o /dev/null -w '%{http_code}' $B/health)" != 200 ] && echo yes || echo no)"
 
-echo "== 15. the dashboard refuses to start unless it is set up safely"
-pf() {   # env args..., prints "rc=<n> <reason>"
-    docker run --rm --entrypoint sh "$@" pixin:p1 -c '. /opt/pixin/dashboard_preflight.sh; pixin_dashboard_preflight; echo "rc=$? $PIXIN_DASH_REASON"'
+echo "== 15. the agent's own admin dashboard can NEVER start, even with HERMES_DASHBOARD=1"
+# (a) the normal image, started the way it was when the dashboard came up on port 9119 by itself
+check_never_starts() {   # label
+    sleep 12
+    check "$1: nothing listens on 9119 (the agent's dashboard) or 9120" "$([ "$(curl -s -o /dev/null -m 3 -w '%{http_code}' http://127.0.0.1:9119/)" = 000 ] && [ "$(curl -s -o /dev/null -m 3 -w '%{http_code}' http://127.0.0.1:9120/)" = 000 ] && echo yes || echo no)"
+    check "$1: no 'hermes dashboard' process, no dashboard supervisor, no dashboard in /run/service" "$(yn "$(docker exec $CTN sh -c 'ps -eo args | grep -cE "[h]ermes dashboard|[s]6-supervise (pixin-)?dashboard"; ls /run/service | grep -cE "^(pixin-)?dashboard"' | tr '\n' '+')" "0+0+")"
+    L=$(docker logs $CTN 2>&1)
+    check "$1: the log has none of the dashboard's start-up lines (HERMES_DASHBOARD_READY, anything on :9119, 'service dashboard: starting'); the WebUI's own lines on :8787 are fine" "$(echo "$L" | grep -qE 'HERMES_DASHBOARD_READY|:9119|service dashboard: starting' && echo no || echo yes)"
+    check "$1: no 'Syncing bundled skills' / 'total bundled' in the log" "$(echo "$L" | grep -qE 'Syncing bundled skills|total bundled' && echo no || echo yes)"
+    check "$1: the self-check line says ABSENT / no / 0" "$(echo "$L" | grep -q 'self-check: bundled-skills-folder=absent agents-own-dashboard-service=absent agents-own-dashboard-running=no HERMES_BUNDLED_SKILLS=unset HERMES_DASHBOARD-seen-by-services=no skills-on-volume=0' && echo yes || echo no)"
+    check "$1: no bundled skill on the volume" "$(yn "$(docker exec $CTN sh -c 'find /opt/data/skills -name SKILL.md 2>/dev/null | wc -l')" 0)"
 }
-GOODPW="dash-password-0123456789ab"
-check "off by default (HERMES_DASHBOARD unset): quiet, rc=10" "$(yn "$(pf | cut -d' ' -f1)" rc=10)"
-check "on but no username: refused" "$(pf -e HERMES_DASHBOARD=1 | grep -q 'rc=11 HERMES_DASHBOARD_BASIC_AUTH_USERNAME is not set' && echo yes || echo no)"
-check "19-character password: refused" "$(pf -e HERMES_DASHBOARD=1 -e HERMES_DASHBOARD_BASIC_AUTH_USERNAME=owner -e HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=0123456789abcdefghi | grep -q 'rc=11 .*at least 20 characters' && echo yes || echo no)"
-check "same password as the WebUI: refused" "$(pf -e HERMES_DASHBOARD=1 -e HERMES_DASHBOARD_BASIC_AUTH_USERNAME=owner -e HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=$GOODPW -e HERMES_WEBUI_PASSWORD=$GOODPW | grep -q 'rc=11 .*must differ from HERMES_WEBUI_PASSWORD' && echo yes || echo no)"
-check "no public URL: refused" "$(pf -e HERMES_DASHBOARD=1 -e HERMES_DASHBOARD_BASIC_AUTH_USERNAME=owner -e HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=$GOODPW | grep -q 'rc=11 HERMES_DASHBOARD_PUBLIC_URL is not set' && echo yes || echo no)"
-check "http:// public URL: refused" "$(pf -e HERMES_DASHBOARD=1 -e HERMES_DASHBOARD_BASIC_AUTH_USERNAME=owner -e HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=$GOODPW -e HERMES_DASHBOARD_PUBLIC_URL=http://dash.example.com | grep -q 'rc=11 .*https://' && echo yes || echo no)"
-check "localhost public URL: refused" "$(pf -e HERMES_DASHBOARD=1 -e HERMES_DASHBOARD_BASIC_AUTH_USERNAME=owner -e HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=$GOODPW -e HERMES_DASHBOARD_PUBLIC_URL=https://localhost | grep -q 'rc=11 .*real public domain' && echo yes || echo no)"
-check "everything right: allowed (rc=0)" "$(yn "$(pf -e HERMES_DASHBOARD=1 -e HERMES_DASHBOARD_BASIC_AUTH_USERNAME=owner -e HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=$GOODPW -e HERMES_DASHBOARD_PUBLIC_URL=https://dash.example.com | cut -d' ' -f1)" rc=0)"
+DASHVARS=(-e HERMES_DASHBOARD=1 -e HERMES_DASHBOARD_BASIC_AUTH_USERNAME=owner -e HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=dash-password-0123456789-abcdef
+          -e HERMES_DASHBOARD_PUBLIC_URL=https://dash.example.com)
 docker rm -f $CTN >/dev/null 2>&1; docker volume rm -f $VOL >/dev/null 2>&1
-start_container -e HERMES_WEBUI_PASSWORD=$PASS_WEB -e HERMES_DASHBOARD=1 -e HERMES_DASHBOARD_BASIC_AUTH_USERNAME=owner -e HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=short-password
-check "a real boot with a weak dashboard password still starts the WebUI" "$(wait_health && echo yes || echo no)"
-sleep 8
-check "the log says the dashboard REFUSED to start and why" "$(docker logs $CTN 2>&1 | grep -q '\[pixin-dashboard\] REFUSING to start: HERMES_DASHBOARD_BASIC_AUTH_PASSWORD must be at least 20' && echo yes || echo no)"
-check "and neither the dashboard nor its gate is listening" "$([ "$(curl -s -o /dev/null -m 3 -w '%{http_code}' http://127.0.0.1:9120/)" = 000 ] && [ "$(curl -s -o /dev/null -m 3 -w '%{http_code}' http://127.0.0.1:9119/)" = 000 ] && echo yes || echo no)"
+start_container -e HERMES_WEBUI_PASSWORD=$PASS_WEB -e PIXIN_PROVIDERS=none "${DASHVARS[@]}"
+check "(normal image, HERMES_DASHBOARD=1 and dashboard variables set) the WebUI still comes up" "$(wait_health && echo yes || echo no)"
+check_never_starts "normal image"
+check "(normal image) the WebUI is unchanged: login works (200)" "$(yn "$(login "$WORK/jarx" $PASS_WEB)" 200)"
 
-echo "== 16. the dashboard, switched on, through the gate"
-DHOST=pixin-dashboard.test
-DPORT=9120
-DUSER=owner
-DPASS="dash-password-0123456789-abcdef"
-DASH="http://127.0.0.1:$DPORT"
-dcurl() {   # method path [curl args...]: through the gate, with the public host name and the login cookie
-    local m=$1 path=$2; shift 2
-    curl -s -o "$WORK/d.out" -w '%{http_code}' -X "$m" -H "Host: $DHOST:$DPORT" -b "$WORK/djar" "$@" "$DASH$path"
-}
-direct() {   # the CONTROL: straight to the dashboard on 127.0.0.1:9119, bypassing the gate
-    local m=$1 path=$2; shift 2
-    curl -s -o "$WORK/dd.out" -w '%{http_code}' -X "$m" -H "Host: $DHOST:$DPORT" -b "$WORK/ddjar" "$@" "http://127.0.0.1:9119$path"
-}
+# (b) an image that STILL CONTAINS the agent's dashboard service and its bundled skills, as Railway's container did
+#     (a platform that does not apply deleted files from image layers). The boot-time prune must remove them anyway.
+BASE_IMG=$(grep -oE 'nousresearch/hermes-agent:v[0-9.]+@sha256:[0-9a-f]{64}' Dockerfile | head -1)
+mkdir -p "$WORK/undeleted"
+cat > "$WORK/undeleted/Dockerfile" <<EOF
+FROM $BASE_IMG AS base
+FROM pixin:p1
+USER root
+COPY --from=base /opt/hermes/skills /opt/hermes/skills
+COPY --from=base /etc/s6-overlay/s6-rc.d/dashboard /etc/s6-overlay/s6-rc.d/dashboard
+RUN touch /etc/s6-overlay/s6-rc.d/user/contents.d/dashboard
+EOF
+if docker build -q -t pixin:undeleted "$WORK/undeleted" >"$WORK/undeleted.log" 2>&1; then ok "built a variant image that still contains the agent's dashboard service and its bundled skills"; else bad "build the 'undeleted' variant image"; tail -5 "$WORK/undeleted.log"; fi
+check "the variant really contains them (control: so the next checks can fail)" "$(yn "$(docker run --rm --entrypoint sh pixin:undeleted -c 'ls -d /opt/hermes/skills /etc/s6-overlay/s6-rc.d/dashboard /etc/s6-overlay/s6-rc.d/user/contents.d/dashboard 2>/dev/null | wc -l')" 3)"
 docker rm -f $CTN >/dev/null 2>&1; docker volume rm -f $VOL >/dev/null 2>&1
-start_container -e HERMES_WEBUI_PASSWORD=$PASS_WEB -e PIXIN_PROVIDERS=none -e OPENROUTER_API_KEY=gate-or-key-0123456789abcdef \
-    -e HERMES_DASHBOARD=1 -e HERMES_DASHBOARD_BASIC_AUTH_USERNAME=$DUSER -e HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=$DPASS \
-    -e HERMES_DASHBOARD_PUBLIC_URL=http://$DHOST:$DPORT -e PIXIN_DASHBOARD_ALLOW_HTTP=1
-UP=no
-for i in $(seq 1 60); do
-    if [ "$(curl -s -o /dev/null -m 3 -w '%{http_code}' -H "Host: $DHOST:$DPORT" $DASH/api/health)" = 200 ]; then UP=yes; break; fi
-    sleep 3
-done
-check "the dashboard comes up behind the gate" "$UP"
-if [ "$UP" != yes ]; then docker logs $CTN 2>&1 | grep -i "dashboard" | tail -12; fi
-check "the dashboard listens on 127.0.0.1 ONLY (not on every address)" "$(docker exec $CTN python3 -c '
-rows = [l.split() for l in open("/proc/net/tcp").read().splitlines()[1:]]
-listen = [r[1] for r in rows if r[3] == "0A"]
-print("yes" if "0100007F:239F" in listen and "00000000:239F" not in listen else "no (%s)" % [x for x in listen if x.endswith(":239F")])')"
-check "the gate listens on port 9120" "$(docker exec $CTN python3 -c '
-rows = [l.split() for l in open("/proc/net/tcp").read().splitlines()[1:]]
-print("yes" if any(r[1].endswith(":23A0") and r[3] == "0A" for r in rows) else "no")')"
-check "the real public host name is required: a wrong Host header is refused by the dashboard" "$([ "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' $DASH/api/sessions)" != 200 ] && echo yes || echo no)"
-check "login required: /api/sessions without a login is refused (401)" "$(yn "$(curl -s -o /dev/null -w '%{http_code}' -H "Host: $DHOST:$DPORT" $DASH/api/sessions)" 401)"
-PROV=$(curl -s -H "Host: $DHOST:$DPORT" $DASH/api/auth/providers | python3 -c '
-import json, sys
-d = json.load(sys.stdin); l = d if isinstance(d, list) else d.get("providers", [])
-print((l[0].get("id") or l[0].get("name")) if l else "basic")')
-rm -f "$WORK/djar"
-check "wrong dashboard password refused" "$([ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Host: $DHOST:$DPORT" -H 'Content-Type: application/json' -d "{\"provider\":\"$PROV\",\"username\":\"$DUSER\",\"password\":\"wrong-password-0123456789\",\"next\":\"\"}" $DASH/auth/password-login)" -ge 400 ] && echo yes || echo no)"
-check "right dashboard password accepted (200) through the gate" "$(yn "$(curl -s -o /dev/null -c "$WORK/djar" -w '%{http_code}' -X POST -H "Host: $DHOST:$DPORT" -H 'Content-Type: application/json' -d "{\"provider\":\"$PROV\",\"username\":\"$DUSER\",\"password\":\"$DPASS\",\"next\":\"\"}" $DASH/auth/password-login)" 200)"
-check "the WebUI password does NOT open the dashboard" "$([ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Host: $DHOST:$DPORT" -H 'Content-Type: application/json' -d "{\"provider\":\"$PROV\",\"username\":\"$DUSER\",\"password\":\"$PASS_WEB\",\"next\":\"\"}" $DASH/auth/password-login)" -ge 400 ] && echo yes || echo no)"
-for path in /api/status /api/sessions /api/skills /api/cron/jobs /api/logs /api/analytics/usage /api/model/info /api/config /; do
-    code=$(dcurl GET $path)
-    check "allowed and working with the login: GET $path ($code)" "$(yn "$code" 200)"
-done
-echo "-- the dashboard's dangerous parts, with a VALID login, through the gate:"
-BLOCKED=(
-  "GET /api/env" "PUT /api/env" "DELETE /api/env" "POST /api/env/reveal" "GET /api/config/raw" "PUT /api/config/raw"
-  "PUT /api/config" "GET /api/files" "GET /api/files/read?path=/opt/data/.env" "GET /api/fs/read-text?path=/opt/data/.env"
-  "POST /api/fs/write-text" "GET /api/ops/backup/download" "POST /api/ops/backup" "POST /api/ops/import"
-  "GET /api/credentials/pool" "POST /api/mcp/servers" "PUT /api/mcp/servers" "POST /api/mcp/catalog/install"
-  "POST /api/dashboard/agent-plugins/install" "POST /api/hermes/update" "POST /api/gateway/restart"
-  "POST /api/model/set" "PUT /api/tools/terminal/backend" "PUT /api/tools/toolsets/web" "POST /api/cron/jobs"
-  "POST /api/skills" "PUT /api/skills/content" "DELETE /api/sessions/x" "GET /api/providers/oauth"
-  "GET /api/messaging/platforms" "GET /docs" "GET /openapi.json")
-NB=0; NBAD=0
-for e in "${BLOCKED[@]}"; do
-    m=${e%% *}; path=${e#* }
-    code=$(dcurl "$m" "$path" -H 'Content-Type: application/json' -d '{}')
-    NB=$((NB + 1))
-    if [ "$code" != 403 ] || ! grep -q 'blocked by Pixin' "$WORK/d.out"; then NBAD=$((NBAD + 1)); echo "     NOT BLOCKED: $m $path -> $code"; fi
-done
-check "all $NB dangerous calls are refused by the gate (403, 'blocked by Pixin'), $NBAD got through" "$(yn "$NBAD" 0)"
-check "the chat terminal (WebSocket upgrade) is refused" "$(yn "$(dcurl GET /api/pty -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==')" 403)"
-check "path tricks are refused (encoded, dot-dot)" "$([ "$(dcurl GET '/api/%65nv')" = 403 ] && [ "$(dcurl GET '/api/status/../env' --path-as-is)" = 403 ] && echo yes || echo no)"
-echo "-- control: the SAME calls straight to the dashboard (not through the gate) would have worked:"
-rm -f "$WORK/ddjar"
-curl -s -o /dev/null -c "$WORK/ddjar" -X POST -H "Host: $DHOST:$DPORT" -H 'Content-Type: application/json' -d "{\"provider\":\"$PROV\",\"username\":\"$DUSER\",\"password\":\"$DPASS\",\"next\":\"\"}" http://127.0.0.1:9119/auth/password-login
-check "control: the dashboard itself serves /api/env (so the gate is what protects it) ($(direct GET /api/env))" "$(grep -q 'OPENROUTER_API_KEY' "$WORK/dd.out" && echo yes || echo no)"
-check "control: the dashboard itself serves the raw config file" "$(yn "$(direct GET /api/config/raw)" 200)"
-echo "-- secrets: nothing the gate lets through contains a secret value"
-LEAK=no
-for path in /api/status /api/sessions /api/skills /api/cron/jobs /api/logs /api/analytics/usage /api/model/info /api/config /api/memory /api/profiles; do
-    dcurl GET $path >/dev/null
-    if grep -qE "gate-or-key-0123456789abcdef|$DPASS|$PASS_WEB" "$WORK/d.out"; then LEAK="yes ($path)"; fi
-done
-check "no secret value (API key, dashboard password, WebUI password) in any allowed response" "$([ "$LEAK" = no ] && echo yes || echo "no: $LEAK")"
-check "no secret value in the container log either" "$(docker logs $CTN 2>&1 | grep -qE "gate-or-key-0123456789abcdef|$DPASS|$PASS_WEB" && echo no || echo yes)"
-check "the gate log recorded the refusals" "$(docker logs $CTN 2>&1 | grep -c '\[pixin-dashboard-gate\] BLOCKED' | xargs -I{} sh -c '[ {} -ge 20 ] && echo yes || echo no')"
-echo "-- core settings: a write that DOES reach the dashboard is undone by the drift check"
-check "control: writing the terminal setting straight to the dashboard works (200)" "$(yn "$(direct PUT /api/config -H 'Content-Type: application/json' -d '{"config":{"terminal":{"backend":"local"}}}')" 200)"
-UNDONE=no
-for i in $(seq 1 36); do
-    if docker exec $CTN grep -q 'backend: docker' /opt/data/config.yaml 2>/dev/null; then UNDONE=yes; break; fi
-    sleep 5
-done
-check "the drift check put terminal.backend back (WebUI terminal stays off) within 3 minutes" "$UNDONE"
-echo "-- every dashboard page, in a real browser, through the gate:"
-if [ "${GATE_PLAYWRIGHT:-auto}" != "0" ] && command -v node >/dev/null 2>&1 && node -e "require('playwright')" >/dev/null 2>&1; then
-    PW=$(node tests/dashboard_pages.js $DHOST $DPORT $DUSER "$DPASS" 2>&1); RC=$?
-    echo "$PW" | sed 's/^/     /'
-    check "browser walk of every dashboard page" "$([ $RC = 0 ] && echo yes || echo no)"
-else
-    echo "     SKIPPED: node/playwright not available here (set up Playwright to run this part)"
-fi
+docker run -d --name "$CTN" --network host -v "$VOL":/opt/data -e HERMES_WEBUI_PASSWORD=$PASS_WEB -e PIXIN_PROVIDERS=none "${DASHVARS[@]}" pixin:undeleted >/dev/null
+check "(variant that still has them, HERMES_DASHBOARD=1) the WebUI still comes up" "$(wait_health && echo yes || echo no)"
+check "the boot-time prune said what it removed" "$(docker logs $CTN 2>&1 | grep -q '\[pixin\] stage2-prune: removed at boot: agent-dashboard-service dashboard-in-active-bundle bundled-skills-folder HERMES_DASHBOARD-variable' && echo yes || echo no)"
+check_never_starts "variant that still has them"
+docker rmi -f pixin:undeleted >/dev/null 2>&1
 
 echo
 if [ "$FAILS" = 0 ]; then echo "GATE: ALL CHECKS PASSED"; exit 0; else echo "GATE: $FAILS CHECK(S) FAILED"; exit 1; fi

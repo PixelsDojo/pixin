@@ -17,6 +17,12 @@ echo "[pixin] ================ boot of this container: everything ABOVE this lin
 # Which build is this? (Railway sets these variables; the image also has them baked in at build time.)
 echo "[pixin] build: image=[$(cat /opt/pixin/BUILD_INFO 2>/dev/null || echo unknown)] running: branch=${RAILWAY_GIT_BRANCH:-n/a} commit=${RAILWAY_GIT_COMMIT_SHA:-n/a}"
 
+# Belt and braces (the s6 stage-2 hook pixin/stage2-prune.sh already did this before the service list was read):
+# the bundled skills must not exist before Hermes' own boot step (01, next) looks for them, and the agent's own
+# dashboard switch must not be visible to anything it starts.
+rm -rf /opt/hermes/skills
+rm -f /run/s6/container_environment/HERMES_DASHBOARD
+
 mkdir -p "$HERMES_HOME"
 /opt/hermes/.venv/bin/python /opt/pixin/apply_config.py \
     || echo "[pixin] WARNING: early apply_config failed; Hermes will seed its own config this boot"

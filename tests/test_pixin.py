@@ -658,6 +658,22 @@ class ApplyConfigTests(unittest.TestCase):
         self.assertEqual(cfg["providers"]["groq"]["key_env"], "GROQ_API_KEY")
         self.assertNotIn("gemini", cfg["providers"])
 
+    def test_a_custom_provider_entry_has_no_marker_key_the_agent_would_warn_about(self):
+        cfg = apply_config.build_config({}, self.SELECTION, PROVIDERS)
+        self.assertEqual(sorted(cfg["providers"]["groq"]), ["base_url", "key_env", "name", "transport"])
+        self.assertNotIn("_pixin", json.dumps(cfg))
+
+    def test_an_old_config_with_the_marker_is_cleaned_and_the_provider_rewritten(self):
+        old = {"providers": {"groq": {"base_url": "https://old", "key_env": "X", "_pixin": True},
+                             "stale": {"base_url": "https://s", "_pixin": True},
+                             "mine": {"base_url": "https://mine", "key_env": "MINE"}}}
+        cfg = apply_config.build_config(old, self.SELECTION, PROVIDERS)
+        self.assertEqual(cfg["providers"]["groq"]["base_url"], "https://api.groq.com/openai/v1")
+        self.assertNotIn("stale", cfg["providers"])
+        self.assertEqual(cfg["providers"]["mine"], {"base_url": "https://mine", "key_env": "MINE"})   # the owner's own is kept
+        self.assertNotIn("_pixin", json.dumps(cfg))
+        self.assertEqual(cfg, apply_config.build_config(cfg, self.SELECTION, PROVIDERS))             # and it is stable
+
     def test_no_selection_means_no_model_block(self):
         cfg = apply_config.build_config({"model": {"provider": "x", "default": "y"}}, {"selection": None}, PROVIDERS)
         self.assertNotIn("model", cfg)
@@ -782,23 +798,50 @@ class RepoHygieneTests(unittest.TestCase):
         self.assertIn("RAILWAY_GIT_COMMIT_SHA", seed)
         self.assertIn("pixin-boot-id", seed)
 
-    def test_the_dashboard_is_off_by_default_and_only_reachable_through_the_gate(self):
+    def test_the_agents_own_dashboard_has_no_place_in_the_image(self):
         d = read("Dockerfile")
-        self.assertIn("HERMES_DASHBOARD=0", d)
-        self.assertIn("pixin-dashboard-gate", d)
-        run = read("railway/s6/pixin-dashboard/run")
-        self.assertIn("--host 127.0.0.1", run)
-        self.assertNotIn("0.0.0.0", "\n".join(l for l in run.splitlines() if not l.lstrip().startswith("#")))
-        self.assertIn("dashboard_preflight.sh", run)
-        self.assertIn("dashboard_preflight.sh", read("railway/s6/pixin-dashboard-gate/run"))
+        self.assertNotIn("pixin-dashboard", d)
+        self.assertNotIn("9120", d)
+        self.assertFalse(os.path.exists(os.path.join(ROOT, "railway/s6/pixin-dashboard")))
+        self.assertFalse(os.path.exists(os.path.join(ROOT, "pixin/dashboard_gate.py")))
+        self.assertIn("rm -rf /opt/hermes/skills /etc/s6-overlay/s6-rc.d/dashboard", d)
 
-    def test_the_boot_log_proves_what_this_container_contains(self):
-        seed = read("etc/cont-init.d/005-pixin-seed")
-        self.assertIn("everything ABOVE this line is from an older container", seed)
+    def test_s6_runs_the_prune_script_before_it_reads_the_service_list(self):
+        d = read("Dockerfile")
+        self.assertIn('S6_STAGE2_HOOK="sh /opt/pixin/stage2-prune.sh"', d)
+        self.assertTrue(os.path.exists(os.path.join(ROOT, "pixin/stage2-prune.sh")))
+
+    def test_the_prune_script_removes_the_dashboard_the_skills_and_the_switch_even_if_the_image_still_has_them(self):
+        tmp = tempfile.mkdtemp()
+        for rel in ("etc/s6-overlay/s6-rc.d/dashboard", "etc/s6-overlay/s6-rc.d/user/contents.d", "opt/hermes/skills/apple",
+                    "run/s6/container_environment", "etc/s6-overlay/s6-rc.d/hermes-webui"):
+            os.makedirs(os.path.join(tmp, rel))
+        for rel in ("etc/s6-overlay/s6-rc.d/dashboard/run", "etc/s6-overlay/s6-rc.d/user/contents.d/dashboard",
+                    "etc/s6-overlay/s6-rc.d/user/contents.d/hermes-webui", "opt/hermes/skills/apple/SKILL.md",
+                    "run/s6/container_environment/HERMES_DASHBOARD", "run/s6/container_environment/OTHER"):
+            open(os.path.join(tmp, rel), "w").write("x")
+        r = subprocess.run(["sh", os.path.join(ROOT, "pixin/stage2-prune.sh")], capture_output=True, text=True,
+                           env={"PATH": os.environ["PATH"], "PIXIN_TEST_ROOT": tmp})
+        self.assertEqual(r.returncode, 0)
+        gone = ("etc/s6-overlay/s6-rc.d/dashboard", "etc/s6-overlay/s6-rc.d/user/contents.d/dashboard", "opt/hermes/skills",
+                "run/s6/container_environment/HERMES_DASHBOARD")
+        for rel in gone:
+            self.assertFalse(os.path.exists(os.path.join(tmp, rel)), rel)
+        for rel in ("etc/s6-overlay/s6-rc.d/user/contents.d/hermes-webui", "run/s6/container_environment/OTHER",
+                    "etc/s6-overlay/s6-rc.d/hermes-webui"):
+            self.assertTrue(os.path.exists(os.path.join(tmp, rel)), rel)       # nothing else is touched
+        for word in ("agent-dashboard-service", "dashboard-in-active-bundle", "bundled-skills-folder", "HERMES_DASHBOARD-variable"):
+            self.assertIn(word, r.stdout)
+        again = subprocess.run(["sh", os.path.join(ROOT, "pixin/stage2-prune.sh")], capture_output=True, text=True,
+                               env={"PATH": os.environ["PATH"], "PIXIN_TEST_ROOT": tmp})
+        self.assertEqual(again.returncode, 0)
+        self.assertIn("nothing to remove", again.stdout)                         # idempotent
+
+    def test_the_self_check_reports_dashboard_and_skills_and_the_filesystem(self):
         setup = read("etc/cont-init.d/20-pixin-setup")
-        self.assertIn("self-check", setup)
-        self.assertIn("bundled-skills-folder=", setup)
-        self.assertIn("agents-own-dashboard-service=", setup)
+        for word in ("bundled-skills-folder=", "agents-own-dashboard-service=", "agents-own-dashboard-running=",
+                     "HERMES_DASHBOARD-seen-by-services=", "rootfs="):
+            self.assertIn(word, setup)
 
     def test_no_bundled_skills_and_no_dashboard_in_the_image(self):
         d = read("Dockerfile")
@@ -835,9 +878,7 @@ class RepoHygieneTests(unittest.TestCase):
     def test_shell_scripts_parse(self):
         for rel in ("etc/cont-init.d/005-pixin-seed", "etc/cont-init.d/20-pixin-setup", "railway/s6/hermes-webui/run",
                     "railway/s6/hermes-webui/finish", "railway/s6/pixin-probe/run", "railway/s6/pixin-probe/finish",
-                    "railway/s6/pixin-dashboard/run", "railway/s6/pixin-dashboard/finish",
-                    "railway/s6/pixin-dashboard-gate/run", "railway/s6/pixin-dashboard-gate/finish",
-                    "pixin/dashboard_preflight.sh"):
+                    "pixin/stage2-prune.sh"):
             r = subprocess.run(["sh", "-n", os.path.join(ROOT, rel)], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, rel + ": " + r.stderr)
         r = subprocess.run(["bash", "-n", os.path.join(ROOT, "scripts/gate.sh")], capture_output=True, text=True)

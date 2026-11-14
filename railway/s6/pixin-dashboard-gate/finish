@@ -1,4 +1,0 @@
-#!/command/with-contenv sh
-# shellcheck shell=sh
-[ -e /run/pixin-dashboard-gate.down ] && exit 125
-exit 0

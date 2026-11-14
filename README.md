@@ -45,34 +45,24 @@ and `scripts/gate.sh`. Never `:latest`.
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_USERS` | P4, leave unset | Telegram |
 | `XFLUX_API_KEY` | P3, leave unset | X research, hard cap 25 calls/day |
 
-### The Hermes dashboard (optional, off by default)
+### No second web door: the agent's own admin dashboard can never start
 
-The Hermes dashboard is a full admin console. In this version it can read and change API keys and `.env`, read and
-write any file, download a backup of the whole data folder, add MCP servers, install plugins, change config and open a
-chat terminal. So it is never exposed directly. When switched on it listens on `127.0.0.1` only, and the only way in is
-the **Pixin gate** (port 9120): a default-deny filter that lets through a short read-only list and refuses everything
-else (HTTP 403, even with a valid login). It also refuses every WebSocket, odd paths, and scrubs the value of any
-secret from the responses.
+The WebUI is the only web interface. The Hermes Agent also ships its own separate admin dashboard (port 9119 by default).
+In this version it can read and change API keys and `.env`, read and write any file, download a backup of the whole data
+folder, add MCP servers, install plugins and open a terminal, and it has no filter. Pixin never runs it:
 
-| Variable | What |
-|---|---|
-| `HERMES_DASHBOARD` | `1` to switch it on. Anything else (or unset) = off, nothing listens. |
-| `HERMES_DASHBOARD_BASIC_AUTH_USERNAME` | the login name |
-| `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD` | at least 20 characters, and different from `HERMES_WEBUI_PASSWORD` |
-| `HERMES_DASHBOARD_PUBLIC_URL` | `https://<the dashboard's own domain>` (also the only Host name it will answer to) |
-| `HERMES_DASHBOARD_BASIC_AUTH_SECRET` | optional; if unset a signing secret is generated once and kept on the volume |
+- it is removed from the image, **and again at every boot** by `pixin/stage2-prune.sh`, which s6 runs (`S6_STAGE2_HOOK`)
+  before it reads its service list and before Hermes' own boot step. That second step does not depend on how the platform
+  unpacks image layers (a container that still had the dashboard and its 58 bundled skills was seen on Railway);
+- `HERMES_DASHBOARD` (and any `HERMES_DASHBOARD_*` variable) therefore changes nothing: the switch is removed from the
+  environment the services see, and the service itself no longer exists;
+- the gate starts the image with `HERMES_DASHBOARD=1` and the dashboard variables set, and also starts a variant image that
+  still contains the dashboard and the skills, and checks that nothing listens on 9119 or 9120, no dashboard process or
+  start-up line appears, and the self-check line in the boot log says everything is absent.
 
-If any of these is missing or weak, the dashboard refuses to start and the log says why.
-
-Railway: add a **second domain** to the service (Settings, Networking) with target port **9120** (the WebUI's own domain
-keeps 8787), set the variables above, redeploy.
-
-What works through the gate (read-only): status, sessions and their messages, analytics, logs, skills (list and
-content), cron jobs (list), models (info), the config form (read), profiles, memory. What is refused: API keys and `.env`,
-raw config and every config/model/toolset/terminal write, files and the file system, backup, import, debug dumps, MCP,
-plugins install/hub, credentials, providers, messaging channels, webhooks, pairing, update, gateway restart, cron
-create/run, skill edits, session delete, the chat terminal (WebSocket) and `/docs`.
-The drift check still puts core settings back within a minute, so even a write that reached the dashboard could not stick.
+Every boot prints `[pixin] stage2-prune: ...` (what it had to remove, or that there was nothing) and a
+`[pixin] self-check: ...` line (skills folder, the agent's dashboard service, whether it is running, and the filesystem
+type), after a banner. Anything above the banner belongs to an older container.
 
 ## Known limits and decisions to revisit
 

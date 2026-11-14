@@ -126,12 +126,16 @@ def build_config(existing, models, providers):
         cfg.pop("model", None)
         cfg["fallback_providers"] = []
 
+    # Providers Pixin manages are the custom ones named in providers.json (Groq, ...). They are rewritten from scratch each
+    # time; no marker key is stored in the entry (the agent warns about unknown keys). A leftover entry from an older
+    # version that still carries the old "_pixin" marker is dropped too.
     prov = dict(cfg.get("providers") or {}) if isinstance(cfg.get("providers"), dict) else {}
+    ours = {((x.get("agent") or {}).get("provider")) for x in providers.values() if (x.get("agent") or {}).get("custom")}
     for name in list(prov):
-        if isinstance(prov[name], dict) and prov[name].get("_pixin"):
+        if name in ours or (isinstance(prov[name], dict) and prov[name].get("_pixin")):
             del prov[name]
     for name, entry in custom.items():
-        prov[name] = dict(entry, _pixin=True)
+        prov[name] = dict(entry)
     cfg["providers"] = prov
     return cfg
 

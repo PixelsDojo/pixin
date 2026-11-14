@@ -25,10 +25,13 @@ if [ ! -s "$PIXIN_DATA_DIR/models.json" ]; then
 fi
 
 "$PY" /opt/pixin/apply_config.py || echo "[pixin] WARNING: apply_config failed; Hermes keeps its current config"
-# Self-check: what this container really contains. If a log shows "Syncing bundled skills" or "service dashboard:
-# starting" (the agent's own startup), it came from an older container, not from this one.
+# Self-check: what this container really contains and what it runs. If a log shows "Syncing bundled skills" or
+# "service dashboard: starting" (the agent's own startup) after the boot banner, this line says whether they are possible.
 echo "[pixin] self-check: bundled-skills-folder=$([ -d /opt/hermes/skills ] && echo PRESENT || echo absent)" \
      "agents-own-dashboard-service=$([ -d /etc/s6-overlay/s6-rc.d/dashboard ] && echo PRESENT || echo absent)" \
+     "agents-own-dashboard-running=$(ls /run/service 2>/dev/null | grep -qx dashboard && echo YES || echo no)" \
      "HERMES_BUNDLED_SKILLS=${HERMES_BUNDLED_SKILLS:-unset}" \
-     "skills-on-volume=$(find "$HERMES_HOME/skills" -name SKILL.md 2>/dev/null | wc -l)"
+     "HERMES_DASHBOARD-seen-by-services=$([ -e /run/s6/container_environment/HERMES_DASHBOARD ] && echo YES || echo no)" \
+     "skills-on-volume=$(find "$HERMES_HOME/skills" -name SKILL.md 2>/dev/null | wc -l)" \
+     "rootfs=$(awk '$2=="/"{print $3}' /proc/mounts | head -1)"
 exit 0

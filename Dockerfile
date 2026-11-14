@@ -47,7 +47,7 @@ RUN set -eu; \
 COPY pixin/ /opt/pixin/
 ARG RAILWAY_GIT_COMMIT_SHA=unknown
 ARG RAILWAY_GIT_BRANCH=unknown
-RUN echo "railway branch=${RAILWAY_GIT_BRANCH} commit=${RAILWAY_GIT_COMMIT_SHA} features=no-bundled-skills,no-dashboard-service,probe-v3" > /opt/pixin/BUILD_INFO \
+RUN echo "railway branch=${RAILWAY_GIT_BRANCH} commit=${RAILWAY_GIT_COMMIT_SHA} features=no-bundled-skills,no-agent-dashboard,boot-prune,probe-v4" > /opt/pixin/BUILD_INFO \
  && chown -R root:root /opt/pixin && chmod -R a+rX,go-w /opt/pixin
 
 # boot steps: 005 writes the stamped config + read-only SOUL.md BEFORE Hermes' own setup (no schema migration);
@@ -56,22 +56,19 @@ COPY etc/cont-init.d/005-pixin-seed /etc/cont-init.d/005-pixin-seed
 COPY etc/cont-init.d/20-pixin-setup /etc/cont-init.d/20-pixin-setup
 RUN chmod 0755 /etc/cont-init.d/005-pixin-seed /etc/cont-init.d/20-pixin-setup
 
-# ---- No bundled skills, no dashboard ----
-# Hermes' boot step copies its ~58 bundled skills into the volume only if /opt/hermes/skills exists. Pixin gets
-# only his own skills (/opt/pixin/skills, none yet), so the directory is removed from the image.
-# The agent's OWN dashboard service is removed completely (its definition and its place in the active bundle):
-# it binds 0.0.0.0 and has no filter. Pixin's own pixin-dashboard + pixin-dashboard-gate services replace it.
+# ---- No bundled skills, no dashboard (the agent's own admin dashboard can never start) ----
+# The agent's own dashboard service and its ~58 bundled skills are removed in two ways:
+#   1. here, in the image (clean when the platform applies image-layer deletions);
+#   2. AT BOOT by pixin/stage2-prune.sh, which s6 runs (S6_STAGE2_HOOK) before it reads the service list and before
+#      Hermes' own boot step. This one does not depend on how the platform unpacks image layers.
 RUN rm -rf /opt/hermes/skills /etc/s6-overlay/s6-rc.d/dashboard \
  && rm -f /etc/s6-overlay/s6-rc.d/user/contents.d/dashboard
 
-# ---- s6 services: hermes-webui (the chat), pixin-probe (re-tests models), and - only when HERMES_DASHBOARD=1 and
-# safely configured - pixin-dashboard (Hermes dashboard on loopback) behind pixin-dashboard-gate (the filter) ----
+# ---- s6 services: hermes-webui (the chat) and pixin-probe (re-tests models) ----
 COPY railway/s6/hermes-webui/ /etc/s6-overlay/s6-rc.d/hermes-webui/
 COPY railway/s6/pixin-probe/ /etc/s6-overlay/s6-rc.d/pixin-probe/
-COPY railway/s6/pixin-dashboard/ /etc/s6-overlay/s6-rc.d/pixin-dashboard/
-COPY railway/s6/pixin-dashboard-gate/ /etc/s6-overlay/s6-rc.d/pixin-dashboard-gate/
 RUN set -eu; \
-    for name in hermes-webui pixin-probe pixin-dashboard pixin-dashboard-gate; do \
+    for name in hermes-webui pixin-probe; do \
         svc=/etc/s6-overlay/s6-rc.d/$name; \
         chmod 0755 "$svc/run" "$svc/finish"; chmod 0644 "$svc/type"; \
         mkdir -p "$svc/dependencies.d"; \
@@ -86,9 +83,10 @@ ENV HERMES_WEBUI_HOST=0.0.0.0 \
     HERMES_WEBUI_SKIP_ONBOARDING=1 \
     HERMES_WEBUI_BOT_NAME=Pixin \
     HERMES_DASHBOARD=0 \
+    S6_STAGE2_HOOK="sh /opt/pixin/stage2-prune.sh" \
     PIXIN_DATA_DIR=/opt/data/pixin
 
-EXPOSE 8787 9120
+EXPOSE 8787
 
 # The gateway (Telegram, cron) stays the container's main program; it runs fine with no TELEGRAM_* set.
 # No VOLUME line: Railway rejects it. The Railway volume mounted at /opt/data does the job.
