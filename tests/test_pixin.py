@@ -652,9 +652,14 @@ class ProbeAgainstFakeTests(ProbeEnv):
     def site_probe(self, providers, age_s=600, available=True):
         return {"llm_probe": {"available": available, "running": False, "finished_at": "2026-11-14T10:00:00.000Z", "age_s": age_s, "providers": providers}}
 
-    @staticmethod
-    def site_prov(name, results, configured=True, error=None, retry_at=None):
-        return {"name": name, "configured": configured, "listed": len(results), "tested": len(results), "error": error, "retry_at": retry_at, "results": results}
+    def site_prov(self, name, results, configured=True, error=None, retry_at=None, key_fp="same"):
+        """The website's entry for a provider. key_fp: "same" = the fingerprint of the key Pixin uses for it (the website uses the same key),
+        a string = that fingerprint (a different key), None = the site does not report one (an older site)."""
+        import fake_door
+        if key_fp == "same":
+            key_fp = pm.key_fp_hmac(fake_door.TOKEN, os.environ["PIXINTEST_" + name.upper()])
+        return {"name": name, "configured": configured, "key_fp": key_fp, "listed": len(results), "tested": len(results), "error": error,
+                "retry_at": retry_at, "results": results}
 
     @staticmethod
     def site_model(model, easy=True, hard=6, error=None):
@@ -698,7 +703,7 @@ class ProbeAgainstFakeTests(ProbeEnv):
 
     def test_without_a_usable_website_result_pixin_tests_everything_himself(self):
         for label, door_state in (("not available", self.site_probe([], available=False)),
-                                  ("too old", self.site_probe([self.site_prov("www", [self.site_model("w-a-70b")])], age_s=9 * 3600)),
+                                  ("too old", self.site_probe([self.site_prov("www", [self.site_model("w-a-70b")], key_fp="aaaaaaaaaaaa")], age_s=9 * 3600)),
                                   ("door error", {"llm_probe_error": 500})):
             f = self.add("www", models=["w-a-70b"])
             self.finish_setup()
@@ -742,6 +747,77 @@ class ProbeAgainstFakeTests(ProbeEnv):
         self.assertEqual(st["calls"], 1)                                                      # only the model-list call
         self.assertEqual(st["results"][0]["tier"], 0)
         self.assertEqual(st["source"], "site")
+
+    # ---- the website's result only counts when the website uses the SAME key -------------------------------
+    def test_the_same_key_fingerprints_the_website_prints_and_pixin_prints_are_identical(self):
+        import hashlib
+        self.add("www", models=["w-a-70b"])
+        self.finish_setup()
+        key = os.environ["PIXINTEST_WWW"]
+        ki = pm.key_info(pm.load_providers()[0])
+        self.assertEqual(ki["fp"], hashlib.sha256(key.encode()).hexdigest()[:6])             # first 6 hex of SHA-256, exactly what the site logs
+        self.assertIn("fingerprint " + ki["fp"], ki["msg"])
+        self.assertEqual(pm.key_fingerprint("  " + key + " \n"), ki["fp"])                  # spaces and a line end are not part of the key
+        import io, contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            pm.key_report(pm.load_providers())
+        line = buf.getvalue().strip()
+        self.assertEqual(line, "[pixin-keys] www: present: PIXINTEST_WWW is set (%d characters, fingerprint %s)" % (len(key), ki["fp"]))
+        self.assertNotIn(key, line)
+        self.assertNotIn(hashlib.sha256(key.encode()).hexdigest(), line)                     # only the 6-character prefix
+
+    def test_a_different_website_key_means_pixin_tests_the_provider_himself_even_when_the_website_says_rate_limited(self):
+        """The bug: the website's Gemini key was throttled, Pixin's own new key was never tried."""
+        f = self.add("www", models=["w-a-70b"])
+        self.finish_setup()
+        later = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() + 5 * 3600))
+        self.site_env(self.site_probe([self.site_prov("www", [self.site_model("w-a-70b", easy=False, error="http-429")], error="http-429", retry_at=later, key_fp="0123456789ab")]))
+        import io, contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            res = pm.run_probe()
+        out = buf.getvalue()
+        self.assertIn("www: the website uses a DIFFERENT key from Pixin's (his key fingerprint", out)
+        self.assertNotIn("rate limited until", json.dumps(res["providers"][0]))               # the website's pause did not apply to him
+        self.assertEqual(res["selection"]["primary"]["model"], "w-a-70b")                    # his own key was tried and works
+        calls = [json.loads(l) for l in open(f.log).read().splitlines()]
+        self.assertTrue(any("Zorblax" in c["last_user"] for c in calls))                     # with his own canaries
+        self.assertNotEqual(res["providers"][0].get("source"), "site")
+        self.assertNotIn(os.environ["PIXINTEST_WWW"], out)
+
+    def test_a_different_key_also_means_the_websites_canary_results_are_not_reused(self):
+        f = self.add("www", models=["w-a-70b", "w-b-8b"])
+        self.finish_setup()
+        self.site_env(self.site_probe([self.site_prov("www", [self.site_model("w-a-70b", easy=False, error="http-auth")], key_fp="ffffffffffff")]))
+        res = pm.run_probe()
+        self.assertEqual(res["selection"]["primary"]["provider"], "www")                      # the site's failure with ITS key does not condemn his key
+        self.assertEqual(sorted({c for c in self.chat_models(f)}), ["w-a-70b", "w-b-8b"])
+
+    def test_a_website_that_does_not_report_a_key_fingerprint_is_treated_as_unknown_and_pixin_tests_himself(self):
+        f = self.add("www", models=["w-a-70b"])
+        self.finish_setup()
+        self.site_env(self.site_probe([self.site_prov("www", [self.site_model("w-a-70b")], key_fp=None)]))
+        import io, contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            res = pm.run_probe()
+        self.assertIn("does not report which key it uses (an older site)", buf.getvalue())
+        calls = [json.loads(l) for l in open(f.log).read().splitlines()]
+        self.assertTrue(any("Zorblax" in c["last_user"] for c in calls))
+        self.assertNotEqual(res["providers"][0].get("source"), "site")
+
+    def test_one_provider_can_share_a_key_while_another_does_not(self):
+        fa = self.add("aaa", models=["a-1-70b"])
+        fb = self.add("bbb", models=["b-1-70b"])
+        self.finish_setup()
+        self.site_env(self.site_probe([self.site_prov("aaa", [self.site_model("a-1-70b")]), self.site_prov("bbb", [self.site_model("b-1-70b")], key_fp="aaaaaaaaaaaa")]))
+        res = pm.run_probe()
+        by = {st["name"]: st for st in res["providers"]}
+        self.assertEqual(by["aaa"]["source"], "site")                                         # same key: reused
+        self.assertNotEqual(by["bbb"].get("source"), "site")                                  # different key: tested by Pixin
+        self.assertFalse(any("Zorblax" in json.loads(l)["last_user"] for l in open(fa.log).read().splitlines()))
+        self.assertTrue(any("Zorblax" in json.loads(l)["last_user"] for l in open(fb.log).read().splitlines()))
 
     def test_a_tool_test_that_finds_the_model_not_served_puts_it_on_the_skip_list_even_with_the_websites_result(self):
         f = self.add("www", models=["w-a-70b", "w-b-8b"], model_errors={"w-a-70b": (404, {"error": {"message": "model not found for account"}})})

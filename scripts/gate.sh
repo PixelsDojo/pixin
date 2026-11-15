@@ -18,7 +18,7 @@
 # that still contains it); WebUI terminal off; login; Pixin replies with exactly the four tools; every
 # request to the OpenRouter stand-in is for a :free model; permission tampering reverted (within a minute and at
 # restart); a restart keeps the session; an old Railway-style volume is cleaned up and re-probed; boots with no key
-# or no password. Section 21: the REAL site probes the stand-in providers and Pixin reuses its result (read-only through the door) and tests only tool calls. Section 19: a model that invents tool names (HTTP 400) does not lose the reply and is not stopped. Section 20: PIXIN_RUN_ONCE=chain / probe. Section 18: a tokens-per-minute 429 on the primary model makes Hermes answer from the next model. Section 17: PIXIN_RUN_ONCE runs the coverage job / the voice check once at boot (marker, budgets, log). Section 16 runs the REAL Pixels Dojo site (the commit pinned in scripts/site-commit.txt) next to the real
+# or no password. Section 21 (also: the website's result is used only when it uses the SAME key as Pixin, compared by fingerprint; both log the same 6-character fingerprint):  the REAL site probes the stand-in providers and Pixin reuses its result (read-only through the door) and tests only tool calls. Section 19: a model that invents tool names (HTTP 400) does not lose the reply and is not stopped. Section 20: PIXIN_RUN_ONCE=chain / probe. Section 18: a tokens-per-minute 429 on the primary model makes Hermes answer from the next model. Section 17: PIXIN_RUN_ONCE runs the coverage job / the voice check once at boot (marker, budgets, log). Section 16 runs the REAL Pixels Dojo site (the commit pinned in scripts/site-commit.txt) next to the real
 # container, with a scripted fake model that calls Pixin's wiki tools: eight tools exactly, "where do I get Clayum" answered
 # from game_lookup with named sources, a draft created and proven invisible to the public, a publish attempt refused by the
 # tool and by the door, the coverage job run, no secret in logs or config.
@@ -157,7 +157,7 @@ check "config is stamped with a schema version (got: $SCHEMA)" "$([ "$SCHEMA" !=
 check "toolsets in config.yaml are exactly memory,session_search,clarify,pixin" "$(yn "$TSOK" yes)"
 check "boot log says which build is running" "$(echo "$LOGS" | grep -q '\[pixin\] build: image=\[.*no-bundled-skills' && echo yes || echo no)"
 check "boot log has a key check line for every provider (no network)" "$(echo "$LOGS" | grep -c '\[pixin-keys\]' | xargs -I{} sh -c '[ {} -ge 5 ] && echo yes || echo no')"
-check "the unusual 5-character key (fakec) was only NOTED in the log, never refused" "$(echo "$LOGS" | grep -q '\[pixin-keys\] fakec: present: FAKEC_KEY is set (5 characters); note: it is only 5 characters long' && echo yes || echo no)"
+check "the unusual 5-character key (fakec) was only NOTED in the log, never refused" "$(echo "$LOGS" | grep -q '\[pixin-keys\] fakec: present: FAKEC_KEY is set (5 characters, fingerprint [0-9a-f]\{6\}); note: it is only 5 characters long' && echo yes || echo no)"
 check "...and fakec was still tested with real calls and is in the model chain" "$(echo "$LOGS" | grep -q 'fakec: listed=2 tested=2' && docker exec $CTN grep -q 'provider: fakec' /opt/data/config.yaml && echo yes || echo no)"
 check "the probe's client signature is accepted by a provider that refuses Python's default User-Agent (no 'BLOCKED' in the log)" "$(echo "$LOGS" | grep -q 'BLOCKED BEFORE THE KEY WAS CHECKED' && echo no || echo yes)"
 check "the boot-time prune ran (S6_STAGE2_HOOK) and reported" "$(echo "$LOGS" | grep -q '\[pixin\] stage2-prune:' && echo yes || echo no)"
@@ -751,7 +751,7 @@ EOF
     DATABASE_PATH="$SITE2_RUN/pixels-assistant.db" PIXELS_SERVER=http://127.0.0.1:9 PIXELS_SERVER_URL=http://127.0.0.1:9 NEWS_FEED_URL=http://127.0.0.1:9/feed \
     PIXIN_WIKI_TOKEN="$DOOR_TOKEN" LLM_PROVIDERS_FILE="$WORK/site-providers.json" LLM_PROBE_FIRST_DELAY_MS=500 LLM_PROBE_TIMEOUT_MS=15000 \
     OPENROUTER_API_KEY=gate-or-key-0123456789abcdef OPENROUTER_BASE_URL=http://127.0.0.1:8100/v1 FAKEA_KEY=gate-a-key-0123456789abcdef \
-    FAKEB_KEY=gate-b-key-0123456789abcdef FAKEC_KEY=c-key node "$SITE_DIR/server.js" >"$WORK/site2.log" 2>&1 &
+    FAKEB_KEY=gate-b-DIFFERENT-key-0123456789 FAKEC_KEY=c-key node "$SITE_DIR/server.js" >"$WORK/site2.log" 2>&1 &
  echo $! > "$WORK/site2.pid")
 FAKE_PIDS="$FAKE_PIDS $(cat "$WORK/site2.pid")"
 door2() { curl -s -m 30 -H "Authorization: Bearer $DOOR_TOKEN" "$SB2/api/pixin$1"; }
@@ -781,7 +781,7 @@ check "the providers the website does not know (fakeq) were still tested by Pixi
 check "Pixin repeated NONE of the canaries for the website's providers: his calls after the website's probe are tool calls (and fakeq's own 429)" "$(tail -n +$((SITE_CALLS + 1)) "$WORK/calls.jsonl" | python3 -c '
 import json, sys
 rows = [json.loads(l) for l in sys.stdin if l.strip()]
-mine = [r for r in rows if r["server"] != "fakeq"]
+mine = [r for r in rows if r["server"] not in ("fakeq", "fakeb")]   # fakeb: the website used ANOTHER key there, so Pixin tests it himself
 canary = [r for r in mine if "Zorblax" in r["last_user"] or "Wibble" in r["last_user"]]
 print("yes" if mine and not canary and all(r["tools"] for r in mine) else "no")')"
 check "models.json records where the canary results came from (source: site) and no key" "$(docker exec $CTN sh -c "grep -q '\"source\": \"site\"' /opt/data/pixin/models.json && ! grep -q 'gate-or-key' /opt/data/pixin/models.json && echo yes || echo no")"
@@ -796,6 +796,23 @@ import re, sys
 t = sys.stdin.read()
 n = {m.group(1): int(m.group(2)) for m in re.finditer(r"(openrouter|fakea|fakeb|fakec) (\d+)/15", t)}
 print("yes" if len(n) == 4 and all(v <= 5 for v in n.values()) else "no")')"
+echo "-- same key: reused; different key: tested by Pixin himself; the same short fingerprint in both logs"
+fp6() { printf '%s' "$1" | sha256sum | cut -c1-6; }
+FP_OR=$(fp6 gate-or-key-0123456789abcdef)
+FP_B_PIXIN=$(fp6 gate-b-key-0123456789abcdef)
+FP_B_SITE=$(fp6 gate-b-DIFFERENT-key-0123456789)
+check "the site's startup log prints the key fingerprint for OpenRouter: first 6 hex of its SHA-256 ($FP_OR)" "$(grep -q "\[llm-keys\] openrouter: OPENROUTER_API_KEY fingerprint $FP_OR (28 characters)" "$WORK/site2.log" && echo yes || echo no)"
+check "Pixin's [pixin-keys] line for the same key shows the SAME fingerprint ($FP_OR)" "$(docker logs $CTN 2>&1 | grep -q "\[pixin-keys\] openrouter: present: OPENROUTER_API_KEY is set (28 characters, fingerprint $FP_OR)" && echo yes || echo no)"
+check "fakeb: the site (a different key) and Pixin print DIFFERENT fingerprints ($FP_B_SITE vs $FP_B_PIXIN)" "$(grep -q "\[llm-keys\] fakeb: FAKEB_KEY fingerprint $FP_B_SITE" "$WORK/site2.log" && docker logs $CTN 2>&1 | grep -q "\[pixin-keys\] fakeb: present: FAKEB_KEY is set (.*fingerprint $FP_B_PIXIN)" && [ "$FP_B_SITE" != "$FP_B_PIXIN" ] && echo yes || echo no)"
+check "no key (and no full hash of one) in either log" "$( (cat "$WORK/site2.log"; docker logs $CTN 2>&1) | grep -qE 'gate-(or|a|b)-key-0123456789abcdef|gate-b-DIFFERENT-key|c-key[^a-z]' && echo no || echo yes)"
+check "fakeb (the website uses another key): Pixin says so in the log and tests it himself" "$(docker logs $CTN 2>&1 | grep -q "\[pixin-probe\] fakeb: the website uses a DIFFERENT key from Pixin's (his key fingerprint $FP_B_PIXIN)" && echo yes || echo no)"
+check "...and fakeb got Pixin's own canaries and is in the chain" "$(python3 - "$WORK/calls.jsonl" <<'PYEND'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1])]
+print("yes" if any(r["server"] == "fakeb" and "Zorblax" in r["last_user"] for r in rows) else "no")
+PYEND
+)"
+check "fakeb is IN the chain (his own key works)" "$(docker logs $CTN 2>&1 | grep -q '\[pixin-chain\] IN  fakeb' && echo yes || echo no)"
 check "with the website's door switched off Pixin tests everything himself (PIXIN_PROBE_USE_SITE=0): the canaries are run, and it still works" "$(
     docker exec -u hermes -e PIXIN_DATA_DIR=/opt/data/pixin -e PIXIN_PROVIDERS_FILE=/gate/providers.json -e PIXIN_BOOT_ID=x -e PIXIN_PROBE_USE_SITE=0 -e PIXIN_PROBE_DAILY_CALLS=40 $CTN /opt/hermes/.venv/bin/python /opt/pixin/probe_models.py --force 2>&1 | grep -q "is not used: switched off" && echo yes || echo no)"
 

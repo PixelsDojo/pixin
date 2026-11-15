@@ -108,6 +108,10 @@ the other strong models across providers, then the fast ones), each provider's f
 [docs/free-providers.md](docs/free-providers.md). A provider with no key is quietly skipped. `PIXIN_RUN_ONCE=chain` prints the order and why any provider is out;
 `PIXIN_RUN_ONCE=probe` tries the missing ones now.
 
+Which key is in use? Every `[pixin-keys]` boot line shows a short fingerprint of the key (the first 6 hex characters of its SHA-256, which cannot be turned back into the key), and the
+website prints the same fingerprint per provider in its own startup log (`[llm-keys]`), so you can compare the two by eye. Pixin reuses the website's probe result for a provider
+only when both use the same key (the wiki door reports a keyed fingerprint to compare); with a different key, or an older site, he tests that provider himself.
+
 ## Running the jobs without a shell (PIXIN_RUN_ONCE)
 
 The WebUI terminal is off by design, so the jobs can be started from a Railway variable instead. On the **pixin** service set

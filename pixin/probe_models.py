@@ -24,6 +24,8 @@ removed. Only the documented public prefix of a key (like gsk_) and its length a
 Standard library only (runs on the agent's own Python).
 """
 import fcntl
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -208,6 +210,18 @@ def key_notes(raw, prefix=None):
     return notes
 
 
+def key_fingerprint(raw):
+    """The SHORT fingerprint printed in logs: the first 6 hex characters of the key's SHA-256 (the website prints the same one at startup,
+    so the two can be compared by eye). It cannot be turned back into the key. Leading/trailing spaces are not part of the key."""
+    return hashlib.sha256(str(raw).strip().encode("utf-8")).hexdigest()[:6]
+
+
+def key_fp_hmac(token, raw):
+    """The longer KEYED fingerprint the wiki door reports for the website's key: HMAC-SHA256(door token, key) cut to 12 hex characters.
+    Only a holder of the door token can compute or compare it."""
+    return hmac.new(str(token).encode("utf-8"), str(raw).strip().encode("utf-8"), hashlib.sha256).hexdigest()[:12]
+
+
 def key_info(p):
     """What we know about the key variable WITHOUT any network call. state: ok | missing | unsendable.
     'ok' only means 'there is a value we can send'; the provider decides whether it is a good key. The raw value is used
@@ -233,10 +247,11 @@ def key_info(p):
         return {"state": "unsendable", "var": var, "key": None, "notes": notes,
                 "msg": "%s contains a line break or a character that cannot be sent in an HTTP header, so no provider "
                        "could receive it; re-paste it without the extra line break or special character" % var}
-    msg = "%s is set (%d characters)" % (var, len(raw))
+    fp = key_fingerprint(raw)
+    msg = "%s is set (%d characters, fingerprint %s)" % (var, len(raw), fp)
     if notes:
         msg += "; note: it " + "; it ".join(notes) + ". It will still be tried: the provider's answer decides"
-    return {"state": "ok", "var": var, "key": raw, "notes": notes, "msg": msg}
+    return {"state": "ok", "var": var, "key": raw, "notes": notes, "msg": msg, "fp": fp}
 
 
 def provider_key(p):
@@ -787,9 +802,11 @@ def site_result(p, sm, prev_r, now):
     return r
 
 
-def fetch_site_probe(now=None, client=None):
+def fetch_site_probe(now=None, client=None, providers=None):
     """The website's own probe result through the wiki door (read-only: names and pass/fail only). Returns
-    ({provider name: {"results", "retry_at_s", "finished_at_s"}}, None) or (None, why)."""
+    ({provider name: {"results", "retry_at_s", "finished_at_s"}}, None) or (None, why). A provider's result is used ONLY when the website
+    uses the same key as Pixin (the door's keyed fingerprint equals the one computed here from Pixin's own key); a different key, or a site
+    that does not report one, means Pixin tests that provider himself. The reasons are in self-describing lines in out["_notes"]."""
     now = now or time.time()
     if os.environ.get("PIXIN_PROBE_USE_SITE", "1").strip() == "0":
         return None, "switched off (PIXIN_PROBE_USE_SITE=0)"
@@ -811,8 +828,20 @@ def fetch_site_probe(now=None, client=None):
         return None, "the website's probe result is %d hours old (limit %d)" % (age // 3600, SITE_MAX_AGE_S // 3600)
     finished = now - age
     out = {}
+    notes = []
+    by_name = {x["name"]: x for x in (providers or [])}
     for sp in data.get("providers") or []:
         if not isinstance(sp, dict) or not sp.get("name") or not sp.get("configured"):
+            continue
+        mine = key_info(by_name[sp["name"]]) if sp["name"] in by_name else None
+        if mine is None or mine["state"] != "ok":
+            continue                                    # Pixin has no key for this provider: nothing to compare, nothing to test
+        theirs = sp.get("key_fp")
+        if not theirs:
+            notes.append("%s: the website's door does not report which key it uses (an older site): Pixin tests it himself (his key fingerprint %s)" % (sp["name"], mine["fp"]))
+            continue
+        if not hmac.compare_digest(str(theirs), key_fp_hmac(client.token, mine["key"])):
+            notes.append("%s: the website uses a DIFFERENT key from Pixin's (his key fingerprint %s): its probe result does not apply, Pixin tests it himself" % (sp["name"], mine["fp"]))
             continue
         retry = 0
         if sp.get("retry_at"):
@@ -822,6 +851,7 @@ def fetch_site_probe(now=None, client=None):
                 retry = 0
         out[sp["name"]] = {"results": [r for r in sp.get("results") or [] if isinstance(r, dict) and r.get("model")],
                            "retry_at_s": retry, "finished_at_s": finished, "error": sp.get("error")}
+    out["_notes"] = notes
     return out, None
 
 
@@ -1417,12 +1447,15 @@ def run_probe(only=None, previous=None, now=None, explore=False):
         previous = read_previous()
     prev_by_name = {p["name"]: p for p in (previous or {}).get("providers", [])}
     todo = [p for p in providers if only is None or p["name"] in only]
-    site_all, site_why = fetch_site_probe(now)
+    site_all, site_why = fetch_site_probe(now, providers=providers)
     if site_all is None:
         print("[pixin-probe] the website's probe result is not used: %s; every model is tested by Pixin himself" % site_why, flush=True)
     else:
-        print("[pixin-probe] using the website's own probe result (same keys; read-only through the wiki door) for: %s; Pixin tests only tool calls there"
-              % (", ".join(sorted(n for n, v in site_all.items() if v["results"])) or "no provider"), flush=True)
+        for note in site_all.pop("_notes", []):
+            print("[pixin-probe] " + note, flush=True)
+        same = sorted(n for n, v in site_all.items() if v["results"])
+        print("[pixin-probe] using the website's own probe result (the SAME key, checked by fingerprint; read-only through the wiki door) for: %s; Pixin tests only tool calls there"
+              % (", ".join(same) or "no provider"), flush=True)
     with ThreadPoolExecutor(max_workers=max(1, len(todo))) as ex:
         fresh = list(ex.map(lambda p: probe_provider(p, prev_by_name.get(p["name"]), now, site=(site_all or {}).get(p["name"]), explore=explore), todo))
     by_name = {st["name"]: st for st in fresh}
