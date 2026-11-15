@@ -194,8 +194,8 @@ class SelectionTests(unittest.TestCase):
         provs = pm.load_providers()
         prio = pm.provider_priority(provs)
         self.assertEqual(min(prio, key=prio.get), "nvidia")
-        self.assertEqual(sorted(prio.values()), list(range(1, 9)))
-        self.assertEqual(set(prio), {"nvidia", "mistral", "gemini", "cerebras", "cloudflare", "openrouter", "groq", "ghmodels"})
+        self.assertEqual(sorted(prio.values()), list(range(1, 8)))
+        self.assertEqual(set(prio), {"nvidia", "mistral", "gemini", "cerebras", "cloudflare", "openrouter", "groq"})
 
     def test_the_chain_is_cut_at_the_maximum_and_the_maximum_can_be_changed(self):
         sts = [status("p%d" % i, result("p%d" % i, "m%d" % i)) for i in range(12)]
@@ -266,7 +266,7 @@ class ProbeAgainstFakeTests(ProbeEnv):
         self.assertGreaterEqual(len(others), 2)
         self.assertNotIn("key-aaa", open(pm.models_path()).read())
 
-    # ---- more providers: Cerebras, Mistral, Cloudflare Workers AI, GitHub Models ----------------------------
+    # ---- more providers: Cerebras, Mistral, Cloudflare Workers AI (GitHub Models was retired on 30 Jul 2026 and is gone) ---------
     def test_a_provider_whose_extra_variable_is_missing_is_quietly_skipped_like_one_with_no_key(self):
         os.environ["CLOUDFLARE_API_TOKEN"] = "cf-token-0123456789"
         os.environ.pop("CLOUDFLARE_ACCOUNT_ID", None)
@@ -286,42 +286,98 @@ class ProbeAgainstFakeTests(ProbeEnv):
         self.assertTrue(cf["modelsUrl"].startswith("https://api.cloudflare.com/client/v4/accounts/acc123/ai/models/search"))
         self.assertEqual(pm.key_info(cf)["state"], "ok")
 
-    def test_the_cloudflare_and_github_model_lists_are_understood(self):
+    def test_the_cloudflare_model_list_is_understood(self):
         orig = pm.http_json
         try:
             pm.http_json = lambda url, headers, body, key: {"result": [{"name": "@cf/meta/llama-3.3-70b-instruct-fp8-fast"}, {"name": "@cf/qwen/qwq-32b"}, {"x": 1}]}
             cf = {"name": "cloudflare", "kind": "openai", "baseUrl": "https://x/ai/v1", "modelsUrl": "https://x/ai/models/search", "modelsFormat": "cloudflare", "keyEnv": "K"}
             self.assertEqual([m["id"] for m in pm.list_models(cf, "k")], ["@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/qwen/qwq-32b"])
-            seen = {}
-
-            def gh(url, headers, body, key):
-                seen["url"], seen["headers"] = url, headers
-                return [{"id": "openai/gpt-4.1-mini", "supported_output_modalities": ["text"]}, {"id": "openai/text-embedding-3-small", "supported_output_modalities": ["embeddings"]},
-                        {"id": "meta/llama-3.3-70b-instruct"}]
-            pm.http_json = gh
-            g = {"name": "ghmodels", "kind": "openai", "baseUrl": "https://models.github.ai/inference", "modelsUrl": "https://models.github.ai/catalog/models",
-                 "modelsFormat": "github", "extraHeaders": {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}, "keyEnv": "K"}
-            self.assertEqual([m["id"] for m in pm.list_models(g, "k")], ["openai/gpt-4.1-mini", "meta/llama-3.3-70b-instruct"])
-            self.assertEqual(seen["url"], "https://models.github.ai/catalog/models")
-            self.assertEqual(seen["headers"]["Accept"], "application/vnd.github+json")        # GitHub's own headers are sent
-            self.assertEqual(seen["headers"]["Authorization"], "Bearer k")
         finally:
             pm.http_json = orig
 
     def test_every_provider_in_the_file_is_a_real_entry_with_its_variable_and_a_https_address(self):
         provs = {p["name"]: p for p in pm.load_providers()}
-        self.assertEqual(set(provs), {"nvidia", "mistral", "gemini", "cerebras", "cloudflare", "openrouter", "groq", "ghmodels"})
+        self.assertEqual(set(provs), {"nvidia", "mistral", "gemini", "cerebras", "cloudflare", "openrouter", "groq"})
         want = {"nvidia": "NVIDIA_API_KEY", "mistral": "MISTRAL_API_KEY", "gemini": "GEMINI_API_KEY", "cerebras": "CEREBRAS_API_KEY",
-                "cloudflare": "CLOUDFLARE_API_TOKEN", "openrouter": "OPENROUTER_API_KEY", "groq": "GROQ_API_KEY", "ghmodels": "GITHUB_MODELS_TOKEN"}
+                "cloudflare": "CLOUDFLARE_API_TOKEN", "openrouter": "OPENROUTER_API_KEY", "groq": "GROQ_API_KEY"}
         for name, var in want.items():
             self.assertEqual(provs[name]["keyEnv"], var, name)
             self.assertTrue(provs[name]["baseUrl"].startswith("https://"), name)
             self.assertTrue(provs[name].get("signup") and provs[name].get("freeLimits"), name)
         self.assertEqual(provs["mistral"]["baseUrl"], "https://api.mistral.ai/v1")
         self.assertEqual(provs["cerebras"]["baseUrl"], "https://api.cerebras.ai/v1")
-        self.assertEqual(provs["ghmodels"]["baseUrl"], "https://models.github.ai/inference")
         self.assertTrue(provs["openrouter"]["freeOnly"])                                      # free models only, as before
-        self.assertNotEqual(provs["ghmodels"]["name"], "github-models")                      # that name is an alias for GitHub Copilot in Hermes
+        self.assertNotIn("ghmodels", provs)                                                  # GitHub Models is retired and gone completely
+        self.assertNotIn("GITHUB_MODELS_TOKEN", json.dumps(provs))
+
+    # ---- Gemini: no agents, flash-lite then flash first, at most 4 candidates --------------------------------
+    def test_gemini_candidates_skip_agents_and_non_chat_models_and_prefer_flash_lite_then_flash_with_a_cap_of_four(self):
+        gem = [x for x in pm.load_providers() if x["name"] == "gemini"][0]
+        ids = ["gemini-3-pro-preview", "gemini-2.5-pro", "deep-research-pro-preview-12-2025", "antigravity-preview-05-2026", "gemini-2.5-flash",
+               "gemini-2.5-flash-image", "gemini-live-2.5-flash", "gemini-2.0-flash-tts", "gemini-agent-x", "gemini-2.5-flash-lite", "gemini-2.0-flash",
+               "gemini-2.0-flash-lite", "gemini-1.5-flash-8b"]
+        got = [m["id"] for m in pm.pick_candidates(gem, [{"id": i, "contextLen": None} for i in ids], 8)]
+        self.assertEqual(len(got), 4)                                                        # the cap
+        for bad in ("deep-research", "antigravity", "agent", "tts", "image", "live"):
+            self.assertFalse(any(bad in g for g in got), bad)
+        self.assertTrue(all("flash-lite" in g for g in got[:2]), got)                        # flash-lite first
+        self.assertTrue(all("flash" in g for g in got), got)                                 # then flash: the pro models do not make the cut of four
+        wide = [m["id"] for m in pm.pick_candidates(dict(gem, maxCandidates=20), [{"id": i, "contextLen": None} for i in ids], 8)]
+        self.assertEqual(wide[-2:], ["gemini-3-pro-preview", "gemini-2.5-pro"])               # ... and the rest come after every flash model
+        self.assertEqual(wide[:3].count("gemini-2.5-flash-lite") + wide[:3].count("gemini-2.0-flash-lite"), 2)
+
+    # ---- Cloudflare: the free plan refuses some models ------------------------------------------------------
+    PLAN_REFUSAL = (403, {"errors": [{"code": 5035, "message": "This model is not available on the Workers Free plan. Upgrade to use it."}], "success": False})
+
+    def test_a_cloudflare_plan_refusal_is_recognised_in_its_own_json_shape(self):
+        err = pm.CallError("http-auth", pm.extract_detail(json.dumps(self.PLAN_REFUSAL[1]).encode(), "k"), 403)
+        self.assertEqual(err.detail, "5035: This model is not available on the Workers Free plan. Upgrade to use it.")
+        self.assertEqual(pm.model_error_class(err, easy=True), "plan-gated")
+        self.assertIn("plan-gated", pm.SKIP_ERRORS)
+        self.assertEqual(pm.model_error_class(pm.CallError("http-4xx", "This model only supports the Interactions API", 400), easy=True), "wrong-api")
+        self.assertEqual(pm.model_error_class(pm.CallError("http-4xx", "x", 404), easy=True), "not-served")
+        self.assertEqual(pm.publisher_of("@cf/meta/llama-3.1-8b-instruct"), "meta")
+        self.assertEqual(pm.publisher_of("meta/llama-3.1-8b"), "meta")
+        self.assertIsNone(pm.publisher_of("plain-model"))
+
+    def test_cloudflare_a_model_is_skipped_a_week_after_one_refusal_a_publisher_after_two_and_a_pass_stops_after_two_refusals(self):
+        gated = {"@cf/pub1/a-3b": self.PLAN_REFUSAL, "@cf/pub1/b-4b": self.PLAN_REFUSAL, "@cf/pub1/c-5b": self.PLAN_REFUSAL, "@cf/pub2/d-6b": self.PLAN_REFUSAL}
+        f = self.add("cfx", models=sorted(gated) + ["@cf/meta/e-70b"], model_errors=gated, entry_extra={"smallFirst": True, "maxRefusals": 2})
+        self.finish_setup()
+        res1 = pm.run_probe()
+        pm.write_result(res1)
+        st = res1["providers"][0]
+        self.assertEqual(self.chat_models(f), ["@cf/pub1/a-3b", "@cf/pub1/b-4b"])             # smaller first; stopped after 2 refusals
+        self.assertIn("2 models were refused by the free plan", st["note"])
+        self.assertEqual({r["model"]: r["error"] for r in st["results"]}, {"@cf/pub1/a-3b": "plan-gated", "@cf/pub1/b-4b": "plan-gated"})
+        n = len(self.chat_models(f))
+        pm.write_result(pm.run_probe(now=time.time() + 7 * 3600))
+        second = self.chat_models(f)[n:]
+        self.assertNotIn("@cf/pub1/a-3b", second)                                              # one refusal: skipped for a week
+        self.assertNotIn("@cf/pub1/b-4b", second)
+        self.assertNotIn("@cf/pub1/c-5b", second)                                              # pub1 was refused twice: its OTHER models are skipped too
+        self.assertIn("@cf/pub2/d-6b", second)                                                 # another publisher is still tried (one refusal)
+        self.assertIn("@cf/meta/e-70b", second)                                                # and the first free model is found
+        n = len(self.chat_models(f))
+        pm.run_probe(now=time.time() + 8 * 24 * 3600)
+        third = self.chat_models(f)[n:]
+        self.assertIn("@cf/pub1/a-3b", third)                                                  # after a week the skip list has expired: asked again
+
+    def test_the_refused_models_do_not_eat_the_budget_pass_after_pass(self):
+        gated = {"@cf/pub%d/m-%db" % (i, i): self.PLAN_REFUSAL for i in range(1, 9)}
+        f = self.add("cfy", models=sorted(gated) + ["@cf/meta/ok-70b"], model_errors=gated, entry_extra={"smallFirst": True, "maxRefusals": 2})
+        self.finish_setup()
+        base = time.time()
+        per_pass = []
+        for k in range(5):                                                                     # the probe runs every 6 hours
+            res = pm.run_probe(now=base + k * 6 * 3600)
+            pm.write_result(res)
+            per_pass.append(res["providers"][0]["calls"])
+        self.assertTrue(all(c <= 3 for c in per_pass[:4]), per_pass)                          # the model list + at most 2 refusals: never the whole budget
+        gated_calls = [m for m in self.chat_models(f) if m in gated]
+        self.assertEqual(len(gated_calls), 8)                                                  # each refused model was asked exactly ONCE in all that time
+        self.assertEqual(len(set(gated_calls)), 8)
+        self.assertIn("@cf/meta/ok-70b", self.chat_models(f))                                  # and the free model is reached once they are all behind it
 
     # ---- new models are tried at most once a week; every other pass only confirms the known-good list --------
     def test_new_candidates_are_tried_at_most_once_a_week_and_every_pass_confirms_the_known_list(self):
@@ -1133,14 +1189,13 @@ class ApplyConfigTests(unittest.TestCase):
         self.assertEqual(cfg["providers"]["groq"]["key_env"], "GROQ_API_KEY")
         self.assertNotIn("gemini", cfg["providers"])
 
-    def test_the_five_openai_compatible_providers_are_custom_providers_and_the_account_id_stays_a_reference(self):
+    def test_the_four_openai_compatible_providers_are_custom_providers_and_the_account_id_stays_a_reference(self):
         sel = {"selection": {"primary": {"provider": "nvidia", "model": "n"}, "fallbacks": [
-            {"provider": name, "model": "m-" + name} for name in ("cloudflare", "mistral", "cerebras", "ghmodels", "groq", "gemini", "openrouter")]}}
+            {"provider": name, "model": "m-" + name} for name in ("cloudflare", "mistral", "cerebras", "groq", "gemini", "openrouter")]}}
         cfg = apply_config.build_config({}, sel, PROVIDERS)
-        self.assertEqual(sorted(cfg["providers"]), ["cerebras", "cloudflare", "ghmodels", "groq", "mistral"])   # gemini, openrouter, nvidia are built in
+        self.assertEqual(sorted(cfg["providers"]), ["cerebras", "cloudflare", "groq", "mistral"])   # gemini, openrouter, nvidia are built in
         self.assertEqual(cfg["providers"]["cloudflare"]["base_url"], "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/ai/v1")
         self.assertEqual(cfg["providers"]["cloudflare"]["key_env"], "CLOUDFLARE_API_TOKEN")
-        self.assertEqual(cfg["providers"]["ghmodels"]["key_env"], "GITHUB_MODELS_TOKEN")
         self.assertEqual([f["provider"] for f in cfg["fallback_providers"]][:3], ["cloudflare", "mistral", "cerebras"])
         for entry in cfg["providers"].values():
             self.assertEqual(sorted(entry), ["base_url", "key_env", "name", "transport"])        # nothing the agent would warn about

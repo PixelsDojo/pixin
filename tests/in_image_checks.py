@@ -49,7 +49,7 @@ if mode == "managed":
 
     providers = {p["name"]: p for p in json.load(open("/opt/pixin/providers.json"))["providers"]}
     os.environ["CLOUDFLARE_ACCOUNT_ID"] = "acc123"
-    for name in ("nvidia", "mistral", "gemini", "cerebras", "cloudflare", "openrouter", "groq", "ghmodels"):
+    for name in ("nvidia", "mistral", "gemini", "cerebras", "cloudflare", "openrouter", "groq"):
         p = providers[name]
         os.environ[p["keyEnv"]] = "test-key-123456"
         agent_name = p["agent"]["provider"]

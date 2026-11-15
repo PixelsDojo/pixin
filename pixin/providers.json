@@ -1,5 +1,5 @@
 {
-  "_readme": "Language-model providers Pixin may use. A provider is used only when its key variable is set in Railway: a missing key means the provider is quietly skipped. Model names are NEVER listed here: the probe asks each provider what it has, tests the models, and keeps the ones that answer correctly. 'agent' says how Hermes Agent v0.22.5 addresses the provider (checked inside the pinned image: Groq, Cerebras, Mistral, Cloudflare and GitHub Models are OpenAI-compatible CUSTOM providers; Gemini, OpenRouter and NVIDIA are built in). 'priority' is the order in which providers are tried for the STRONG models (lowest first; NVIDIA first by the owner's choice). {NAME} inside baseUrl/modelsUrl is replaced by that environment variable (extraEnv lists the ones that must be set). modelsUrl/modelsFormat say where and how a provider lists its models when it is not <baseUrl>/models. include/exclude are optional regexes on model ids. keyPrefix (where present) is only the USUAL start of a key and only ever produces a note in the log: a key is never refused for how it looks, the provider's real answer decides. 'signup' and 'freeLimits' are for the owner's report (docs/free-providers.md), not used by the code.",
+  "_readme": "Language-model providers Pixin may use. A provider is used only when its key variable is set in Railway: a missing key means the provider is quietly skipped. Model names are NEVER listed here: the probe asks each provider what it has, tests the models, and keeps the ones that answer correctly. 'agent' says how Hermes Agent v0.22.5 addresses the provider (checked inside the pinned image: Groq, Cerebras, Mistral and Cloudflare are OpenAI-compatible CUSTOM providers; Gemini, OpenRouter and NVIDIA are built in). 'priority' is the order in which providers are tried for the STRONG models (lowest first; NVIDIA first by the owner's choice). {NAME} inside baseUrl/modelsUrl is replaced by that environment variable (extraEnv lists the ones that must be set). modelsUrl/modelsFormat say where and how a provider lists its models when it is not <baseUrl>/models. include/exclude are optional regexes on model ids; prefer lists regexes in order (matching models are tried first); maxCandidates caps the models tried per exploration; smallFirst tries smaller models first (the free plan refuses the big new ones); maxRefusals stops an exploration after that many refusals by the plan. keyPrefix (where present) is only the USUAL start of a key and only ever produces a note in the log: a key is never refused for how it looks, the provider's real answer decides. 'signup' and 'freeLimits' are for the owner's report (docs/free-providers.md), not used by the code.",
   "providers": [
     {
       "name": "nvidia",
@@ -39,7 +39,20 @@
       },
       "priority": 3,
       "signup": "https://aistudio.google.com/apikey",
-      "freeLimits": "varies by model (about 5-15 requests/minute, 250,000 tokens/minute, 20-1,500 requests/day); per project, resets midnight Pacific"
+      "freeLimits": "varies by model (about 5-15 requests/minute, 250,000 tokens/minute, 20-1,500 requests/day); per project, resets midnight Pacific",
+      "exclude": [
+        "deep-research",
+        "antigravity",
+        "agent",
+        "tts",
+        "image",
+        "live"
+      ],
+      "prefer": [
+        "flash-lite",
+        "flash"
+      ],
+      "maxCandidates": 4
     },
     {
       "name": "cerebras",
@@ -70,7 +83,9 @@
       },
       "priority": 5,
       "signup": "https://dash.cloudflare.com (AI > Workers AI > 'Use REST API': create an API token from the 'Workers AI' template, and copy the Account ID)",
-      "freeLimits": "10,000 neurons/day on the free plan, shared by all models (resets 00:00 UTC); no card needed"
+      "freeLimits": "10,000 neurons/day on the free plan, shared by all models (resets 00:00 UTC); no card needed",
+      "smallFirst": true,
+      "maxRefusals": 2
     },
     {
       "name": "openrouter",
@@ -99,25 +114,6 @@
       "priority": 7,
       "signup": "https://console.groq.com/keys",
       "freeLimits": "per model, e.g. 30 requests/minute, 1,000 requests/day, 8,000 tokens/minute, 200,000 tokens/day (older sources: 14,400 requests/day)"
-    },
-    {
-      "name": "ghmodels",
-      "kind": "openai",
-      "baseUrl": "https://models.github.ai/inference",
-      "keyEnv": "GITHUB_MODELS_TOKEN",
-      "modelsUrl": "https://models.github.ai/catalog/models",
-      "modelsFormat": "github",
-      "extraHeaders": {
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28"
-      },
-      "agent": {
-        "provider": "ghmodels",
-        "custom": true
-      },
-      "priority": 8,
-      "signup": "https://github.com/settings/personal-access-tokens (fine-grained token with the 'Models: read' permission; models at https://github.com/marketplace/models)",
-      "freeLimits": "low-tier models 15 requests/minute, 150 requests/day, 8,000 tokens in + 4,000 out per request; high-tier models 10 requests/minute, 50 requests/day (one 2026 blog says the service was retired: unconfirmed)"
     }
   ]
 }

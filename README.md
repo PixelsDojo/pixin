@@ -103,7 +103,7 @@ The gate cannot prove a real model's brevity (its model is scripted); this check
 
 ## Free model providers, their limits and the order
 
-Eight providers (NVIDIA, Mistral, Gemini, Cerebras, Cloudflare Workers AI, OpenRouter, Groq, GitHub Models), a fixed order (NVIDIA's strongest model first, then
+Seven providers (NVIDIA, Mistral, Gemini, Cerebras, Cloudflare Workers AI, OpenRouter, Groq; GitHub Models was retired on 30 Jul 2026 and removed), a fixed order (NVIDIA's strongest model first, then
 the other strong models across providers, then the fast ones), each provider's free limits, the variable names and where to sign up: see
 [docs/free-providers.md](docs/free-providers.md). A provider with no key is quietly skipped. `PIXIN_RUN_ONCE=chain` prints the order and why any provider is out;
 `PIXIN_RUN_ONCE=probe` tries the missing ones now.

@@ -43,7 +43,8 @@ NOT_SERVED_TTL = 7 * 24 * 3600   # a model the provider does not serve is not tr
 CARRY_TTL = 3 * 24 * 3600        # a model that worked is kept in the chain for 3 days even if a pass cannot re-test it
 FULL_RETEST_S = 24 * 3600        # a known-good model is re-checked with ONE call per pass; its full test is repeated daily
 SITE_MAX_AGE_S = 8 * 3600        # the website's probe result is used when it is younger than this
-SKIP_ERRORS = ("not-served", "wrong-api", "refused")   # remembered failures: rechecked weekly, not every pass
+SKIP_ERRORS = ("not-served", "wrong-api", "refused", "plan-gated")   # remembered failures: rechecked weekly, not every pass
+PUBLISHER_REFUSALS = 2           # this many refused (plan-gated) models of one publisher: all that publisher's models are skipped for a week
 ENOUGH_DEFAULT = 2               # usable models per provider after which new ones are not explored (budget)
 SKIP_STREAK = 4                  # this many remembered failures in a row stop the exploring for this pass
 EXPLORE_DAYS_DEFAULT = 7         # new candidates are tried at most once a week per provider; every pass only confirms the known-good list
@@ -137,6 +138,11 @@ def extract_detail(raw, key):
                 if isinstance(e.get(k), str) and e[k]:
                     msg = e[k]
                     break
+        errs = j.get("errors")
+        if not msg and isinstance(errs, list) and errs and isinstance(errs[0], dict):     # Cloudflare: {"errors":[{"code":5035,"message":"..."}]}
+            m0 = errs[0].get("message")
+            if isinstance(m0, str) and m0:
+                msg = ("%s: %s" % (errs[0]["code"], m0)) if errs[0].get("code") else m0
         if not msg:
             for k in ("detail", "message", "title", "error_description"):
                 v = j.get(k)
@@ -257,9 +263,6 @@ def auth_headers(p, key):
         h["x-goog-api-key"] = key
     else:
         h["Authorization"] = "Bearer " + key
-    for k, v in (p.get("extraHeaders") or {}).items():
-        if isinstance(k, str) and isinstance(v, str):
-            h[k] = v
     return h
 
 
@@ -327,6 +330,22 @@ WRONG_API_RE = re.compile(r"interactions api|only support[s]? .{0,40}api|use the
                           r"(?:generatecontent|this (?:api|endpoint|method))|unsupported (?:api|endpoint)", re.I)
 
 
+PLAN_GATED_RE = re.compile(r"\b5035\b|workers (?:free|paid) plan|requires? (?:a )?(?:workers )?paid|(?:free|paid) plan", re.I)
+
+
+def plan_gated(err):
+    """The model exists but this FREE plan may not use it (Cloudflare: HTTP 403, error 5035, "not available on the Workers Free plan")."""
+    return bool(err is not None and err.cls in ("http-4xx", "http-auth") and err.detail and PLAN_GATED_RE.search(err.detail))
+
+
+def publisher_of(mid):
+    """'@cf/meta/llama-3.1-8b-instruct' -> 'meta'; 'meta/llama-3' -> 'meta'; a bare id -> None."""
+    parts = str(mid).split("/")
+    if parts and parts[0].startswith("@") and len(parts) >= 3:
+        return parts[1]
+    return parts[0] if len(parts) >= 2 else None
+
+
 def wrong_api(err):
     """The model exists but needs a different API ("only support the Interactions API"): chat completions will never work."""
     return bool(err is not None and err.cls in ("http-4xx", "http-auth") and err.detail and WRONG_API_RE.search(err.detail))
@@ -334,6 +353,8 @@ def wrong_api(err):
 
 def model_error_class(err, easy=False):
     """The class stored for a failed call on one model. not-served / wrong-api / refused go on the weekly skip list."""
+    if plan_gated(err):
+        return "plan-gated"
     if not_served(err):
         return "not-served"
     if wrong_api(err):
@@ -430,16 +451,6 @@ def list_models(p, key):
             mid = (m.get("name") or m.get("id")) if isinstance(m, dict) else None
             if isinstance(mid, str) and mid:
                 out.append({"id": mid, "contextLen": None})
-        return out
-    if fmt == "github":            # a bare JSON list: [{"id": "openai/gpt-4.1-mini", "supported_output_modalities": ["text"], ...}]
-        rows = body if isinstance(body, list) else (body.get("data") or body.get("models") or [] if isinstance(body, dict) else [])
-        for m in rows:
-            if not isinstance(m, dict) or not isinstance(m.get("id"), str):
-                continue
-            outm = m.get("supported_output_modalities")
-            if isinstance(outm, list) and outm and "text" not in outm:
-                continue
-            out.append({"id": m["id"], "contextLen": None})
         return out
     if p["kind"] == "gemini":
         for m in body.get("models", []) if isinstance(body, dict) else []:
@@ -540,7 +551,18 @@ def pick_candidates(p, models, max_default, skip_ids=()):
         lst = [m for m in lst if any(r.search(m["id"]) for r in inc)]
     if exc:
         lst = [m for m in lst if not any(r.search(m["id"]) for r in exc)]
-    return rank_candidates(lst, bool(p.get("freeOnly")))[: int(p.get("maxCandidates") or max_default)]
+    ranked = rank_candidates(lst, bool(p.get("freeOnly")))
+    if p.get("smallFirst"):                       # Cloudflare: the big new models are the ones the free plan refuses; smaller ones first
+        ranked.sort(key=lambda m: (size_billions(m["id"]) or 10 ** 6))
+    pref = compile_all(p.get("prefer"))
+    if pref:                                      # for example Gemini: flash-lite, then flash, then the rest (each group keeps its order)
+        def group(m):
+            for i, r in enumerate(pref):
+                if r.search(m["id"]):
+                    return i
+            return len(pref)
+        ranked.sort(key=group)
+    return ranked[: int(p.get("maxCandidates") or max_default)]
 
 
 # ---------------------------------------------------------------------------
@@ -951,7 +973,15 @@ def probe_provider(p, previous, now=None, boot=None, ledger=True, site=None, exp
     seen = [m for m in rest if m not in fresh and m not in limited]
     ordered = known_models + (fresh + seen + limited if explore_due else [])
     candidate_ids = {m["id"] for m in ordered}
-    streak = 0
+    streak = refusals = 0
+    # publishers whose models the plan refuses: after PUBLISHER_REFUSALS refused models of one publisher, all of its models are skipped for a week
+    pub_hits = {}
+    for r in prev_results:
+        pub = publisher_of(r["model"])
+        if pub and r.get("error") == "plan-gated" and age(r) < NOT_SERVED_TTL:
+            pub_hits[pub] = pub_hits.get(pub, 0) + 1
+    skip_pubs = {pub for pub, n in pub_hits.items() if n >= PUBLISHER_REFUSALS}
+    max_refusals = int(p.get("maxRefusals") or 0)
     quick_done = new_usable = 0                    # one cheap re-check per pass; the other known-good models are carried
 
     for m in ordered:
@@ -959,6 +989,11 @@ def probe_provider(p, previous, now=None, boot=None, ledger=True, site=None, exp
         if not is_known and new_usable >= enough:
             unfinished = None
             status["note"] = ("enough working models (%d new ones found): not trying more today, to save the daily budget" % new_usable)
+            break
+        if not is_known and publisher_of(m["id"]) in skip_pubs:
+            continue                               # that publisher's models were refused twice: not asked again for a week
+        if not is_known and max_refusals and refusals >= max_refusals:
+            status["note"] = "%d models were refused by the free plan: stopping the search for today (they are remembered and skipped for a week)" % refusals
             break
         if not is_known and streak >= SKIP_STREAK:
             status["note"] = "%d models in a row were refused or not served: stopping the search for today (they are remembered and skipped for a week)" % streak
@@ -1005,6 +1040,13 @@ def probe_provider(p, previous, now=None, boot=None, ledger=True, site=None, exp
                 consecutive_auth = 0
         if r.get("error") in SKIP_ERRORS:
             streak += 1
+            refusals += 1
+            if r["error"] == "plan-gated":
+                pub = publisher_of(m["id"])
+                if pub:
+                    pub_hits[pub] = pub_hits.get(pub, 0) + 1
+                    if pub_hits[pub] >= PUBLISHER_REFUSALS:
+                        skip_pubs.add(pub)
         elif err is None:
             streak = 0
         if err is not None or not r["easyOk"]:

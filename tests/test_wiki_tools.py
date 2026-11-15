@@ -623,9 +623,11 @@ class SoulAndConfigTests(unittest.TestCase):
         for p in provs:
             self.assertIn("`%s`" % p["keyEnv"], doc, p["name"])
         self.assertIn("`CLOUDFLARE_ACCOUNT_ID`", doc)
-        self.assertEqual([p["name"] for p in provs], ["nvidia", "mistral", "gemini", "cerebras", "cloudflare", "openrouter", "groq", "ghmodels"])
-        self.assertIn("NVIDIA → Mistral → Gemini → Cerebras → Cloudflare → OpenRouter → Groq → GitHub Models", doc)
+        self.assertEqual([p["name"] for p in provs], ["nvidia", "mistral", "gemini", "cerebras", "cloudflare", "openrouter", "groq"])
+        self.assertIn("NVIDIA → Mistral → Gemini → Cerebras → Cloudflare → OpenRouter → Groq", doc)
         self.assertIn("How sure are these numbers", doc)
+        self.assertNotIn("GITHUB_MODELS_TOKEN", doc)
+        self.assertIn("retired", doc)                                                         # the page says why GitHub Models is not there
 
     def test_the_image_copies_the_tool_files(self):
         with open(os.path.join(ROOT, "Dockerfile"), encoding="utf-8") as fh:

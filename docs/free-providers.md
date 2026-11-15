@@ -1,6 +1,6 @@
 # Pixin's free model providers
 
-Eight providers, all on their free plans. A provider whose key variable is not set is quietly skipped (the log says so; nothing breaks).
+Seven providers, all on their free plans. A provider whose key variable is not set is quietly skipped (the log says so; nothing breaks).
 Order, limits and where to sign up are below. **Read "How sure are these numbers" first.**
 
 ## How sure are these numbers
@@ -18,7 +18,6 @@ Free tiers change often: the real limits for your own account are always on the 
 | Cloudflare Workers AI | **custom OpenAI-compatible** | `https://api.cloudflare.com/client/v4/accounts/<ACCOUNT_ID>/ai/v1` | URL confirmed in Cloudflare's own docs; 10,000 neurons/day from third-party pages |
 | OpenRouter | built in (`openrouter`) | `https://openrouter.ai/api/v1` | consistent across sources |
 | Groq | **custom OpenAI-compatible** | `https://api.groq.com/openai/v1` | per-model table from a page that read Groq's; older sites say 14,400 requests/day |
-| GitHub Models | **custom OpenAI-compatible** (Hermes' "github-models" name is GitHub *Copilot*, a different service) | `https://models.github.ai/inference` | URL not confirmed by the search results; **one 2026 blog says the service was retired**, others say it is active |
 
 Checked inside the pinned image (not from the web): all four new providers resolve as custom OpenAI-compatible providers, and Hermes fills
 `${CLOUDFLARE_ACCOUNT_ID}` into the Cloudflare address from the environment (the account id is never written into config.yaml).
@@ -34,12 +33,11 @@ Checked inside the pinned image (not from the web): all four new providers resol
 | Cloudflare | none stated | 10,000 "neurons" / day, shared by all models | 00:00 UTC | no card needed; neurons are not tokens (a call with a 5,700-token prompt costs a few dozen) |
 | OpenRouter | 20 / minute on `:free` models | none stated | daily | 50 requests/day, or 1,000/day once you have bought $10 of credit at any time |
 | Groq | 30 / minute, 1,000 / day (per model) | 8,000 / minute, 200,000 / day | daily | **8,000 tokens/minute is barely more than one Pixin call**: the reason Groq was running out |
-| GitHub Models | low tier: 15 / minute, 150 / day; high tier: 10 / minute, 50 / day | 8,000 in + 4,000 out per request | daily | the 8,000-token input cap is smaller than Pixin's prompt plus a conversation: last resort only |
 
 ## The order (fixed, not newest-first)
 
 1. **The strong models** (6 of 6 on the hard canary, and they call Pixin's tools by their exact names), in this provider order:
-   NVIDIA → Mistral → Gemini → Cerebras → Cloudflare → OpenRouter → Groq → GitHub Models.
+   NVIDIA → Mistral → Gemini → Cerebras → Cloudflare → OpenRouter → Groq.
    NVIDIA's strongest working model is the primary. Then the best strong model of each other provider in that order, then the second best of each.
 2. **Then the fast ones** (good but not top marks), quickest first, across providers.
 3. **Last of all**: any model that invents tool names.
@@ -47,15 +45,22 @@ Checked inside the pinned image (not from the web): all four new providers resol
 The chain holds up to 8 models (`PIXIN_CHAIN_MAX`). The provider order is the `priority` number of each entry in `pixin/providers.json`; change it there.
 
 Why this order: NVIDIA first is the owner's choice. Mistral and Gemini come next because their token allowances can carry a 5,700-token prompt. Cerebras and Cloudflare follow.
-OpenRouter's free models are capped at 50 requests/day. Groq's 8,000 tokens/minute and GitHub Models' 8,000-token input cap cannot sustain Pixin's prompt, so they are last.
+OpenRouter's free models are capped at 50 requests/day. Groq's 8,000 tokens/minute cannot sustain Pixin's prompt, so it is last.
 
 How it behaves: Hermes uses the chain from the top. On a 429 or a daily limit it moves to the next model, parks the limited one until the provider's own reset time
 (60 seconds at the least, longer on repeated limits), and goes back to the top when the limit has reset. The gate proves this with a stand-in provider.
 
 The probe only **confirms the known-good models** on every pass (one cheap call for the best of them, the full test once a day).
 New models are tried at most **once a week** per provider, or at once when a provider has no known-good model, or when you set `PIXIN_RUN_ONCE=probe`.
-Models that are "not served for this key" or need another API are skipped for a week.
+Models that are "not served for this key", need another API, or are refused by the free plan are skipped for a week.
+Gemini: agents and non-chat models (deep-research, antigravity, agent, tts, image, live) are never asked; flash-lite is tried first, then flash, then the rest, at most 4 candidates.
+Cloudflare: a model the free plan refuses (HTTP 403, error 5035, "not available on the Workers Free plan") is skipped for a week after that one refusal; after 2 of one publisher's models are
+refused, all of that publisher's models are skipped for a week; smaller models are tried first and a pass stops after 2 refusals, so refused models cannot use up the daily budget.
 The website's own probe of the same keys is reused through the wiki door, so Pixin mostly tests tool calls.
+
+## Removed: GitHub Models
+
+GitHub closed GitHub Models to new customers on 16 June 2026 and retired it on 30 July 2026 (GitHub's changelog); `models.github.ai` no longer answers with model data. It was removed from Pixin completely, including its token variable: if you added a GitHub token variable on the pixin service for it, you can delete it.
 
 ## Railway variables (pixin service only; never Shared Variables)
 
@@ -68,7 +73,6 @@ The website's own probe of the same keys is reused through the wiki door, so Pix
 | `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` | https://dash.cloudflare.com: AI → Workers AI → "Use REST API": create a token from the "Workers AI" template; the Account ID is on the same page. **Both are needed.** |
 | `OPENROUTER_API_KEY` | https://openrouter.ai/settings/keys (use a key with no credit, or $10 once for 1,000 requests/day) |
 | `GROQ_API_KEY` | https://console.groq.com/keys |
-| `GITHUB_MODELS_TOKEN` | https://github.com/settings/personal-access-tokens (fine-grained token with the "Models: read" permission) |
 
 Keep every account on its free plan (no card where the provider lets you): the probe and the chain only ever ask models a provider offers to the free plan, but a provider
 cannot stop a paid account from being charged if you later upgrade it.
