@@ -6,6 +6,7 @@ For when there is no shell (the WebUI terminal is off by design). Set the variab
   voice_check        the voice check on the model Pixin uses now (about 10-20 free-tier calls)
   voice_check_all    the voice check on the primary and every fallback model
   coverage           the wiki coverage map: reads the wiki through the door, saves ONE draft ("Pixin: wiki coverage map")
+  transcript_test    can this server fetch a YouTube transcript? tries three ways on the AMA video and prints what each saw
   chain              which models Pixin answers with and WHY every other provider is out (no calls at all)
   probe              test again, now, the providers that are not in the chain (backoff timers ignored; daily budgets apply)
 
@@ -39,6 +40,8 @@ JOBS = {
     "voice_check": [[os.path.join(HERE, "voice_check.py")]],
     "voice_check_all": [[os.path.join(HERE, "voice_check.py"), "--all"]],
     "coverage": [[os.path.join(HERE, "wiki_coverage.py"), "--save"]],
+    # can this server get a YouTube transcript? (the AMA video named in PIXIN_TRANSCRIPT_VIDEO, default the owner's); nothing is saved
+    "transcript_test": [[os.path.join(HERE, "transcript_test.py")]],
     # no calls at all: which models Pixin uses and WHY every other provider is out
     "chain": [[os.path.join(HERE, "chain_report.py")]],
     # test again, now, the providers that are not in the chain (their backoff timers are ignored; daily budgets still apply);

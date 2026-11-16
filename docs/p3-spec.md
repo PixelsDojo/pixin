@@ -1,0 +1,144 @@
+# Pixin: running spec (what Lizzy has asked for)
+
+Last updated: 15 Nov 2026. Add to this as new wishes come up; Code builds from it phase by phase. Commit a copy to the pixin repo as docs/p3-spec.md.
+
+## X decisions (settled)
+- The Pixels Dojo X account (existing, established) becomes an automated AI-posting account with X's automated label (managing account = Lizzy's personal X).
+- READING / research = xflux (third-party, READ-ONLY, not for posting). Variable XFLUX_API_KEY. Hard cap 25 calls/day (plan is 1,000/month).
+  - Base URL: https://www.xfluxapi.com/api/v1 . Auth header: `Authorization: Bearer xflux_...` . Example: GET /api/v1/users/<username> . Also user timelines, tweet search, single tweet by ID, account monitors (dashboard-configured; webhooks on paid plans only).
+  - Docs: https://www.xfluxapi.com/docs and https://www.xfluxapi.com/llms.txt . MCP package @xflux/xflux-mcp-server (tools: xflux_get_user, xflux_search_tweets, xflux_get_user_tweets, xflux_get_tweet, monitors).
+- POSTING + replies = Lizzy's own X developer app (pay-per-use; keys in her password manager, variable names chosen in P5). Credits bought later.
+- NO Buffer.
+- AI-generated replies may need X's prior approval: check in P5.
+
+## Setup (P1 done, 14 Nov, main 2977326)
+- Own Railway service `pixin` in the Pixels Dojo project, repo PixelsDojo/pixin, branch main, volume /opt/data.
+- Hermes Agent v0.22.5 + WebUI, pinned. One service, one volume, one HERMES_HOME.
+- WebUI = the only web door (it is Lizzy's dashboard: chat, sessions, jobs). The agent's separate admin dashboard is removed and can never start.
+- Telegram = daily numbered approval list + alerts only.
+- Tools: memory, session_search, clarify + the Pixin wiki tools (P2). No terminal, file, browser or code.
+- Free models only (free_only on). Probe has daily call budgets and backs off on rate limits.
+- Fully separate from the Lizzyland bots.
+
+## Models (done 15 Nov)
+- 24bd9bf fixed-order chain; a0f529d GitHub Models removed; eebb97e site probe reused only when the key fingerprint matches. Chain: 5/5 providers (NVIDIA primary, Cloudflare, OpenRouter, Groq, Gemini with Pixin's own key). Mistral/Cerebras skipped.
+
+## P2 (done, 14 Nov): wiki door, game knowledge, voice
+- Site 9af4417: token-protected /api/pixin/* door, drafts only, author "Pixin" (not admin).
+- Pixin 29c1362: MCP tools wiki_search, wiki_read, game_lookup, wiki_create_draft, list_my_drafts; SOUL.md.
+- Pixin f3333df: PIXIN_RUN_ONCE switch runs jobs from Railway variables, results in the deploy log. Lizzy has no shell.
+- Coverage map (draft id 90, keep as draft, never publish): 45/45 pages read; 22 are AMA recaps; missing topics Honey (has game data), Guilds, Chapters, Premium membership (need Lizzy); 9 thin pages incl. beginner guides; 19 without summary; possible duplicate "Staked App" vs "How to Use the Stacked App".
+
+## P3 split (agreed 15 Nov, report by Code)
+- P3a-1 engine: scheduler, tracker + idea bank, weekly calendar with extras, writer + checker (checker on a different provider), queue, voice-guide job. Sources: Pixels Post feed, wiki door, xflux.
+- P3a-2: YouTube AMAs, community.pixels.xyz, and extras depending on them (AMA thread + wiki draft, event alerts, giveaway reminder).
+- P3b: suggested edits (site release first).
+- P3c: Drive, text backups, housekeeping.
+- YouTube transcripts are blocked from cloud servers: fallback = video description/chapters + Lizzy pastes the transcript (Pixin asks her for it 24h after an AMA).
+
+## Editing existing pages (P3b)
+- Every edit is a SUGGESTED EDIT, never direct: exact-text suggestions (find + replace / insert, with a reason), because whole-page revisions would break the door's no-raw-HTML rule and rich pages.
+- /admin shows before/after with approve / reject. Nothing on a live page changes until Lizzy says yes.
+- Uses: summaries (meta descriptions) and keywords, beef up thin pages, fix out-of-date pages, merge duplicates.
+- Same for Lizzy's own and contributors' pages. Never delete pages.
+
+## First job: study and access test
+1. Read the existing Pixels Dojo X posts via xflux (within its cap) to learn the tone.
+2. Read the whole wiki through the wiki door. (Done in P2.)
+3. Read the community hub request boards. (P3a-2)
+4. Report back: a draft voice guide based on the real posts, for Lizzy's approval.
+
+## Voice and persona (from Lizzy, 13 Nov)
+- Pixin is the bunny ninja (Lizzy's own pixel art). No "Pixels Professor" label.
+- Knowledgeable and to the point, but friendly and helpful.
+- Excited about Pixels, but no hype, no filler ("Don't miss out!").
+- Common crypto/gaming abbreviations (gm, lfg, wagmi, idk, tldr) used lightly.
+- Some emojis, not too many. Simple, translator-friendly words. Always English. Not wordy.
+- Tone learned from the existing Pixels Dojo posts.
+
+## Tagging
+- Always tag @pixels_online (first tweet of a thread).
+- AMA threads: also tag whoever ran the AMA: Heidi = @heidichristne, Luke (handle to confirm), co-hosts e.g. AlRicky = @AlrickChewy.
+- Creator spotlights: tag the creator.
+
+## Links
+- Always link to pixelsdojo.xyz pages (wiki articles, /companion, /merch), never off-site where an on-site page exists. In threads, put the link only in the last tweet (link posts cost more on the X API).
+
+## Content rules (approved by Lizzy)
+- No money talk: never predict the PIXEL price or tell anyone to buy or sell. Facts about rewards are fine.
+- Only confirmed news. Rumours or leaks not at all, or only if clearly labelled "unconfirmed".
+- Exploits and bugs: never explain how to use one; point people to report it to Pixels.
+- No botting tips. No bashing other games, guilds or creators.
+- Trolls: one polite factual answer, never an argument. Anything nasty goes to Lizzy as an alert.
+- Mistakes: draft a correction for Lizzy's approval.
+- Promos are honest; giveaways follow X's rules.
+
+## Mission
+1. Keep the wiki current: new wiki articles as Pixels developments happen, each shared to social media.
+2. Promote education: recycle wiki info as posts, especially hints and tips.
+3. Draw attention to Pixels Dojo services: NFT merch printing and the Companion.
+4. Elevate other creators.
+5. Answer people who tag Pixels Dojo (P5).
+6. SEO and reach: Google-friendly wiki articles (clear title, headings, meta description, keywords, internal links, FAQ) and about 1–2 hashtags on X; more on Facebook and TikTok.
+7. Discuss community requests from the community hub boards, explained with game data and companion knowledge.
+
+## Content calendar (confirmed by Lizzy)
+About 2 posts a day, 7 days a week: 1 daily Pixels post + 1 themed slot.
+
+| Day | Daily Pixels post | Themed slot |
+|---|---|---|
+| Mon | Tip or news | Companion promo (weekly) |
+| Tue | Tip or news | Wiki article #1 + social share |
+| Wed | Tip or news | Creator spotlight: best creator post of the week, added to Dojo Picks + shared |
+| Thu | Tip or news | NFT printing promo (weekly) |
+| Fri | Tip or news | Wiki article #2 + social share |
+| Sat | Tip or news | Hints and tips (recycled wiki) or community board requests round-up |
+| Sun | Tip or news | Week ahead: upcoming events + what's new |
+
+Extras, OVER AND ABOVE the 2 daily posts (never replace a slot):
+- AMA thread: from 24h after an AMA, look for the transcript (or ask Lizzy for it); recheck daily until found. Then X thread + wiki draft (Canva AMA template as image 1).
+- News: nightly check of the Pixels Post and X. New development → posts for all written channels for approval.
+- Events: tell Lizzy straight away when announced, remind her on the day at the start time.
+- X giveaway once a month; remind Lizzy a week ahead to get prize details ready.
+
+## Approvals and automation
+- Start: everything goes into the daily approval list for Lizzy's yes.
+- Later: standing approvals per post type once proven accurate.
+
+## Content tracker
+- Ledger of every topic covered: date, platform, link, topic.
+- Idea bank: Lizzy's ideas plus Pixin's suggestions, each marked covered or not. No repeats.
+- Already covered (seed the ledger): 15 Nov 2026, wiki + X thread, AMA recap 11 Nov 2026, https://www.pixelsdojo.xyz/pages/ama-recap-11-nov-2026
+- Backlog (from Lizzy): the new HUD, the new backpack, the new player controls, the Neon Zone update, the 2 AMAs between 16 Sep and 11 Nov (wiki recaps stop at 16 Sep), current community board requests.
+- From the coverage map: Honey article; Guilds, Chapters, Premium membership (Lizzy's input); summaries for 19 pages; beef up 9 thin pages (beginner guides first); merge the Staked/Stacked duplicate.
+- Game-update items need Lizzy's screenshots (only she plays).
+
+## Sources he watches
+- Pixels YouTube (AMAs), the Pixels Post (Substack), X via xflux (cap 25 calls/day), community.pixels.xyz incl. request boards, pixelsdojo.xyz wiki and companion knowledge.
+
+## Media
+- Graphics from Lizzy's Canva frames + text, plus images inspired by Pixels. Videos later (P6) from Lizzy's screenshots/recordings + music.
+
+## Google Drive (P3c)
+- Pixels Dojo Google account on normal free Gmail. OAuth app "In production", scope `drive`, "unverified app" warning expected. Authorize via Google's OAuth Playground with her own client (no shell). Token only in Pixin's variables. Tool limited to the root folder. Permanent delete blocked in code (bin only).
+- Variables: GDRIVE_CLIENT_ID, GDRIVE_CLIENT_SECRET, GDRIVE_REFRESH_TOKEN, GDRIVE_ROOT_FOLDER_ID.
+- Folders: 01 Inbox, 02 Brand, 03 Music, 04 Pixin Output, 05 Archive, 06 Posts (Facebook, X, TikTok, YouTube, Pixels Dojo Blog).
+- Pixin reads everything, writes only to Pixin Output and Posts, moves used Inbox files to Archive, never touches Lizzy's uploads otherwise.
+
+## Text backups
+- Final approved words of every post/thread/blog/wiki article as a text file in the matching 06 Posts subfolder, named date first ("2026-11-14 Facebook post - <topic>.txt"). Only once approved.
+
+## Only correct things kept
+- Only approved items in Pixin Output and Posts. Rejected/unapproved drafts and images removed in daily housekeeping (Drive bin + Pixin's server). Pixin may only bin his own files marked rejected/unapproved.
+
+## Drive inventory
+- Index of everything in the Drive (file, folder, date, type, status, used for), updated on every change and checked against Google's change list daily.
+
+## Daily schedule (confirmed)
+- Night 01:00–03:30 SAST: research, news, AMA check, drafts, checker pass.
+- 04:30 SAST: one numbered approval list on Telegram.
+- Daytime: publish approved items at good times; event reminders at event time.
+- Daily housekeeping: silent unless something fails (one Telegram alert).
+
+## Phases
+- P3a-1, P3a-2, P3b, P3c (above). P4 Telegram approvals. P5 publishing (X API with Lizzy's own developer app, Discord, Dojo Picks, replies when tagged). P6 media.

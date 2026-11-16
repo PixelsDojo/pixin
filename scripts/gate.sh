@@ -617,7 +617,7 @@ echo "-- a value that is not a job runs nothing"
 docker rm -f "$CTN" >/dev/null 2>&1
 start_container "${ALL_KEYS[@]}" "${RO_VARS[@]}" -e PIXIN_RUN_ONCE=format_disk
 wait_health >/dev/null
-check "an unknown PIXIN_RUN_ONCE value is explained in the log and nothing is run" "$(wait_log 'is not a job. Use one of: chain, coverage, probe, voice_check, voice_check_all' 120)"
+check "an unknown PIXIN_RUN_ONCE value is explained in the log and nothing is run" "$(wait_log 'is not a job. Use one of: chain, coverage, probe, transcript_test, voice_check, voice_check_all' 120)"
 check "...no START line for it" "$(docker logs $CTN 2>&1 | grep -c 'START format_disk' | grep -qx 0 && echo yes || echo no)"
 
 echo "== 18. a tokens-per-minute 429 on the primary model: Hermes falls back to the next model instead of failing the reply"
@@ -815,6 +815,20 @@ PYEND
 check "fakeb is IN the chain (his own key works)" "$(docker logs $CTN 2>&1 | grep -q '\[pixin-chain\] IN  fakeb' && echo yes || echo no)"
 check "with the website's door switched off Pixin tests everything himself (PIXIN_PROBE_USE_SITE=0): the canaries are run, and it still works" "$(
     docker exec -u hermes -e PIXIN_DATA_DIR=/opt/data/pixin -e PIXIN_PROVIDERS_FILE=/gate/providers.json -e PIXIN_BOOT_ID=x -e PIXIN_PROBE_USE_SITE=0 -e PIXIN_PROBE_DAILY_CALLS=40 $CTN /opt/hermes/.venv/bin/python /opt/pixin/probe_models.py --force 2>&1 | grep -q "is not used: switched off" && echo yes || echo no)"
+
+echo "== 22. YouTube transcripts: the library is in the agent, and PIXIN_RUN_ONCE=transcript_test runs and reports"
+check "the transcript library (v1.2.4) ships inside the Hermes agent's own Python and imports there: nothing extra is installed" "$(docker run --rm --entrypoint sh pixin:p1 -c '/opt/hermes/.venv/bin/python -c "import youtube_transcript_api as y; print(y.__name__)"' 2>/dev/null | grep -qx youtube_transcript_api && echo yes || echo no)"
+python3 tests/fake_youtube.py 8110 >"$WORK/fake-youtube.log" 2>&1 &
+FAKE_PIDS="$FAKE_PIDS $!"
+sleep 1
+docker rm -f "$CTN" >/dev/null 2>&1
+start_container "${ALL_KEYS[@]}" "${RO_VARS[@]}" -e PIXIN_RUN_ONCE=transcript_test -e PIXIN_YOUTUBE_BASE=http://127.0.0.1:8110 -e PIXIN_YOUTUBE_OEMBED=http://127.0.0.1:8110/oembed
+wait_health >/dev/null
+check "(PIXIN_RUN_ONCE=transcript_test) the job ran and ended ('RESULT: transcript_test PASSED')" "$(wait_log 'RESULT: transcript_test PASSED' 240)"
+RL=$(docker logs $CTN 2>&1)
+check "the log says which video, that YouTube was reachable, which way worked and how much text it got" "$(echo "$RL" | grep -q 'transcript test for video ETJkFMB490E' && echo "$RL" | grep -q 'YouTube is reachable. Video: Pixels AMA' && echo "$RL" | grep -qE 'METHOD (A|B|C) .* WORKED: [0-9]+ characters' && echo "$RL" | grep -q 'TRANSCRIPT RESULT: works from this server' && echo yes || echo no)"
+check "the first characters of the transcript are in the log" "$(echo "$RL" | grep -q 'first 300 characters: gm Pixels farmers' && echo yes || echo no)"
+check "a failing first way (the real YouTube is not reachable from the gate) is reported, not fatal" "$(echo "$RL" | grep -q 'method A youtube-transcript-api did not work' && echo yes || echo no)"
 
 echo
 if [ "$FAILS" = 0 ]; then echo "GATE: ALL CHECKS PASSED"; exit 0; else echo "GATE: $FAILS CHECK(S) FAILED"; exit 1; fi
