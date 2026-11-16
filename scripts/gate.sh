@@ -617,7 +617,7 @@ echo "-- a value that is not a job runs nothing"
 docker rm -f "$CTN" >/dev/null 2>&1
 start_container "${ALL_KEYS[@]}" "${RO_VARS[@]}" -e PIXIN_RUN_ONCE=format_disk
 wait_health >/dev/null
-check "an unknown PIXIN_RUN_ONCE value is explained in the log and nothing is run" "$(wait_log 'is not a job. Use one of: chain, coverage, probe, transcript_test, voice_check, voice_check_all' 120)"
+check "an unknown PIXIN_RUN_ONCE value is explained in the log and nothing is run" "$(wait_log 'is not a job. Use one of: chain, coverage, night_now, probe, queue, telegram_test, tracker, transcript_test, voice_check, voice_check_all, voice_guide, xflux_test' 120)"
 check "...no START line for it" "$(docker logs $CTN 2>&1 | grep -c 'START format_disk' | grep -qx 0 && echo yes || echo no)"
 
 echo "== 18. a tokens-per-minute 429 on the primary model: Hermes falls back to the next model instead of failing the reply"
@@ -829,6 +829,55 @@ RL=$(docker logs $CTN 2>&1)
 check "the log says which video, that YouTube was reachable, which way worked and how much text it got" "$(echo "$RL" | grep -q 'transcript test for video ETJkFMB490E' && echo "$RL" | grep -q 'YouTube is reachable. Video: Pixels AMA' && echo "$RL" | grep -qE 'METHOD (A|B|C) .* WORKED: [0-9]+ characters' && echo "$RL" | grep -q 'TRANSCRIPT RESULT: works from this server' && echo yes || echo no)"
 check "the first characters of the transcript are in the log" "$(echo "$RL" | grep -q 'first 300 characters: gm Pixels farmers' && echo yes || echo no)"
 check "a failing first way (the real YouTube is not reachable from the gate) is reported, not fatal" "$(echo "$RL" | grep -q 'method A youtube-transcript-api did not work' && echo yes || echo no)"
+
+echo "== 23. The night engine (P3a-1): Telegram approvals, tracker, xflux hard cap, queue files (fake Telegram, fake xflux, fake feed)"
+python3 tests/night_fakes.py 8120 8121 8122 >"$WORK/fake-night.log" 2>&1 &
+FAKE_PIDS="$FAKE_PIDS $!"
+sleep 1
+TGB=http://127.0.0.1:8120
+NIGHT_ENV=(-e PIXIN_TELEGRAM_API=$TGB -e PIXIN_TELEGRAM_BOT_TOKEN=123456:TEST-token-abcdef -e PIXIN_TELEGRAM_CHAT_ID=4242
+    -e XFLUX_API_KEY=xflux_test_key_0123456789 -e XFLUX_BASE_URL=http://127.0.0.1:8121/api/v1 -e XFLUX_DAILY_CAP=5
+    -e PIXIN_NEWS_FEED_URL=http://127.0.0.1:8122/feed -e PIXIN_RUN_ONCE=night_now)
+docker rm -f "$CTN" >/dev/null 2>&1
+start_container "${ALL_KEYS[@]}" "${RO_VARS[@]}" "${NIGHT_ENV[@]}"
+wait_health >/dev/null
+check "(PIXIN_RUN_ONCE=night_now) the job ran and ended ('RESULT: night_now PASSED')" "$(wait_log 'RESULT: night_now PASSED' 300)"
+check "the pixin-night service is running inside the container (s6)" "$(docker exec $CTN sh -c 'ps aux | grep -q "[n]ight_main.py" && echo yes || echo no')"
+TGS=$(curl -s $TGB/_state)
+check "the approval list reached Telegram (a numbered list for the owner's chat)" "$(echo "$TGS" | python3 -c '
+import json, sys
+st = json.load(sys.stdin)
+print("yes" if any("your list for" in m["text"] and "1" in m["text"] and str(m["chat"]) == "4242" for m in st["sent"]) else "no")')"
+curl -s -X POST -d "chat=9999&text=yes 1" $TGB/_inject >/dev/null
+curl -s -X POST -d "chat=4242&text=yes 1" $TGB/_inject >/dev/null
+curl -s -X POST -d "chat=4242&text=edit 2: shorter" $TGB/_inject >/dev/null
+for i in $(seq 1 45); do curl -s $TGB/_state | grep -q '2 edited' && break; sleep 2; done
+TGS=$(curl -s $TGB/_state)
+echo "  INFO  replies seen by Telegram: $(echo "$TGS" | python3 -c '
+import json, sys
+st = json.load(sys.stdin)
+print(" | ".join(m["text"][:70].replace(chr(10), " / ") for m in st["sent"][-4:]))')"
+check "a reply from the owner's chat is answered with the final text; a stranger's chat is ignored" "$(echo "$TGS" | python3 -c '
+import json, sys
+st = json.load(sys.stdin)
+mine = [m for m in st["sent"] if str(m["chat"]) == "4242"]
+print("yes" if any("1 approved" in m["text"] for m in mine) and not any(str(m["chat"]) == "9999" for m in st["sent"]) else "no")')"
+check "'edit 2: shorter' sends back a new text" "$(echo "$TGS" | python3 -c '
+import json, sys
+st = json.load(sys.stdin)
+print("yes" if any("2 edited" in m["text"] for m in st["sent"]) else "no")')"
+TR=$(docker exec -u hermes -e PIXIN_RUN_ONCE= $CTN /opt/hermes/.venv/bin/python /opt/pixin/night_job.py tracker 2>&1)
+echo "  INFO  tracker: $(echo "$TR" | tr '\n' '/' | cut -c1-400)"
+check "the tracker shows the seeded 11 Nov AMA and the approved/edited statuses" "$(echo "$TR" | grep -q 'AMA recap 11 Nov 2026' && echo "$TR" | grep -qi 'approved' && echo yes || echo no)"
+check "the queue backup file exists in the WebUI workspace (Markdown)" "$(docker exec $CTN sh -c 'ls /opt/data/workspace/pixin-queue/*.md >/dev/null 2>&1 && echo yes || echo no')"
+XS=$(curl -s http://127.0.0.1:8121/_state)
+check "xflux was only read (GET) and the hard cap of 5 calls was not passed" "$(echo "$XS" | python3 -c '
+import json, sys
+st = json.load(sys.stdin)
+print("yes" if len(st["calls"]) <= 5 and set(st["methods"]) <= {"GET"} else "no")')"
+check "the chain report shows the xflux counter" "$(docker exec $CTN /opt/hermes/.venv/bin/python /opt/pixin/chain_report.py 2>&1 | grep -q 'xflux (X research, read-only): [0-9]* of 5 calls' && echo yes || echo no)"
+check "no Hermes TELEGRAM_* variable is set in the container (the night bot has its own PIXIN_TELEGRAM_* ones)" "$(docker exec $CTN sh -c 'env | grep -q "^TELEGRAM_" && echo no || echo yes')"
+check "no Telegram token or xflux key in the log" "$(docker logs $CTN 2>&1 | grep -qE 'TEST-token-abcdef|xflux_test_key_0123456789' && echo no || echo yes)"
 
 echo
 if [ "$FAILS" = 0 ]; then echo "GATE: ALL CHECKS PASSED"; exit 0; else echo "GATE: $FAILS CHECK(S) FAILED"; exit 1; fi

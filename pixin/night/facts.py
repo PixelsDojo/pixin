@@ -1,0 +1,181 @@
+"""The facts for each slot, gathered by CODE (the wiki through the door, the Pixels Post feed, xflux). The AI never gathers anything: it only writes from
+what is handed to it. When there are not enough facts for a slot, nothing is invented: the slot becomes a QUESTION to the owner."""
+import datetime
+import email.utils
+import os
+import re
+
+from . import calendar
+
+SITE = "https://www.pixelsdojo.xyz"
+EXAMPLES = [q.strip() for q in (os.environ.get("PIXIN_COMPANION_EXAMPLES") or "where do I get Clayum|what is Honey used for|how do I craft a Fizzwick Table").split("|") if q.strip()]
+FRESH_DAYS = 3
+MIN_FACTS = 300           # characters of real facts needed before an article is written
+
+
+def parse_date(s):
+    try:
+        d = email.utils.parsedate_to_datetime(s)
+        return d if d.tzinfo else d.replace(tzinfo=datetime.timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+
+class Facts:
+    def __init__(self, store, door, xflux, feed, day, log=None):
+        self.store, self.door, self.xf, self.feed, self.day = store, door, xflux, list(feed or []), day
+        self.log = log or (lambda m: None)
+        self._pages = None
+        self.used_slugs = set()
+        self.used_news = set()
+
+    # ---- the wiki ----
+    def pages(self):
+        if self._pages is None:
+            try:
+                self._pages = self.door.all_pages() if self.door else []
+            except Exception as err:
+                self.log("wiki door unavailable: %s" % str(err)[:120])
+                self._pages = []
+        return self._pages
+
+    def page_text(self, slug):
+        return (self.door.page(slug).get("text") or "") if self.door else ""
+
+    def categories(self):
+        cats = {}
+        for p in self.pages():
+            if p.get("category"):
+                cats[p["category"]] = cats.get(p["category"], 0) + 1
+        return sorted(cats, key=lambda c: -cats[c])
+
+    # ---- the Pixels Post ----
+    def fresh_news(self, within_days=FRESH_DAYS):
+        now = datetime.datetime.now(datetime.timezone.utc)
+        out = []
+        for it in self.feed:
+            d = parse_date(it.get("published"))
+            if d and (now - d).days > within_days:
+                continue
+            if self.store.seen("news-used", it["key"]) or it["key"] in self.used_news or self.store.covered(it["title"]):
+                continue
+            out.append(it)
+        return out
+
+    # ---- the slots ----
+    def tip(self, avoid_slugs=()):
+        for p in self.pages():
+            slug = p["slug"]
+            if slug in avoid_slugs or slug in self.used_slugs or self.store.covered("wiki tip " + p["title"]):
+                continue
+            text = self.page_text(slug)
+            if len(text) < MIN_FACTS:
+                continue
+            self.used_slugs.add(slug)
+            return {"ok": True, "topic": "wiki tip " + p["title"], "link": "%s/pages/%s" % (SITE, slug), "slug": slug,
+                    "facts": "Wiki page: %s\nAddress: %s/pages/%s\n%s" % (p["title"], SITE, slug, text[:1800]),
+                    "instruction": "Write ONE useful tip for Pixels players taken from this wiki page. End with the page address."}
+        return {"ok": False, "topic": "wiki tip", "ask": "I ran out of wiki pages I have not already used for tips. Which topic should the next tips cover?"}
+
+    def daily(self):
+        news = self.fresh_news()
+        if news:
+            it = news[0]
+            self.used_news.add(it["key"])
+            return {"ok": True, "topic": it["title"], "link": it["link"], "news_key": it["key"],
+                    "facts": "From the Pixels Post (the game team's official newsletter, so this is confirmed news).\nTitle: %s\nAddress: %s\n%s" % (it["title"], it["link"], it["text"][:1800]),
+                    "instruction": "Write ONE short post telling players this news. Say it is from the Pixels Post. Link only to pixelsdojo.xyz if you link at all, so do not use the Substack address."}
+        return self.tip()
+
+    def companion_promo(self):
+        week = "%s-W%02d" % calendar.datetime.date.fromisoformat(self.day).isocalendar()[:2]
+        for q in EXAMPLES:
+            topic = "companion promo: " + q
+            if self.store.covered(topic + " " + week) or self.store.covered(topic):
+                continue
+            try:
+                r = self.door.lookup(q)
+            except Exception as err:
+                self.log("game_lookup failed: %s" % str(err)[:100])
+                break
+            if not r.get("found"):
+                continue
+            src = "; ".join("%s: %s" % (s.get("type"), s.get("title")) for s in (r.get("sources") or [])[:3])
+            return {"ok": True, "topic": topic + " " + week, "link": SITE + "/companion",
+                    "facts": "The Pixels Dojo Companion answers Pixels questions from the game's own data.\nExample question: %s\nIts answer: %s\nSources: %s\nAddress: %s/companion" % (q, r.get("answer", "")[:600], src, SITE),
+                    "instruction": "Write ONE post promoting the Companion, using this real example question and answer. End with the Companion address."}
+        return {"ok": False, "topic": "Companion promo", "ask": "I could not get a fresh example answer from the Companion. Send me a question to show off: reply note N: <question>"}
+
+    def nft_promo(self):
+        week = "%s-W%02d" % calendar.datetime.date.fromisoformat(self.day).isocalendar()[:2]
+        return {"ok": True, "topic": "NFT printing promo " + week, "link": SITE + "/merch",
+                "facts": "Pixels Dojo prints merch with your own Pixels NFTs on it. Start at the Merch page: %s/merch" % SITE,
+                "instruction": "Write ONE short post promoting NFT merch printing at Pixels Dojo. End with the Merch address. Do not name products or prices."}
+
+    def week_ahead(self):
+        now = datetime.datetime.now(datetime.timezone.utc)
+        events = [it for it in self.feed if it.get("is_event") and (parse_date(it.get("published")) or now) > now - datetime.timedelta(days=10)]
+        lines = ["- %s (%s)" % (it["title"], it["link"]) for it in events[:5]]
+        recent = self.store.all("SELECT topic, date FROM ledger WHERE date >= ? ORDER BY id DESC LIMIT 5", ((now - datetime.timedelta(days=7)).strftime("%Y-%m-%d"),))
+        lines += ["- we covered: %s" % r["topic"] for r in recent]
+        if not lines:
+            return {"ok": False, "topic": "week ahead", "ask": "I have no events or news for the week-ahead post. What is happening this week? reply note N: <events>"}
+        return {"ok": True, "topic": "week ahead " + self.day, "link": SITE,
+                "facts": "Events and news from the Pixels Post and our own coverage:\n" + "\n".join(lines),
+                "instruction": "Write ONE 'week ahead' post: what is coming up and what is new. Only use the items listed."}
+
+    def creator_spotlight(self):
+        if not self.xf or not self.xf.key:
+            return {"ok": False, "topic": "creator spotlight", "ask": "I cannot read X (no XFLUX_API_KEY). Which creator post was the best this week? reply note N: <handle and link>"}
+        try:
+            tweets, _, _ = self.xf.search(os.environ.get("PIXIN_SPOTLIGHT_QUERY", "@pixels_online -from:pixels_online"))
+        except Exception as err:
+            return {"ok": False, "topic": "creator spotlight", "ask": "xflux did not answer (%s). Which creator post was the best this week? reply note N: <handle and link>" % str(err)[:80]}
+        best = None
+        for t in sorted(tweets, key=lambda t: -int(t.get("likes") or 0)):
+            m = re.search(r"twitter\.com/([A-Za-z0-9_]+)/status", t.get("url") or "")
+            if not m or t["text"].startswith("RT @") or self.store.covered("creator spotlight " + t["id"]):
+                continue
+            best = (t, m.group(1))
+            break
+        if not best:
+            return {"ok": False, "topic": "creator spotlight", "ask": "I found no creator post to spotlight. Which one was best this week? reply note N: <handle and link>"}
+        t, handle = best
+        return {"ok": True, "topic": "creator spotlight " + t["id"], "link": SITE, "creator": handle,
+                "facts": "Creator: @%s\nTheir post (%s): %s\nLikes: %s" % (handle, t["url"], t["text"][:400], t.get("likes", 0)),
+                "instruction": "Write ONE post spotlighting this creator's post. Tag the creator (@%s) in the first tweet and say what is good about their post." % handle,
+                "note": "Add this post to Dojo Picks by hand: %s" % t["url"]}
+
+    def hints(self):
+        return self.tip()
+
+    def wiki_article(self):
+        for idea in self.store.ideas(needs_ok=True):
+            if "wiki article" not in idea["text"].lower() and "article" not in idea["text"].lower():
+                continue
+            topic = re.sub(r"(?i)\s*wiki article\s*", "", idea["text"]).strip()
+            facts = []
+            try:
+                r = self.door.lookup(topic)
+                if r.get("found"):
+                    facts.append("Game data (%s): %s" % ("; ".join("%s: %s" % (s.get("type"), s.get("title")) for s in (r.get("sources") or [])[:3]), r.get("answer", "")))
+            except Exception as err:
+                self.log("game_lookup failed: %s" % str(err)[:100])
+            words = [w for w in re.findall(r"[a-z]+", topic.lower()) if len(w) > 3]
+            for it in self.feed:
+                if words and any(w in (it["title"] + " " + it["text"]).lower() for w in words):
+                    facts.append("Pixels Post '%s' (%s): %s" % (it["title"], it["link"], it["text"][:900]))
+                    if len(facts) >= 3:
+                        break
+            if idea.get("notes"):
+                facts.append("From the owner: " + idea["notes"])
+            body = "\n\n".join(facts)
+            if len(body) < MIN_FACTS:
+                return {"ok": False, "topic": idea["text"], "idea_id": idea["id"], "ask": "For the '%s' article I have too few facts. Send what you know: reply note N: <facts>" % topic}
+            return {"ok": True, "topic": idea["text"], "idea_id": idea["id"], "facts": body, "link": "", "article_topic": topic}
+        return {"ok": False, "topic": "wiki article", "ask": "No wiki article idea is ready. Give me a topic: reply note N: <topic>"}
+
+    def for_slot(self, slot):
+        return {"daily": self.daily, "companion_promo": self.companion_promo, "nft_promo": self.nft_promo, "week_ahead": self.week_ahead,
+                "creator_spotlight": self.creator_spotlight, "hints_or_board": self.hints, "wiki_article_1": self.wiki_article,
+                "wiki_article_2": self.wiki_article}[slot]()

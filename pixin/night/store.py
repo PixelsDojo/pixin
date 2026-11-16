@@ -1,0 +1,264 @@
+"""The tracker: every topic covered (ledger), the idea bank, the draft items and their approval status, job runs, and the counters
+(xflux calls per day). One SQLite file on the volume. Standard library only.
+
+No repeats: a topic is "covered" when its normalised key, or a near-identical word set, is already in the ledger or a covered idea.
+"""
+import datetime
+import json
+import os
+import re
+import sqlite3
+import threading
+import time
+
+HERMES_HOME = os.environ.get("HERMES_HOME", "/opt/data")
+DATA_DIR = os.environ.get("PIXIN_DATA_DIR", os.path.join(HERMES_HOME, "pixin"))
+DB_PATH = os.path.join(DATA_DIR, "tracker.db")          # the default; PIXIN_TRACKER_DB (read when a Store is opened) overrides it
+
+STOP = frozenset("a an and are as at be by for from how in into is it of on or the this that to was what when where which who why with your our new".split())
+SIMILAR = 0.75          # word-set overlap at which two topics count as the same
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS ledger (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL, platform TEXT NOT NULL, link TEXT, topic TEXT NOT NULL, topic_key TEXT NOT NULL,
+  item_id INTEGER, source TEXT);
+CREATE INDEX IF NOT EXISTS ledger_key ON ledger(topic_key);
+CREATE TABLE IF NOT EXISTS ideas (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, text_key TEXT NOT NULL UNIQUE, source TEXT NOT NULL,
+  covered INTEGER NOT NULL DEFAULT 0, ledger_id INTEGER, needs TEXT, notes TEXT, added TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT NOT NULL, number INTEGER, slot TEXT NOT NULL, kind TEXT NOT NULL, platform TEXT NOT NULL,
+  topic TEXT NOT NULL, topic_key TEXT NOT NULL, text TEXT NOT NULL, link TEXT, status TEXT NOT NULL DEFAULT 'pending', flags TEXT,
+  writer TEXT, checker TEXT, payload TEXT, revision INTEGER NOT NULL DEFAULT 1, created TEXT NOT NULL, decided TEXT, idea_id INTEGER);
+CREATE INDEX IF NOT EXISTS items_day ON items(day, number);
+CREATE TABLE IF NOT EXISTS runs (day TEXT NOT NULL, step TEXT NOT NULL, status TEXT NOT NULL, detail TEXT, started TEXT, finished TEXT, PRIMARY KEY (day, step));
+CREATE TABLE IF NOT EXISTS counters (day TEXT NOT NULL, name TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, name));
+CREATE TABLE IF NOT EXISTS seen (source TEXT NOT NULL, key TEXT NOT NULL, first_seen TEXT NOT NULL, PRIMARY KEY (source, key));
+"""
+
+_lock = threading.RLock()
+
+
+def topic_key(text):
+    """'The NEW backpack!' -> 'backpack'. Order and small words do not matter; a short stable key."""
+    words = [w for w in re.findall(r"[a-z0-9]+", str(text).lower()) if w not in STOP and len(w) > 1]
+    return " ".join(sorted(set(words)))[:200]
+
+
+def _tokens(key):
+    return set(key.split())
+
+
+def similar(a, b):
+    ta, tb = _tokens(a), _tokens(b)
+    if not ta or not tb:
+        return False
+    if ta == tb:
+        return True
+    return len(ta & tb) / float(len(ta | tb)) >= SIMILAR
+
+
+def now_iso(now=None):
+    return (now or datetime.datetime.utcnow()).strftime("%Y-%m-%d %H:%M:%S")
+
+
+class Store:
+    def __init__(self, path=None):
+        self.path = path or os.environ.get("PIXIN_TRACKER_DB") or DB_PATH
+        os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+        with _lock:
+            con = self._con()
+            con.executescript(SCHEMA)
+            con.commit()
+            con.close()
+
+    def _con(self):
+        con = sqlite3.connect(self.path, timeout=30, isolation_level=None)
+        con.row_factory = sqlite3.Row
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("PRAGMA busy_timeout=30000")
+        return con
+
+    def _run(self, sql, params=(), many=False):
+        with _lock:
+            con = self._con()
+            try:
+                cur = con.execute(sql, params)
+                rows = cur.fetchall() if many else None
+                return rows, cur.lastrowid
+            finally:
+                con.close()
+
+    def all(self, sql, params=()):
+        return [dict(r) for r in self._run(sql, params, many=True)[0]]
+
+    def one(self, sql, params=()):
+        rows = self.all(sql, params)
+        return rows[0] if rows else None
+
+    def exec(self, sql, params=()):
+        return self._run(sql, params)[1]
+
+    # ---- meta ----
+    def get(self, key, default=None):
+        r = self.one("SELECT value FROM meta WHERE key = ?", (key,))
+        return r["value"] if r else default
+
+    def put(self, key, value):
+        self.exec("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, str(value)))
+
+    # ---- counters: atomic, with a HARD cap ----
+    def take(self, day, name, cap):
+        """Count one use of `name` today if the cap allows it. Returns (allowed, used_after). The counter is incremented BEFORE the call is made,
+        inside one transaction, so a crash can never let a call through uncounted."""
+        with _lock:
+            con = self._con()
+            try:
+                con.execute("BEGIN IMMEDIATE")
+                row = con.execute("SELECT n FROM counters WHERE day = ? AND name = ?", (day, name)).fetchone()
+                n = row["n"] if row else 0
+                if n >= cap:
+                    con.execute("COMMIT")
+                    return False, n
+                con.execute("INSERT INTO counters (day, name, n) VALUES (?, ?, 1) ON CONFLICT(day, name) DO UPDATE SET n = n + 1", (day, name))
+                con.execute("COMMIT")
+                return True, n + 1
+            finally:
+                con.close()
+
+    def used(self, day, name):
+        r = self.one("SELECT n FROM counters WHERE day = ? AND name = ?", (day, name))
+        return r["n"] if r else 0
+
+    # ---- ledger / ideas: no repeats ----
+    def covered(self, topic):
+        """The ledger row or covered idea that already covers this topic, or None."""
+        key = topic_key(topic)
+        if not key:
+            return None
+        for r in self.all("SELECT id, date, platform, link, topic, topic_key FROM ledger"):
+            if similar(key, r["topic_key"]):
+                return r
+        return None
+
+    def add_ledger(self, date, platform, link, topic, item_id=None, source="approved"):
+        return self.exec("INSERT INTO ledger (date, platform, link, topic, topic_key, item_id, source) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                         (date, platform, link or "", topic, topic_key(topic), item_id, source))
+
+    def add_idea(self, text, source, needs=None, notes=None, covered=False, ledger_id=None, now=None):
+        key = topic_key(text)
+        if not key:
+            return None
+        have = self.one("SELECT id FROM ideas WHERE text_key = ?", (key,))
+        if have:
+            return have["id"]
+        return self.exec("INSERT INTO ideas (text, text_key, source, covered, ledger_id, needs, notes, added) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                         (text, key, source, 1 if covered else 0, ledger_id, needs, notes, now_iso(now)))
+
+    def ideas(self, uncovered_only=True, needs_ok=None):
+        rows = self.all("SELECT * FROM ideas ORDER BY id")
+        out = []
+        for r in rows:
+            if uncovered_only and r["covered"]:
+                continue
+            if needs_ok is True and r["needs"]:
+                continue
+            if needs_ok is False and not r["needs"]:
+                continue
+            out.append(r)
+        return out
+
+    def mark_idea_covered(self, idea_id, ledger_id):
+        self.exec("UPDATE ideas SET covered = 1, ledger_id = ? WHERE id = ?", (ledger_id, idea_id))
+
+    # ---- items (the drafts) ----
+    def add_item(self, day, slot, kind, platform, topic, text, link="", writer="", checker="", flags=None, payload=None, idea_id=None, now=None):
+        return self.exec(
+            "INSERT INTO items (day, slot, kind, platform, topic, topic_key, text, link, flags, writer, checker, payload, created, idea_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (day, slot, kind, platform, topic, topic_key(topic), text, link or "", json.dumps(flags or []), writer, checker,
+             json.dumps(payload) if payload is not None else None, now_iso(now), idea_id))
+
+    def item(self, item_id):
+        r = self.one("SELECT * FROM items WHERE id = ?", (item_id,))
+        return self._decode(r)
+
+    @staticmethod
+    def _decode(r):
+        if not r:
+            return None
+        r["flags"] = json.loads(r["flags"] or "[]")
+        r["payload"] = json.loads(r["payload"]) if r.get("payload") else None
+        return r
+
+    def items_for(self, day, status=None):
+        sql, params = "SELECT * FROM items WHERE day = ?", [day]
+        if status:
+            sql += " AND status = ?"
+            params.append(status)
+        return [self._decode(r) for r in self.all(sql + " ORDER BY COALESCE(number, 9999), id", tuple(params))]
+
+    def number_items(self, day):
+        """Give today's pending items their list numbers 1..n (stable order: by id). Returns the numbered items."""
+        pend = [r for r in self.items_for(day) if r["status"] == "pending"]
+        for i, r in enumerate(pend, 1):
+            self.exec("UPDATE items SET number = ? WHERE id = ?", (i, r["id"]))
+        return self.items_for(day, "pending")
+
+    def by_number(self, day, number):
+        r = self.one("SELECT * FROM items WHERE day = ? AND number = ?", (day, number))
+        return self._decode(r)
+
+    def set_status(self, item_id, status, now=None):
+        self.exec("UPDATE items SET status = ?, decided = ? WHERE id = ?", (status, now_iso(now), item_id))
+
+    def revise(self, item_id, text, writer=None, flags=None):
+        self.exec("UPDATE items SET text = ?, revision = revision + 1, writer = COALESCE(?, writer), flags = COALESCE(?, flags), status = 'pending' WHERE id = ?",
+                  (text, writer, json.dumps(flags) if flags is not None else None, item_id))
+
+    def set_flags(self, item_id, flags, checker=None):
+        self.exec("UPDATE items SET flags = ?, checker = COALESCE(?, checker) WHERE id = ?", (json.dumps(flags), checker, item_id))
+
+    # ---- job runs: idempotent steps ----
+    def step_done(self, day, step):
+        r = self.one("SELECT status FROM runs WHERE day = ? AND step = ?", (day, step))
+        return bool(r and r["status"] == "done")
+
+    def step(self, day, step, status, detail="", now=None):
+        t = now_iso(now)
+        self.exec("INSERT INTO runs (day, step, status, detail, started, finished) VALUES (?, ?, ?, ?, ?, ?) "
+                  "ON CONFLICT(day, step) DO UPDATE SET status = excluded.status, detail = excluded.detail, finished = excluded.finished",
+                  (day, step, status, detail[:500], t, t))
+
+    # ---- feed items already seen ----
+    def seen(self, source, key):
+        return bool(self.one("SELECT 1 AS x FROM seen WHERE source = ? AND key = ?", (source, key)))
+
+    def mark_seen(self, source, key, now=None):
+        self.exec("INSERT OR IGNORE INTO seen (source, key, first_seen) VALUES (?, ?, ?)", (source, key, now_iso(now)))
+
+    # ---- the seed: what Lizzy already covered and what she wants covered ----
+    def seed(self):
+        """Idempotent. The spec's ledger entry and idea backlog."""
+        if self.get("seeded_v1") == "yes":
+            return False
+        lid = self.add_ledger("2026-11-15", "wiki + X thread", "https://www.pixelsdojo.xyz/pages/ama-recap-11-nov-2026", "AMA recap 11 Nov 2026", source="seed")
+        backlog = [
+            ("The new HUD", "lizzy", "screenshots"), ("The new backpack", "lizzy", "screenshots"), ("The new player controls", "lizzy", "screenshots"),
+            ("The Neon Zone update", "lizzy", "screenshots"),
+            ("AMA recap between 16 Sep and 11 Nov: first of the 2 missing AMAs", "lizzy", "transcript"),
+            ("AMA recap between 16 Sep and 11 Nov: second of the 2 missing AMAs", "lizzy", "transcript"),
+            ("Current community board requests round-up", "lizzy", "community_boards"),
+            ("Honey wiki article", "coverage", None),
+            ("Guilds wiki article", "coverage", "lizzy_input"), ("Chapters wiki article", "coverage", "lizzy_input"),
+            ("Premium membership wiki article", "coverage", "lizzy_input"),
+            ("Add summaries (meta descriptions) to the 19 wiki pages without one", "coverage", "site_edits"),
+            ("Beef up the 9 thin wiki pages, beginner guides first", "coverage", "site_edits"),
+            ("Merge the Staked App and How to Use the Stacked App duplicate", "coverage", "site_edits"),
+        ]
+        for text, src, needs in backlog:
+            self.add_idea(text, src, needs=needs)
+        self.add_idea("AMA recap 11 Nov 2026", "lizzy", covered=True, ledger_id=lid)
+        self.put("seeded_v1", "yes")
+        return True

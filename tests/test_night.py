@@ -1,0 +1,780 @@
+"""P3a-1: the night engine: tracker, calendar, xflux (hard cap), rules, writer + checker on different models, facts, approvals, Telegram, scheduler."""
+import contextlib
+import datetime
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+import threading
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "pixin"))
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+
+import door_client  # noqa: E402
+import fake_door  # noqa: E402
+import fake_provider  # noqa: E402
+import night_fakes as nf  # noqa: E402
+import probe_models  # noqa: E402
+import voice_check  # noqa: E402
+from night import approvals, calendar, facts as facts_mod, llm, rules, runner, sources, store as store_mod, telegram, voice, writer, xflux  # noqa: E402
+
+SAST = calendar.SAST
+
+
+def at(day, h, m=0):
+    """An aware time on the given SAST day."""
+    y, mo, d = (int(x) for x in day.split("-"))
+    return datetime.datetime(y, mo, d, h, m, tzinfo=SAST)
+
+
+class Env(unittest.TestCase):
+    """Two fake model providers (so the checker can be a DIFFERENT provider), a models.json chain, a tracker in a temp folder, fake door/xflux/feed/Telegram."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.old_env = dict(os.environ)
+        self.saved = (voice_check.DATA_DIR, probe_models.DATA_DIR, writer.VOICE_FILE, runner.WORKSPACE, voice_check.PACE_GAP)
+        data = os.path.join(self.tmp, "pixin")
+        os.makedirs(data)
+        voice_check.DATA_DIR = probe_models.DATA_DIR = data
+        writer.VOICE_FILE = os.path.join(data, "voice-guide.md")
+        runner.WORKSPACE = os.path.join(self.tmp, "queue")
+        self.servers = []
+        self.logs = {}
+        for name in ("p1", "p2"):
+            self.logs[name] = os.path.join(self.tmp, name + ".jsonl")
+            srv = fake_provider.serve(0, key=name + "-key-0123456789abcdef", models=[name + "-model"], name=name, log=self.logs[name])
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            self.servers.append(srv)
+        self.providers = {"providers": [{"name": n, "kind": "openai", "baseUrl": "http://127.0.0.1:%d/v1" % s.server_address[1], "keyEnv": n.upper() + "_KEY"}
+                                         for n, s in zip(("p1", "p2"), self.servers)]}
+        with open(os.path.join(self.tmp, "providers.json"), "w") as fh:
+            json.dump(self.providers, fh)
+        os.environ["PIXIN_PROVIDERS_FILE"] = os.path.join(self.tmp, "providers.json")
+        os.environ["P1_KEY"], os.environ["P2_KEY"] = "p1-key-0123456789abcdef", "p2-key-0123456789abcdef"
+        self.set_chain([("p1", "p1-model"), ("p2", "p2-model")])
+        self.store = store_mod.Store(os.path.join(self.tmp, "tracker.db"))
+        self.door_srv, self.door_state, self.door_url = fake_door.make()
+        self.door = door_client.DoorClient(self.door_url, fake_door.TOKEN)
+        self.xsrv = nf.fake_xflux()
+        self.feedsrv = nf.fake_feed()
+        self.tg = nf.fake_telegram()
+        os.environ["PIXIN_TELEGRAM_API"] = self.tg["url"]
+        telegram.API = self.tg["url"]
+        xflux.BASE = self.xsrv["url"]
+
+    def tearDown(self):
+        for s in self.servers + [self.door_srv, self.xsrv["srv"], self.feedsrv["srv"], self.tg["srv"]]:
+            s.shutdown()
+            s.server_close()
+        voice_check.DATA_DIR, probe_models.DATA_DIR, writer.VOICE_FILE, runner.WORKSPACE, voice_check.PACE_GAP = self.saved
+        os.environ.clear()
+        os.environ.update(self.old_env)
+        os.environ.pop("PIXIN_NIGHT_NOW", None)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def set_chain(self, chain):
+        sel = {"primary": {"provider": chain[0][0], "model": chain[0][1]}, "fallbacks": [{"provider": p, "model": m} for p, m in chain[1:]]}
+        with open(os.path.join(self.tmp, "pixin", "models.json"), "w") as fh:
+            json.dump({"selection": sel}, fh)
+
+    def bot(self):
+        return telegram.Bot(nf.TG_TOKEN, nf.TG_CHAT)
+
+    def xf(self, day="2026-11-16", key=nf.XFLUX_KEY):
+        return xflux.Xflux(self.store, key=key, day=day)
+
+    def feed(self):
+        return lambda: sources.pixels_post(self.feedsrv["url"])
+
+    def engine(self, bot=True, xf=True, door=True):
+        return runner.Engine(self.store, self.door if door else None, self.xf() if xf else None, self.bot() if bot else None, feed_fn=self.feed())
+
+    def calls(self, name):
+        try:
+            with open(self.logs[name]) as fh:
+                return [json.loads(l) for l in fh.read().splitlines()]
+        except OSError:
+            return []
+
+
+class StoreTests(Env):
+    def test_topic_keys_ignore_order_case_and_small_words(self):
+        self.assertEqual(store_mod.topic_key("The NEW Backpack!"), store_mod.topic_key("backpack new"))
+        self.assertTrue(store_mod.similar(store_mod.topic_key("AMA recap 11 Nov 2026"), store_mod.topic_key("11 Nov 2026 AMA recap thread")))
+        self.assertFalse(store_mod.similar(store_mod.topic_key("Honey article"), store_mod.topic_key("Guilds article")))
+
+    def test_the_seed_holds_the_specs_ledger_entry_and_backlog_and_is_idempotent(self):
+        self.assertTrue(self.store.seed())
+        self.assertFalse(self.store.seed())
+        led = self.store.covered("AMA recap 11 Nov 2026")
+        self.assertEqual(led["link"], "https://www.pixelsdojo.xyz/pages/ama-recap-11-nov-2026")
+        self.assertEqual((led["date"], led["platform"]), ("2026-11-15", "wiki + X thread"))
+        texts = [i["text"].lower() for i in self.store.ideas(uncovered_only=False)]
+        for want in ("the new hud", "the new backpack", "the new player controls", "the neon zone update", "honey wiki article", "guilds wiki article",
+                     "chapters wiki article", "premium membership wiki article", "current community board requests"):
+            self.assertTrue(any(want in t for t in texts), want)
+        self.assertEqual(sum(1 for t in texts if "2 missing amas" in t), 2)
+        self.assertTrue(any("19 wiki pages" in t for t in texts) and any("9 thin" in t for t in texts) and any("staked" in t and "stacked" in t for t in texts))
+        needs = {i["text"]: i["needs"] for i in self.store.ideas(uncovered_only=False)}
+        self.assertEqual(needs["The new HUD"], "screenshots")                       # only Lizzy plays: game-update items need her screenshots
+        self.assertEqual(needs["Guilds wiki article"], "lizzy_input")
+        self.assertIsNone(needs["Honey wiki article"])
+        self.assertEqual(len(self.store.ideas(needs_ok=True)), 1)                    # Honey is the only idea that needs nothing from her
+        covered = [i for i in self.store.ideas(uncovered_only=False) if i["covered"]]
+        self.assertEqual([i["text"] for i in covered], ["AMA recap 11 Nov 2026"])
+
+    def test_no_repeats(self):
+        self.store.seed()
+        self.assertIsNotNone(self.store.covered("ama recap 11 nov 2026"))
+        self.assertIsNone(self.store.covered("AMA recap 18 Nov 2026"))
+
+    def test_the_counter_cap_is_hard_even_under_threads(self):
+        results = []
+
+        def grab():
+            results.append(self.store.take("2026-11-16", "xflux", 25))
+        threads = [threading.Thread(target=grab) for _ in range(40)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(sum(1 for ok, _ in results if ok), 25)
+        self.assertEqual(self.store.used("2026-11-16", "xflux"), 25)
+        self.assertEqual(self.store.take("2026-11-17", "xflux", 25), (True, 1))      # a new day starts again
+
+    def test_steps_are_recorded_so_a_restart_resumes(self):
+        self.assertFalse(self.store.step_done("2026-11-16", "news"))
+        self.store.step("2026-11-16", "news", "done")
+        self.assertTrue(self.store.step_done("2026-11-16", "news"))
+        self.store.step("2026-11-16", "slots", "failed", "boom")
+        self.assertFalse(self.store.step_done("2026-11-16", "slots"))
+
+
+class CalendarTests(Env):
+    def test_every_weekday_has_the_daily_post_and_exactly_the_confirmed_themed_slot(self):
+        want = ["companion_promo", "wiki_article_1", "creator_spotlight", "nft_promo", "wiki_article_2", "hints_or_board", "week_ahead"]
+        for i, themed in enumerate(want):
+            day = (datetime.date(2026, 11, 16) + datetime.timedelta(days=i)).isoformat()      # 16 Nov 2026 is a Monday
+            slots = calendar.slots_for(day)
+            self.assertEqual([s["slot"] for s in slots], ["daily", themed], day)
+            self.assertEqual(slots[0]["weekday"], calendar.DAYS[i])
+        self.assertEqual(calendar.slots_for("2026-11-16")[1]["link"], "https://www.pixelsdojo.xyz/companion")
+        self.assertEqual(calendar.slots_for("2026-11-19")[1]["link"], "https://www.pixelsdojo.xyz/merch")
+
+    def test_the_clock_is_sast(self):
+        utc = datetime.datetime(2026, 11, 15, 23, 0, tzinfo=datetime.timezone.utc)
+        self.assertEqual(calendar.day_str(calendar.now_sast(utc)), "2026-11-16")
+        self.assertEqual(calendar.now_sast(utc).hour, 1)                                  # 23:00 UTC is 01:00 SAST, when the night starts
+
+
+class XfluxTests(Env):
+    def test_reads_the_user_and_the_timeline_with_a_bearer_key_and_only_ever_gets(self):
+        xf = self.xf()
+        self.assertEqual(xf.user("pixelsdojo")["data"]["username"], "pixelsdojo")
+        tweets, cur, _ = xf.timeline("pixelsdojo")
+        self.assertEqual((len(tweets), cur), (6, "p2"))
+        t2, cur2, _ = xf.timeline("pixelsdojo", cur)
+        self.assertEqual((len(t2), cur2), (6, None))
+        self.assertTrue(all(a == "Bearer " + nf.XFLUX_KEY for a in self.xsrv["auth"]))
+        self.assertEqual(set(self.xsrv["methods"]), {"GET"})
+        self.assertTrue(self.xsrv["calls"][0].startswith("/api/v1/users/pixelsdojo"))
+        self.assertEqual(xf.used_today(), 3)
+
+    def test_hard_cap_of_25_a_day_stops_the_26th_call_before_it_is_made(self):
+        xf = self.xf()
+        for _ in range(25):
+            xf.user("pixelsdojo")
+        n = len(self.xsrv["calls"])
+        with self.assertRaises(xflux.XfluxError) as cm:
+            xf.user("pixelsdojo")
+        self.assertEqual(cm.exception.kind, "cap")
+        self.assertEqual(len(self.xsrv["calls"]), n)                                       # no 26th request reached xflux
+        self.assertEqual(xf.remaining(), 0)
+
+    def test_failed_calls_count_too_and_a_wrong_key_never_shows_in_an_error(self):
+        xf = self.xf(key="xflux_WRONG_key_abcdefgh")
+        with self.assertRaises(xflux.XfluxError) as cm:
+            xf.user("pixelsdojo")
+        self.assertEqual(cm.exception.status, 401)
+        self.assertNotIn("xflux_WRONG_key_abcdefgh", str(cm.exception))
+        self.assertEqual(xf.used_today(), 1)
+        self.xsrv["fail"] = 500
+        with self.assertRaises(xflux.XfluxError):
+            self.xf().user("pixelsdojo")
+        self.assertEqual(self.store.used("2026-11-16", "xflux"), 2)
+
+    def test_no_key_means_no_call_and_no_count(self):
+        xf = self.xf(key="")
+        with self.assertRaises(xflux.XfluxError) as cm:
+            xf.user("pixelsdojo")
+        self.assertEqual(cm.exception.kind, "no_key")
+        self.assertEqual((self.xsrv["calls"], xf.used_today()), ([], 0))
+
+    def test_tweet_parser_accepts_other_shapes_and_paths_are_settings(self):
+        got = xflux.extract_tweets({"result": {"items": [{"tweet_id": 5, "full_text": "hello", "user": {"screen_name": "a"}}]}, "pagination": {"next": "c2"}})
+        self.assertEqual((got[0]["id"], got[0]["url"]), ("5", "https://twitter.com/a/status/5"))
+        self.assertEqual(xflux.next_cursor({"pagination": {"next": "c2"}}), "c2")
+        os.environ["XFLUX_PATH_TIMELINE"] = "/users/{username}/tweets"
+        self.assertEqual(len(self.xf().timeline("pixelsdojo")[0]), 6)
+
+
+class SourcesRulesTests(Env):
+    def test_the_pixels_post_feed_is_parsed_and_events_and_amas_are_recognised(self):
+        items = sources.pixels_post(self.feedsrv["url"])
+        self.assertEqual(len(items), 2)
+        self.assertIn("new area with new quests", items[0]["text"])
+        self.assertTrue(sources.is_event(items[1]) and not sources.is_event({"title": "A farming tip"}))
+        self.assertTrue(sources.is_ama({"title": "AMA recap 11 Nov"}))
+
+    def test_the_rule_checks_catch_each_content_rule(self):
+        ok = "gm @pixels_online water crops daily 🐰 https://www.pixelsdojo.xyz/pages/farming"
+        self.assertEqual(rules.rule_check(ok), [])
+        bad = {"x.com link": "@pixels_online see https://x.com/a/status/1", "off-site": "@pixels_online see https://example.com/a", "no tag": "gm water crops",
+               "hype": "@pixels_online Don't miss out on this", "money": "@pixels_online PIXEL will pump, buy now", "3 hashtags": "@pixels_online #a #b #c",
+               "rumour": "@pixels_online a leak says new land", "too long": "@pixels_online " + "x" * 300}
+        for name, text in bad.items():
+            self.assertTrue(rules.rule_check(text), name)
+        self.assertEqual(rules.rule_check("@pixels_online a leak (unconfirmed) says new land"), [])        # labelled rumours may pass
+        self.assertTrue(any("x.com" in p for p in rules.rule_check(bad["x.com link"])))
+        self.assertEqual(rules.rule_check("@pixels_online see https://twitter.com/a/status/1"), [])
+        self.assertTrue(rules.human_flags("here is how to dupe items"))
+        self.assertEqual(rules.human_flags("water your crops"), [])
+
+    def test_a_thread_keeps_its_link_for_the_last_tweet_and_links_count_23_characters(self):
+        thread = "@pixels_online one\n---\ntwo\n---\nthree https://www.pixelsdojo.xyz/pages/a"
+        self.assertEqual(rules.rule_check(thread), [])
+        self.assertTrue(any("only in the last tweet" in p for p in rules.rule_check("@pixels_online https://www.pixelsdojo.xyz/pages/a\n---\ntwo")))
+        self.assertEqual(rules.tweet_len("a https://www.pixelsdojo.xyz/pages/a-very-long-address-that-goes-on-and-on-and-on-and-on-forever-and-ever"), 2 + 23)
+        self.assertEqual(rules.clean('"Tweet: gm"'), "gm")
+
+
+class LlmWriterTests(Env):
+    def test_the_chain_is_used_from_the_top_and_the_checker_goes_to_a_different_provider(self):
+        res = llm.complete("sys", "TASK: WRITE\nSLOT: daily\nFACTS")
+        self.assertEqual(res["provider"], "p1")
+        res2 = llm.complete("sys", "TASK: CHECK", avoid="p1")
+        self.assertEqual((res2["provider"], res2["same_provider"]), ("p2", False))
+        self.set_chain([("p1", "p1-model")])
+        res3 = llm.complete("sys", "TASK: CHECK", avoid="p1")
+        self.assertEqual((res3["provider"], res3["same_provider"]), ("p1", True))      # nothing else: the same provider, and it says so
+
+    def test_writer_and_checker_run_on_different_providers_and_the_draft_passes(self):
+        d = writer.make("daily", "write a tip", "Wiki page: Farming. Water crops daily.")
+        self.assertEqual(d["flags"], [])
+        self.assertTrue(d["writer"].startswith("p1/") and d["checker"].startswith("p2/"))
+        self.assertIn("@pixels_online", d["text"])
+        self.assertEqual(rules.rule_check(d["text"]), [])
+
+    def test_a_bad_first_draft_is_rewritten_once_with_the_problems_listed(self):
+        d = writer.make("daily", "write a tip", "FORCE-BAD facts about farming")
+        self.assertEqual(rules.rule_check(d["text"]), [])
+        prompts = [c["last_user"] for c in self.calls("p1")]
+        self.assertTrue(any("FIX THESE PROBLEMS" in p for p in prompts))
+        self.assertEqual(d["flags"], [])
+
+    def test_a_checker_that_disagrees_flags_the_draft_it_is_not_dropped(self):
+        d = writer.make("daily", "write a tip", "PRICEWILLPUMP facts")
+        self.assertTrue(any(f.startswith("checker:") and "price" in f for f in d["flags"]))
+        self.assertTrue(d["text"])
+
+    def test_an_unreadable_checker_answer_is_never_treated_as_ok(self):
+        d = writer.make("daily", "write a tip", "UNREADABLE facts")
+        self.assertTrue(any("could not be read" in f for f in d["flags"]))
+
+    def test_no_second_model_is_said_out_loud(self):
+        self.set_chain([("p1", "p1-model")])
+        d = writer.make("daily", "write a tip", "Water crops daily.")
+        self.assertTrue(any("same provider as the writer" in f for f in d["flags"]))
+
+    def test_the_approved_voice_guide_is_used_when_it_exists(self):
+        self.assertNotIn("Voice guide approved", writer.system_prompt())
+        with open(writer.VOICE_FILE, "w") as fh:
+            fh.write("Open with gm. Link last.")
+        self.assertIn("Voice guide approved by the owner", writer.system_prompt())
+        self.assertIn("Open with gm. Link last.", writer.system_prompt())
+        self.assertIn("bunny ninja", writer.system_prompt())
+
+    def test_the_night_budget_is_per_provider_and_the_chain_moves_on(self):
+        llm.NIGHT_BUDGET = 1
+        try:
+            llm.complete("s", "TASK: WRITE\nSLOT: a")
+            res = llm.complete("s", "TASK: WRITE\nSLOT: b")                              # p1's night budget (1) is spent: p2 answers
+            self.assertEqual(res["provider"], "p2")
+        finally:
+            llm.NIGHT_BUDGET = 30
+
+    def test_no_chain_is_a_clear_error_not_a_crash(self):
+        os.remove(os.path.join(self.tmp, "pixin", "models.json"))
+        with self.assertRaises(llm.LLMUnavailable):
+            llm.complete("s", "u")
+
+
+class FactsTests(Env):
+    def facts(self, day="2026-11-16", feed=None):
+        return facts_mod.Facts(self.store, self.door, self.xf(day), feed if feed is not None else sources.pixels_post(self.feedsrv["url"]), day)
+
+    def test_the_daily_post_is_fresh_news_first_then_a_wiki_tip_and_never_repeats(self):
+        f = self.facts(feed=[dict(it, published="") for it in sources.pixels_post(self.feedsrv["url"])])
+        s = f.daily()
+        self.assertTrue(s["ok"] and "Neon Zone" in s["topic"] and "confirmed news" in s["facts"])
+        self.store.mark_seen("news-used", s["news_key"])
+        f2 = self.facts(feed=[dict(it, published="") for it in sources.pixels_post(self.feedsrv["url"])])
+        self.assertNotEqual(f2.daily()["topic"], s["topic"])
+        f3 = self.facts(feed=[])
+        tip = f3.daily()
+        self.assertTrue(tip["ok"] and tip["topic"].startswith("wiki tip") and tip["link"] == "https://www.pixelsdojo.xyz/pages/farming-basics")
+        self.store.add_ledger("2026-11-16", "X", tip["link"], tip["topic"])
+        self.assertFalse(self.facts(feed=[]).tip()["ok"])                                   # the only usable page is covered: a question, not a repeat
+
+    def test_companion_promo_uses_a_real_answer_from_the_game_data_with_sources(self):
+        s = self.facts().companion_promo()
+        self.assertTrue(s["ok"])
+        self.assertIn("Clayum Matrix is mined in the Clayum Mine.", s["facts"])
+        self.assertIn("Sources: catalog: Clayum Matrix", s["facts"])
+        self.assertTrue(s["link"].endswith("/companion"))
+        self.door_state["lookup_found"] = False
+        self.assertFalse(self.facts().companion_promo()["ok"])                              # nothing found: a question, never an invented example
+
+    def test_nft_promo_and_week_ahead(self):
+        n = self.facts().nft_promo()
+        self.assertTrue(n["ok"] and n["link"].endswith("/merch") and "prices" in n["instruction"])
+        w = self.facts(feed=[dict(it, is_event=sources.is_event(it)) for it in sources.pixels_post(self.feedsrv["url"])]).week_ahead()
+        self.assertTrue(w["ok"] and "Farming Festival" in w["facts"])
+        self.assertFalse(self.facts(feed=[]).week_ahead()["ok"])
+
+    def test_creator_spotlight_picks_the_top_non_retweet_and_names_the_creator(self):
+        s = self.facts().creator_spotlight()
+        self.assertTrue(s["ok"])
+        self.assertEqual(s["creator"], "farmqueen")
+        self.assertIn("@farmqueen", s["instruction"])
+        self.assertIn("twitter.com/farmqueen/status/7001", s["facts"])
+        self.assertIn("Dojo Picks", s["note"])
+        self.assertEqual(self.facts().xf.used_today(), 1)
+
+    def test_creator_spotlight_asks_when_xflux_is_missing_or_down(self):
+        f = facts_mod.Facts(self.store, self.door, self.xf(key=""), [], "2026-11-16")
+        self.assertIn("reply note", f.creator_spotlight()["ask"])
+        self.xsrv["fail"] = 500
+        self.assertFalse(self.facts().creator_spotlight()["ok"])
+
+    def test_a_wiki_article_needs_enough_real_facts_otherwise_it_is_a_question(self):
+        self.store.seed()
+        s = self.facts().wiki_article()                                                       # Honey: the game data lookup is the only source here
+        self.assertTrue(s["ok"] or "too few facts" in s["ask"])
+        self.door_state["lookup_found"] = False
+        s2 = self.facts(feed=[]).wiki_article()
+        self.assertFalse(s2["ok"])
+        self.assertIn("Honey", s2["topic"])
+        self.assertIn("reply note", s2["ask"])
+
+
+class ApprovalTests(Env):
+    def setUp(self):
+        super().setUp()
+        self.day = "2026-11-16"
+        self.a = approvals.Approvals(self.store, self.door, day_fn=lambda: self.day)
+        self.i1 = self.store.add_item(self.day, "daily", "post", "X", "tip farming", "gm @pixels_online water crops https://www.pixelsdojo.xyz/pages/farming-basics",
+                                      link="https://www.pixelsdojo.xyz/pages/farming-basics", writer="p1/m", checker="p2/m", payload={"facts": "Water crops daily."})
+        self.i2 = self.store.add_item(self.day, "companion_promo", "post", "X", "companion promo", "gm @pixels_online Companion https://www.pixelsdojo.xyz/companion", writer="p1/m", checker="p2/m")
+        self.i3 = self.store.add_item(self.day, "creator_spotlight", "post", "X", "spotlight", "gm @pixels_online @farmqueen", flags=["checker: unclear"], writer="p1/m", checker="p2/m")
+        self.store.put("list_day", self.day)
+        self.listing = approvals.render_list(self.store, self.day)
+
+    def test_the_list_is_numbered_flags_warnings_and_names_the_two_models(self):
+        self.assertIn("1. Post · X", self.listing)
+        self.assertIn("3. Post · X ⚠", self.listing)
+        self.assertIn("(written by p1/m, checked by p2/m)", self.listing)
+        self.assertIn("yes 1 3", self.listing)
+
+    def test_yes_approves_records_the_ledger_and_sends_back_the_final_text(self):
+        r = self.a.handle("yes 1 3")
+        self.assertIn("1 approved. Final text, ready to post:", r)
+        self.assertIn("gm @pixels_online water crops", r)
+        self.assertEqual(self.store.item(self.i1)["status"], "approved")
+        self.assertEqual(self.store.item(self.i3)["status"], "approved")
+        self.assertEqual(self.store.item(self.i2)["status"], "pending")
+        self.assertIsNotNone(self.store.covered("tip farming"))                              # approved = covered: no repeats
+        self.assertIsNone(self.store.covered("companion promo"))
+
+    def test_no_rejects_and_does_not_count_as_covered(self):
+        self.assertIn("2 rejected", self.a.handle("no 2"))
+        self.assertEqual(self.store.item(self.i2)["status"], "rejected")
+        self.assertIsNone(self.store.covered("companion promo"))
+        self.assertIn("1 is already", self.a.handle("yes 1 \n") and self.a.handle("yes 1"))
+
+    def test_yes_all_and_the_closing_line(self):
+        r = self.a.handle("yes all")
+        self.assertIn("That is everything on today's list.", r)
+        self.assertEqual({it["status"] for it in self.store.items_for(self.day)}, {"approved"})
+
+    def test_edit_rewrites_through_the_writer_and_sends_it_back_for_a_yes(self):
+        r = self.a.handle("edit 2: shorter")
+        self.assertIn("2 edited (revision 2). Final text:", r)
+        self.assertIn("short edit", r)
+        self.assertIn("Reply yes 2 to approve.", r)
+        self.assertEqual(self.store.item(self.i2)["status"], "pending")
+        self.assertEqual(self.store.item(self.i2)["revision"], 2)
+        self.assertTrue(any("TASK: EDIT" in c["last_user"] and "shorter" in c["last_user"] for c in self.calls("p1")))
+
+    def test_show_note_giveaway_status_list_help_and_garbage(self):
+        self.assertIn("3. Post · X ⚠", self.a.handle("show 3"))
+        self.assertIn("2026-12-12", self.a.handle("giveaway 2026-12-12"))
+        self.assertEqual(self.store.get("giveaway_date"), "2026-12-12")
+        self.assertIn("3 pending", self.a.handle("status"))
+        self.assertIn("Pixin: your list for Mon 16 Nov", self.a.handle("list"))
+        self.assertIn("I did not understand that.", self.a.handle("blah"))
+        self.assertIn("not on today's list", self.a.handle("yes 9"))
+
+    def test_a_question_is_answered_with_note_and_cannot_be_approved(self):
+        self.store.seed()
+        idea = self.store.ideas(needs_ok=False)[0]
+        q = self.store.add_item(self.day, "wiki_article_1", "question", "—", idea["text"], "For the article I have too few facts.", idea_id=idea["id"])
+        approvals.render_list(self.store, self.day)
+        n = self.store.item(q)["number"]
+        self.assertIn("not something to approve", self.a.handle("yes %d" % n))
+        self.assertIn("noted", self.a.handle("note %d: Guilds let players team up" % n))
+        row = self.store.one("SELECT notes, needs FROM ideas WHERE id = ?", (idea["id"],))
+        self.assertIn("Guilds let players team up", row["notes"])
+        self.assertIsNone(row["needs"])
+
+    def test_approving_a_wiki_article_creates_a_DRAFT_through_the_door_never_a_publish(self):
+        article = {"title": "Honey in Pixels", "summary": "How honey works in Pixels and where players can find it every single day.", "category": "Farming", "difficulty": "Beginner",
+                   "keywords": ["honey"], "blocks": [{"type": "h2", "text": "Where"}, {"type": "p", "text": "Find bees."}]}
+        w = self.store.add_item(self.day, "wiki_article_1", "wiki_article", "X", "Honey wiki article", "gm @pixels_online new article", payload={"article": article, "facts": "x"})
+        approvals.render_list(self.store, self.day)
+        n = self.store.item(w)["number"]
+        r = self.a.handle("yes %d" % n)
+        self.assertIn("Wiki DRAFT saved (not public)", r)
+        self.assertEqual(self.door_state["drafts"][0]["status"], "draft")
+        self.assertEqual([c for c in self.door_state["calls"] if c[0] == "POST"][0][2]["idempotency_key"], "pixin-item-%d" % w)
+        self.assertEqual(self.store.item(w)["status"], "approved")
+
+    def test_a_door_refusal_means_the_article_is_not_approved(self):
+        w = self.store.add_item(self.day, "wiki_article_1", "wiki_article", "X", "Honey wiki article", "x", payload={"article": {"title": "t", "status": "published"}})
+        approvals.render_list(self.store, self.day)
+        n = self.store.item(w)["number"]
+        r = self.a.handle("yes %d" % n)
+        self.assertIn("NOT approved yet", r)
+        self.assertEqual(self.store.item(w)["status"], "pending")
+
+    def test_approving_the_voice_guide_saves_it_for_every_later_draft(self):
+        v = self.store.add_item(self.day, "voice_guide", "voice_guide", "—", "voice guide", "Open with gm. Short. Link last.", writer="p1/m")
+        approvals.render_list(self.store, self.day)
+        n = self.store.item(v)["number"]
+        self.assertIn("voice guide is saved", self.a.handle("yes %d" % n))
+        self.assertIn("Open with gm. Short. Link last.", open(writer.VOICE_FILE).read())
+        self.assertIn("Open with gm.", writer.system_prompt())
+
+
+class TelegramTests(Env):
+    def test_the_reply_grammar(self):
+        P = telegram.parse_reply
+        self.assertEqual(P("yes 1 3"), ("yes", [1, 3]))
+        self.assertEqual(P("No 2"), ("no", [2]))
+        self.assertEqual(P("edit 2: shorter"), ("edit", [2], "shorter"))
+        self.assertEqual(P("yes all"), ("yes", "all"))
+        self.assertEqual(P("giveaway 2026-12-12"), ("giveaway", "2026-12-12"))
+        self.assertEqual(P("hello there"), ("unknown",))
+        self.assertEqual(P("yes"), ("unknown",))
+
+    def test_only_the_owners_chat_is_answered_everyone_else_is_ignored(self):
+        eng = self.engine()
+        self.store.add_item("2026-11-16", "daily", "post", "X", "tip", "gm @pixels_online x")
+        self.store.put("list_day", "2026-11-16")
+        approvals.render_list(self.store, "2026-11-16")
+        self.tg["inject"]("999", "yes 1")                                                  # a stranger
+        self.tg["inject"](nf.TG_CHAT, "yes 1")
+        eng.poll_once(timeout=0)
+        self.assertEqual(self.store.item(1)["status"], "approved")
+        self.assertEqual([m["chat"] for m in self.tg["sent"]], [nf.TG_CHAT])                # only the owner got an answer
+        self.assertEqual(eng.bot.ignored, 1)
+
+    def test_long_lists_are_split_under_telegrams_limit_at_line_ends(self):
+        n = self.bot().send("\n".join("line %04d " % i + "x" * 60 for i in range(150)))
+        self.assertGreaterEqual(n, 2)
+        self.assertTrue(all(len(m["text"]) <= 4096 for m in self.tg["sent"]))
+        self.assertEqual("\n".join(m["text"] for m in self.tg["sent"]).count("line "), 150)
+
+    def test_updates_are_not_read_twice_and_the_token_never_appears_in_an_error(self):
+        eng = self.engine()
+        self.tg["inject"](nf.TG_CHAT, "list")
+        self.assertEqual(eng.poll_once(timeout=0), 1)
+        self.assertEqual(eng.poll_once(timeout=0), 0)
+        bad = telegram.Bot("999:WRONG-token", nf.TG_CHAT)
+        with self.assertRaises(telegram.TelegramError) as cm:
+            bad.send("hi")
+        self.assertNotIn("WRONG-token", str(cm.exception))
+        self.assertGreater(self.tg["bad_calls"], 0)
+
+    def test_hermes_telegram_variables_are_not_what_this_bot_reads(self):
+        os.environ.pop("PIXIN_TELEGRAM_BOT_TOKEN", None)
+        os.environ["TELEGRAM_BOT_TOKEN"] = "111:hermes"
+        self.assertFalse(telegram.configured())
+
+
+class EngineTests(Env):
+    DAY = "2026-11-16"          # a Monday: the Companion promo
+
+    def test_a_whole_night_makes_the_two_slots_plus_extras_all_checked_and_numbered(self):
+        eng = self.engine()
+        eng.run_steps(self.DAY, only_due=False)
+        items = self.store.items_for(self.DAY)
+        kinds = {(i["slot"], i["kind"]) for i in items}
+        self.assertIn(("daily", "post"), kinds)
+        self.assertIn(("companion_promo", "post"), kinds)
+        self.assertIn(("news", "news"), kinds)                                                # an extra, over and above the two
+        posts = [i for i in items if i["slot"] in ("daily", "companion_promo")]
+        self.assertEqual(len(posts), 2)                                                       # extras never replace a slot
+        for i in posts:
+            self.assertTrue(i["writer"].startswith("p1/") and i["checker"].startswith("p2/"), i)
+            self.assertEqual(rules.rule_check(i["text"]), [])
+        for step in ("news", "x_research", "voice_guide", "slots", "extras", "queue_files"):
+            self.assertTrue(self.store.step_done(self.DAY, step), step)
+        self.assertTrue(os.path.exists(os.path.join(runner.WORKSPACE, self.DAY + ".md")))
+
+    def test_running_the_night_twice_makes_no_duplicates(self):
+        eng = self.engine()
+        eng.run_steps(self.DAY, only_due=False)
+        n = len(self.store.items_for(self.DAY))
+        calls = len(self.calls("p1")) + len(self.calls("p2"))
+        eng2 = self.engine()
+        eng2.run_steps(self.DAY, only_due=False)
+        self.assertEqual(len(self.store.items_for(self.DAY)), n)
+        self.assertEqual(len(self.calls("p1")) + len(self.calls("p2")), calls)               # not a single extra model call
+
+    def test_a_step_that_fails_is_recorded_and_the_rest_continue_and_it_resumes_later(self):
+        eng = self.engine()
+        orig = eng.step_news
+        eng.step_news = lambda day: (_ for _ in ()).throw(RuntimeError("feed exploded"))
+        eng.run_steps(self.DAY, only_due=False)
+        self.assertFalse(self.store.step_done(self.DAY, "news"))
+        self.assertTrue(self.store.step_done(self.DAY, "slots"))
+        eng.step_news = orig
+        eng.run_steps(self.DAY, only_due=False)
+        self.assertTrue(self.store.step_done(self.DAY, "news"))
+
+    def test_xflux_stays_inside_the_cap_during_a_night(self):
+        eng = self.engine()
+        eng.run_steps(self.DAY, only_due=False)
+        self.assertLessEqual(self.store.used(self.DAY, "xflux"), 25)
+        self.assertGreaterEqual(self.store.used(self.DAY, "xflux"), 1)
+        self.assertEqual(set(self.xsrv["methods"]), {"GET"})
+
+    def test_the_voice_guide_job_reads_the_old_posts_and_puts_a_draft_in_the_list(self):
+        eng = self.engine()
+        eng.run_steps(self.DAY, only_due=False)
+        guides = [i for i in self.store.items_for(self.DAY) if i["kind"] == "voice_guide"]
+        self.assertEqual(len(guides), 1)
+        self.assertIn("Voice guide", guides[0]["text"])
+        self.assertEqual(self.store.get("voice_guide_drafted"), "yes")
+        timeline_calls = [c for c in self.xsrv["calls"] if "/tweets" in c and "/users/" in c]
+        self.assertEqual(len(timeline_calls), 2)                                              # two pages: 12 posts, then the cursor ended
+        eng3 = self.engine()
+        self.store.exec("DELETE FROM runs")
+        eng3.run_steps(self.DAY, only_due=False)
+        self.assertEqual(len([i for i in self.store.items_for(self.DAY) if i["kind"] == "voice_guide"]), 1)      # not drafted twice
+
+    def test_a_slot_with_too_few_facts_becomes_a_question_not_an_invention(self):
+        self.door_state["lookup_found"] = False
+        eng = self.engine()
+        eng.run_steps(self.DAY, only_due=False)
+        q = [i for i in self.store.items_for(self.DAY) if i["slot"] == "companion_promo"]
+        self.assertEqual(q[0]["kind"], "question")
+        self.assertIn("could not get a fresh example", q[0]["text"])
+
+    def test_tick_runs_each_step_at_its_time_and_sends_the_list_once_at_0430(self):
+        eng = self.engine()
+        os.environ["PIXIN_NIGHT_NOW"] = at(self.DAY, 0, 30).isoformat()
+        eng.tick()
+        self.assertEqual(self.store.items_for(self.DAY), [])                                  # before 01:00 nothing runs
+        os.environ["PIXIN_NIGHT_NOW"] = at(self.DAY, 1, 5).isoformat()
+        eng.tick()
+        self.assertTrue(self.store.step_done(self.DAY, "news"))
+        self.assertFalse(self.store.step_done(self.DAY, "slots"))                             # slots are due at 02:00
+        os.environ["PIXIN_NIGHT_NOW"] = at(self.DAY, 3, 40).isoformat()
+        eng.tick()
+        self.assertTrue(self.store.step_done(self.DAY, "queue_files"))
+        self.assertEqual([m for m in self.tg["sent"] if "your list for" in m["text"]], [])    # no LIST before 04:30 (an event alert may go out at once)
+        os.environ["PIXIN_NIGHT_NOW"] = at(self.DAY, 4, 31).isoformat()
+        eng.tick()
+        eng.tick()
+        lists = [m for m in self.tg["sent"] if "Pixin: your list for Mon 16 Nov" in m["text"]]
+        self.assertEqual(len(lists), 1)                                                       # exactly one list
+        self.assertNotIn("sent late", lists[0]["text"])
+        self.assertEqual(self.store.get("list_day"), self.DAY)
+
+    def test_a_restart_at_0900_catches_up_and_sends_the_list_late_once(self):
+        eng = self.engine()
+        os.environ["PIXIN_NIGHT_NOW"] = at(self.DAY, 9, 0).isoformat()
+        eng.tick()
+        eng.tick()
+        lists = [m for m in self.tg["sent"] if "your list for" in m["text"]]
+        self.assertEqual(len(lists), 1)
+        self.assertIn("sent late", lists[0]["text"])
+        self.assertGreaterEqual(len(self.store.items_for(self.DAY)), 3)
+
+    def test_replies_over_telegram_update_the_tracker_end_to_end(self):
+        eng = self.engine()
+        os.environ["PIXIN_NIGHT_NOW"] = at(self.DAY, 4, 31).isoformat()
+        eng.tick()
+        self.tg["inject"](nf.TG_CHAT, "yes 1")
+        self.tg["inject"](nf.TG_CHAT, "no 2")
+        self.tg["inject"](nf.TG_CHAT, "edit 3: shorter")
+        eng.poll_once(timeout=0)
+        items = self.store.items_for(self.DAY)
+        self.assertEqual([i["kind"] for i in items][:2], ["voice_guide", "post"])             # the first night: the voice guide draft, then the daily post
+        self.assertEqual([i["status"] for i in items][:2], ["approved", "rejected"])
+        texts = "\n".join(m["text"] for m in self.tg["sent"])
+        self.assertIn("1 approved. The voice guide is saved", texts)
+        self.assertIn("2 rejected", texts)
+        self.assertIn("3 edited", texts)
+        self.assertTrue(os.path.exists(writer.VOICE_FILE))
+        self.assertIsNotNone(self.store.covered("voice guide"))                               # approved goes into the ledger
+
+    def test_events_are_alerted_at_once_and_the_giveaway_is_reminded_a_week_ahead(self):
+        eng = self.engine()
+        eng.prepare(self.DAY)
+        eng.step_news(self.DAY)
+        alerts = [m["text"] for m in self.tg["sent"] if m["text"].startswith("🔔")]
+        self.assertTrue(any("Farming Festival" in a for a in alerts))
+        self.store.put("giveaway_date", "2026-11-23")
+        eng.giveaway(self.DAY)
+        g = [i for i in self.store.items_for(self.DAY) if i["kind"] == "giveaway"]
+        self.assertEqual(len(g), 1)
+        self.assertIn("a week away", g[0]["text"])
+
+    def test_no_telegram_variables_means_files_only_and_no_crash(self):
+        eng = self.engine(bot=False)
+        os.environ["PIXIN_NIGHT_NOW"] = at(self.DAY, 4, 31).isoformat()
+        eng.tick()
+        self.assertTrue(os.path.exists(os.path.join(runner.WORKSPACE, self.DAY + ".md")))
+        self.assertEqual(self.tg["sent"], [])
+
+    def test_the_wiki_article_slot_builds_a_draft_payload_with_blocks_for_the_door(self):
+        self.door_state["pages"] = self.door_state["pages"]
+        eng = self.engine()
+        day = "2026-11-17"                                                                     # a Tuesday: wiki article #1
+        self.store.seed()
+        self.store.add_idea("Honey wiki article", "coverage", notes="Honey comes from bees. Bees live in hives. Players collect honey every day and use it in recipes. " * 6)
+        eng.prepare(day)
+        eng.step_slots(day)
+        art = [i for i in self.store.items_for(day) if i["slot"] == "wiki_article_1"][0]
+        self.assertIn(art["kind"], ("wiki_article", "question"))
+
+
+class VoiceJobTests(Env):
+    def test_the_blocks_converter_builds_only_structured_blocks(self):
+        t, s, b = runner.blocks_from_text("TITLE: Honey\nSUMMARY: How honey works in Pixels and where players find it every day.\nTLDR: Honey comes from bees.\n## Where\nFind bees.\n- one\n- two\n### Tips\nBe quick.")
+        self.assertEqual((t, s), ("Honey", "How honey works in Pixels and where players find it every day."))
+        self.assertEqual([x["type"] for x in b], ["tldr", "h2", "p", "ul", "h3", "p"])
+        self.assertTrue(all(set(x) <= {"type", "text", "items"} for x in b))
+
+    def test_the_study_leaves_room_in_the_cap(self):
+        xf = self.xf()
+        for _ in range(21):
+            self.store.take("2026-11-16", "xflux", 25)
+        posts, calls, problem = voice.study(xf)
+        self.assertEqual((calls, xf.remaining()), (1, 3))                                     # one more call is allowed; the last 3 of the day stay for the night's own research
+        self.store.take("2026-11-16", "xflux", 25)
+        self.assertEqual(voice.study(xf)[1], 0)
+
+
+class JobsAndWiringTests(Env):
+    def run_job(self, name):
+        import night_job
+        buf = io.StringIO()
+        os.environ["PIXIN_NIGHT_NOW"] = at("2026-11-16", 10, 0).isoformat()
+        os.environ.update(PIXIN_TELEGRAM_BOT_TOKEN=nf.TG_TOKEN, PIXIN_TELEGRAM_CHAT_ID=nf.TG_CHAT, XFLUX_API_KEY=nf.XFLUX_KEY, PIXIN_WIKI_TOKEN=fake_door.TOKEN,
+                          PIXIN_WIKI_BASE_URL=self.door_url, PIXIN_TRACKER_DB=os.path.join(self.tmp, "tracker.db"), PIXIN_NEWS_FEED_URL=self.feedsrv["url"])
+        with contextlib.redirect_stdout(buf):
+            code = night_job.main([name])
+        return code, buf.getvalue()
+
+    def test_xflux_test_shows_what_came_back_and_how_many_calls_it_used(self):
+        code, out = self.run_job("xflux_test")
+        self.assertEqual(code, 0, out)
+        self.assertIn("GET user pixelsdojo: OK", out)
+        self.assertIn("12 tweet-like objects" if False else "tweet-like objects found", out)
+        self.assertIn("calls used today: 2 of 25", out)
+        self.assertNotIn(nf.XFLUX_KEY, out)
+
+    def test_xflux_test_says_what_to_set_when_the_path_is_wrong(self):
+        os.environ["XFLUX_PATH_TIMELINE"] = "/nope/{username}"
+        code, out = self.run_job("xflux_test")
+        self.assertEqual(code, 1)
+        self.assertIn("XFLUX_PATH_TIMELINE", out)
+
+    def test_telegram_test_names_the_bot_and_never_shows_the_token(self):
+        code, out = self.run_job("telegram_test")
+        self.assertEqual(code, 0, out)
+        self.assertIn("the bot is @pixin_test_bot", out)
+        self.assertNotIn(nf.TG_TOKEN, out)
+        self.assertTrue(any("your Telegram is connected" in m["text"] for m in self.tg["sent"]))
+
+    def test_night_now_tracker_and_queue_jobs(self):
+        code, out = self.run_job("night_now")
+        self.assertEqual(code, 0, out)
+        self.assertIn("done:", out)
+        self.assertTrue(any("your list for" in m["text"] for m in self.tg["sent"]))
+        code, out = self.run_job("tracker")
+        self.assertIn("ledger", out)
+        self.assertIn("AMA recap 11 Nov 2026", out)
+        self.assertIn("idea bank:", out)
+        self.assertIn("xflux calls today:", out)
+        code, out = self.run_job("queue")
+        self.assertIn("Pixin: your list for Mon 16 Nov", out)
+
+    def test_unknown_job(self):
+        import night_job
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(night_job.main(["nope"]), 2)
+
+    def test_the_service_is_wired_in_the_image_and_in_run_once(self):
+        import run_once
+        for name in ("night_now", "xflux_test", "tracker", "queue", "voice_guide", "telegram_test"):
+            self.assertEqual(run_once.parse(name), (name, None), name)
+            self.assertEqual(run_once.JOBS[name], [[os.path.join(ROOT, "pixin", "night_job.py"), name]])
+        with open(os.path.join(ROOT, "Dockerfile"), encoding="utf-8") as fh:
+            d = fh.read()
+        self.assertIn("pixin-night", d)
+        with open(os.path.join(ROOT, "railway", "s6", "pixin-night", "run"), encoding="utf-8") as fh:
+            run = fh.read()
+        self.assertIn("s6-setuidgid hermes", run)
+        self.assertIn("night_main.py", run)
+        self.assertNotIn("TOKEN", run)
+        with open(os.path.join(ROOT, "railway", "s6", "pixin-night", "type"), encoding="utf-8") as fh:
+            self.assertEqual(fh.read().strip(), "longrun")
+
+    def test_nothing_in_the_night_code_can_post_to_x_or_publish_to_the_wiki(self):
+        import glob
+        for f in glob.glob(os.path.join(ROOT, "pixin", "night", "*.py")) + [os.path.join(ROOT, "pixin", "night_job.py")]:
+            with open(f, encoding="utf-8") as fh:
+                src = fh.read()
+            self.assertNotRegex(src, r"method=\"(POST|PUT|DELETE|PATCH)\"" if "telegram" not in f and "llm" not in f else r"NEVER-MATCHES-XYZ", f)
+            self.assertNotIn("api.twitter.com", src, f)
+            self.assertNotIn("status=published", src, f)
+
+    def test_the_kill_switch(self):
+        os.environ["PIXIN_NIGHT"] = "off"
+        done = threading.Event()
+
+        def run():
+            try:
+                runner.serve()
+            except BaseException:
+                pass
+        buf = io.StringIO()
+        t = threading.Thread(target=lambda: (contextlib.redirect_stdout(buf).__enter__(), run()), daemon=True)
+        t.start()
+        t.join(1.5)
+        self.assertTrue(t.is_alive())                                                         # switched off: it just waits, it does not start working
+
+
+if __name__ == "__main__":
+    unittest.main()

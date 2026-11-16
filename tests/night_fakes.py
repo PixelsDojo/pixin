@@ -1,0 +1,180 @@
+"""Fake Telegram, xflux and Pixels Post feed for the night-engine tests and the gate (no network)."""
+import json
+import threading
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+XFLUX_KEY = "xflux_test_key_0123456789"
+TG_TOKEN = "123456:TEST-token-abcdef"
+TG_CHAT = "4242"
+
+
+def _serve(handler_cls, port=0):
+    srv = ThreadingHTTPServer(("127.0.0.1", port), handler_cls)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def fake_telegram(port=0):
+    """sendMessage/getUpdates/getMe. state['sent'] = texts sent; inject(chat, text) queues an update the bot will read; state['bad_calls'] counts wrong-token calls."""
+    state = {"sent": [], "queue": [], "next_id": 100, "calls": [], "bad_calls": 0}
+    lock = threading.Lock()
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _json(self, obj, code=200):
+            raw = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self):
+            if self.path.startswith("/_state"):
+                with lock:
+                    return self._json({"sent": state["sent"], "calls": state["calls"], "bad_calls": state["bad_calls"]})
+            self._json({"ok": False}, 404)
+
+        def do_POST(self):
+            if self.path.startswith("/_inject"):
+                n = int(self.headers.get("Content-Length") or 0)
+                q = urllib.parse.parse_qs(self.rfile.read(n).decode())
+                with lock:
+                    state["next_id"] += 1
+                    state["queue"].append({"update_id": state["next_id"], "message": {"chat": {"id": int(q["chat"][0])}, "text": q["text"][0]}})
+                return self._json({"ok": True})
+            m = self.path.split("/")
+            n = int(self.headers.get("Content-Length") or 0)
+            form = urllib.parse.parse_qs(self.rfile.read(n).decode())
+            if len(m) < 3 or m[1] != "bot" + TG_TOKEN:
+                state["bad_calls"] += 1
+                return self._json({"ok": False, "description": "Unauthorized"}, 401)
+            method = m[2]
+            state["calls"].append(method)
+            if method == "getMe":
+                return self._json({"ok": True, "result": {"username": "pixin_test_bot"}})
+            if method == "sendMessage":
+                with lock:
+                    state["sent"].append({"chat": form.get("chat_id", [""])[0], "text": form.get("text", [""])[0]})
+                return self._json({"ok": True, "result": {"message_id": 1}})
+            if method == "getUpdates":
+                off = int(form.get("offset", ["0"])[0] or 0)
+                with lock:
+                    out = [u for u in state["queue"] if u["update_id"] >= off]
+                return self._json({"ok": True, "result": out})
+            return self._json({"ok": False, "description": "unknown"}, 404)
+
+    srv = _serve(H, port)
+    state["url"] = "http://127.0.0.1:%d" % srv.server_port
+    state["srv"] = srv
+    state["inject"] = lambda chat, text: _inject(state["url"], chat, text)
+    return state
+
+
+def _inject(url, chat, text):
+    import urllib.request
+    urllib.request.urlopen(urllib.request.Request(url + "/_inject", data=urllib.parse.urlencode({"chat": chat, "text": text}).encode(), method="POST"), timeout=10).read()
+
+
+def fake_xflux(port=0, tweets=None):
+    """GET /api/v1/users/<name>, /users/<name>/tweets (two pages), /tweets/search. state['calls'] = paths called; state['auth'] = the Authorization headers seen."""
+    mine = tweets if tweets is not None else [
+        {"id": str(1000 + i), "text": "gm Pixels farmers! Tip %d: water your crops every day, it is simple and it works 🐰 https://www.pixelsdojo.xyz/pages/farming-basics" % i,
+         "created_at": "2026-11-0%dT09:00:00Z" % (i % 9 + 1), "like_count": i} for i in range(12)]
+    state = {"calls": [], "auth": [], "methods": [], "fail": None}
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _json(self, obj, code=200):
+            raw = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self):
+            u = urllib.parse.urlparse(self.path)
+            q = urllib.parse.parse_qs(u.query)
+            if u.path == "/_state":
+                return self._json({"calls": state["calls"], "methods": state["methods"]})
+            state["calls"].append(u.path + (("?" + u.query) if u.query else ""))
+            state["auth"].append(self.headers.get("Authorization", ""))
+            state["methods"].append("GET")
+            if state["fail"]:
+                return self._json({"error": "boom"}, state["fail"])
+            if self.headers.get("Authorization") != "Bearer " + XFLUX_KEY:
+                return self._json({"error": "bad key"}, 401)
+            if u.path == "/api/v1/users/pixelsdojo":
+                return self._json({"data": {"username": "pixelsdojo", "name": "Pixels Dojo", "followers": 1234}})
+            if u.path == "/api/v1/users/pixelsdojo/tweets":
+                page2 = q.get("cursor") == ["p2"]
+                chunk = mine[6:] if page2 else mine[:6]
+                return self._json({"data": {"tweets": [dict(t, user={"username": "pixelsdojo"}) for t in chunk]}, "next_cursor": None if page2 else "p2"})
+            if u.path == "/api/v1/tweets/search":
+                query = (q.get("q") or [""])[0]
+                if query.strip() == "from:pixels_online":
+                    return self._json({"data": [{"id": "9001", "text": "Official: the Neon Zone update is live on Pixels today, with new quests and a new area to explore for everyone.",
+                                                "created_at": "2026-11-16T07:00:00Z", "like_count": 500, "user": {"username": "pixels_online"}}]})
+                return self._json({"data": [{"id": "7001", "text": "Look at my amazing farm layout in Pixels, 30 hours of work! @pixels_online", "created_at": "2026-11-15T07:00:00Z",
+                                            "like_count": 321, "user": {"username": "farmqueen"}},
+                                           {"id": "7002", "text": "RT @someone: nice", "like_count": 900, "user": {"username": "rt"}}]})
+            return self._json({"error": "not found"}, 404)
+
+        def do_POST(self):
+            state["methods"].append("POST")
+            self._json({"error": "read only"}, 405)
+
+    srv = _serve(H, port)
+    state["url"] = "http://127.0.0.1:%d/api/v1" % srv.server_port
+    state["srv"] = srv
+    return state
+
+
+def fake_feed(port=0, items=None):
+    import email.utils
+    import time as _t
+    now_s = email.utils.formatdate(_t.time() - 3600, usegmt=True)            # "an hour ago": always fresh news, whatever day the tests run on
+    day_s = email.utils.formatdate(_t.time() - 86400, usegmt=True)
+    items = items if items is not None else [
+        ("The Neon Zone update is here", "https://pixelspost.substack.com/p/neon-zone", now_s,
+         "<p>The Neon Zone update brings a new area with new quests. Players can explore the Neon Zone from the world map and complete three new quests for rewards.</p>"),
+        ("Community event: Farming Festival starts Friday", "https://pixelspost.substack.com/p/festival", day_s, "<p>The Farming Festival event starts on Friday with prizes for top farmers.</p>"),
+    ]
+    state = {"items": items, "hits": 0}
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            state["hits"] += 1
+            body = ('<?xml version="1.0"?><rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Pixels Post</title>' + "".join(
+                "<item><title>%s</title><link>%s</link><guid>%s</guid><pubDate>%s</pubDate><content:encoded><![CDATA[%s]]></content:encoded></item>" % (t, l, l, d, c)
+                for t, l, d, c in state["items"]) + "</channel></rss>").encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/rss+xml")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = _serve(H, port)
+    state["url"] = "http://127.0.0.1:%d/feed" % srv.server_port
+    state["srv"] = srv
+    return state
+
+
+if __name__ == "__main__":
+    import sys
+    import time
+    tp, xp, fp = (int(a) for a in sys.argv[1:4])
+    fake_telegram(tp)
+    fake_xflux(xp)
+    fake_feed(fp)
+    while True:
+        time.sleep(3600)

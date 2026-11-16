@@ -7,6 +7,7 @@ For when there is no shell (the WebUI terminal is off by design). Set the variab
   voice_check_all    the voice check on the primary and every fallback model
   coverage           the wiki coverage map: reads the wiki through the door, saves ONE draft ("Pixin: wiki coverage map")
   transcript_test    can this server fetch a YouTube transcript? tries three ways on the AMA video and prints what each saw
+  night_now / xflux_test / tracker / queue / voice_guide / telegram_test   the night engine's one-off jobs (see pixin/night_job.py)
   chain              which models Pixin answers with and WHY every other provider is out (no calls at all)
   probe              test again, now, the providers that are not in the chain (backoff timers ignored; daily budgets apply)
 
@@ -42,6 +43,13 @@ JOBS = {
     "coverage": [[os.path.join(HERE, "wiki_coverage.py"), "--save"]],
     # can this server get a YouTube transcript? (the AMA video named in PIXIN_TRANSCRIPT_VIDEO, default the owner's); nothing is saved
     "transcript_test": [[os.path.join(HERE, "transcript_test.py")]],
+    # the night engine (P3a-1): see pixin/night_job.py
+    "night_now": [[os.path.join(HERE, "night_job.py"), "night_now"]],
+    "xflux_test": [[os.path.join(HERE, "night_job.py"), "xflux_test"]],
+    "tracker": [[os.path.join(HERE, "night_job.py"), "tracker"]],
+    "queue": [[os.path.join(HERE, "night_job.py"), "queue"]],
+    "voice_guide": [[os.path.join(HERE, "night_job.py"), "voice_guide"]],
+    "telegram_test": [[os.path.join(HERE, "night_job.py"), "telegram_test"]],
     # no calls at all: which models Pixin uses and WHY every other provider is out
     "chain": [[os.path.join(HERE, "chain_report.py")]],
     # test again, now, the providers that are not in the chain (their backoff timers are ignored; daily budgets still apply);

@@ -1,0 +1,10 @@
+#!/command/with-contenv sh
+# shellcheck shell=sh
+# Pixin's night engine (P3a-1): the clock for the night jobs (01:00-03:30 SAST) and the Telegram approval bot (list at 04:30 SAST).
+# Runs INSIDE the pixin service, as the agent's user. PIXIN_NIGHT=off switches it off. If it ever exits, wait and start it again.
+export HERMES_HOME="${HERMES_HOME:-/opt/data}"
+export PIXIN_DATA_DIR="${PIXIN_DATA_DIR:-$HERMES_HOME/pixin}"
+while true; do
+    s6-setuidgid hermes /opt/hermes/.venv/bin/python /opt/pixin/night_main.py || echo "[pixin-night] the engine stopped; starting it again in 30 seconds"
+    sleep 30
+done

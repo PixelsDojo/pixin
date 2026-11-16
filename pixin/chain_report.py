@@ -96,6 +96,7 @@ def lines(models, providers, now=None, ledger=None, budgets=None):
             out.append(P + "      " + describe_model(r))
         if len(results) > 4:
             out.append(P + "      ... and %d more tested models" % (len(results) - 4))
+    out.append(P + xflux_line())
     for st in by_name.values():                          # models of providers that ARE in the chain but were not chosen
         if st["name"] in in_chain:
             bad = [r for r in st.get("results", []) if r.get("tier") is None or r.get("tier") == 3]
@@ -104,6 +105,24 @@ def lines(models, providers, now=None, ledger=None, budgets=None):
                 tag = "in the chain only as a last resort" if (st["name"], r.get("model")) in chosen else "not in the chain"
                 out.append(P + "      (%s, %s) %s" % (st["name"], tag, describe_model(r)))
     return out
+
+
+def xflux_line():
+    """How much of the day's xflux allowance is used (read-only; the tracker is where the hard cap is counted)."""
+    try:
+        import sqlite3
+        from night import calendar, store, xflux
+        path = store.DB_PATH
+        day = calendar.day_str(calendar.now_sast())
+        n = 0
+        if os.path.exists(path):
+            con = sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=5)
+            row = con.execute("SELECT n FROM counters WHERE day = ? AND name = ?", (day, xflux.CAP_NAME)).fetchone()
+            con.close()
+            n = row[0] if row else 0
+        return "xflux (X research, read-only): %d of %d calls used today (hard cap per day, SAST)" % (n, xflux.DAILY_CAP)
+    except Exception as err:
+        return "xflux counter not readable yet (%s)" % type(err).__name__
 
 
 def read_ledger():

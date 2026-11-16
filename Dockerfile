@@ -47,7 +47,7 @@ RUN set -eu; \
 COPY pixin/ /opt/pixin/
 ARG RAILWAY_GIT_COMMIT_SHA=unknown
 ARG RAILWAY_GIT_BRANCH=unknown
-RUN echo "railway branch=${RAILWAY_GIT_BRANCH} commit=${RAILWAY_GIT_COMMIT_SHA} features=no-bundled-skills,no-agent-dashboard,boot-prune,probe-v4,wiki-tools-v1,run-once" > /opt/pixin/BUILD_INFO \
+RUN echo "railway branch=${RAILWAY_GIT_BRANCH} commit=${RAILWAY_GIT_COMMIT_SHA} features=no-bundled-skills,no-agent-dashboard,boot-prune,probe-v4,wiki-tools-v1,run-once,night-engine" > /opt/pixin/BUILD_INFO \
  && chown -R root:root /opt/pixin && chmod -R a+rX,go-w /opt/pixin
 
 # boot steps: 005 writes the stamped config + read-only SOUL.md BEFORE Hermes' own setup (no schema migration);
@@ -64,12 +64,13 @@ RUN chmod 0755 /etc/cont-init.d/005-pixin-seed /etc/cont-init.d/20-pixin-setup
 RUN rm -rf /opt/hermes/skills /etc/s6-overlay/s6-rc.d/dashboard \
  && rm -f /etc/s6-overlay/s6-rc.d/user/contents.d/dashboard
 
-# ---- s6 services: hermes-webui (the chat), pixin-probe (re-tests models), pixin-runonce (the PIXIN_RUN_ONCE job) ----
+# ---- s6 services: hermes-webui (the chat), pixin-probe (re-tests models), pixin-runonce (the PIXIN_RUN_ONCE job), pixin-night (the night engine + the approval bot) ----
 COPY railway/s6/hermes-webui/ /etc/s6-overlay/s6-rc.d/hermes-webui/
 COPY railway/s6/pixin-probe/ /etc/s6-overlay/s6-rc.d/pixin-probe/
 COPY railway/s6/pixin-runonce/ /etc/s6-overlay/s6-rc.d/pixin-runonce/
+COPY railway/s6/pixin-night/ /etc/s6-overlay/s6-rc.d/pixin-night/
 RUN set -eu; \
-    for name in hermes-webui pixin-probe pixin-runonce; do \
+    for name in hermes-webui pixin-probe pixin-runonce pixin-night; do \
         svc=/etc/s6-overlay/s6-rc.d/$name; \
         chmod 0755 "$svc/run" "$svc/finish"; chmod 0644 "$svc/type"; \
         mkdir -p "$svc/dependencies.d"; \

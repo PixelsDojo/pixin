@@ -34,13 +34,41 @@ prompt are logged, so a test can prove exactly what Pixin sent to the model.
 """
 import json
 import os
+import re
 import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
+def night_reply(prompt):
+    """The night engine's tasks (TASK: WRITE / CHECK / EDIT / VOICE_GUIDE / ARTICLE). FORCE-BAD in the facts makes the FIRST draft break the rules (so the rewrite can be
+    tested), PRICEWILLPUMP makes the checker object, UNREADABLE makes the checker answer in prose."""
+    if "TASK: WRITE" in prompt:
+        m = re.search(r"SLOT: (\w+)", prompt)
+        if "FORCE-BAD" in prompt and "FIX THESE PROBLEMS" not in prompt:
+            return "Don't miss out! PIXEL will pump, buy now https://x.com/a"
+        return "gm @pixels_online %s tip: water crops daily 🐰 https://www.pixelsdojo.xyz/pages/farming-basics" % (m.group(1) if m else "post")
+    if "TASK: CHECK" in prompt:
+        if "PRICEWILLPUMP" in prompt:
+            return '{"ok": false, "problems": ["states a price prediction"]}'
+        if "UNREADABLE" in prompt:
+            return "I think it is fine."
+        return '{"ok": true, "problems": []}'
+    if "TASK: EDIT" in prompt:
+        return "gm @pixels_online short edit 🐰 https://www.pixelsdojo.xyz/pages/farming-basics"
+    if "TASK: VOICE_GUIDE" in prompt:
+        return "Voice guide: friendly and short. Open with gm. One or two emojis. Link in the last tweet only."
+    if "TASK: ARTICLE" in prompt:
+        return ("TITLE: Honey in Pixels\nSUMMARY: How honey works in Pixels and where players can find it every single day.\nTLDR: Honey comes from bees.\n"
+                "## Where to find honey\nBees make honey. Players collect it every day and use it in recipes.\n## Uses\n- recipes\n- trading")
+    return None
+
+
 def reply_for(prompt):
+    night = night_reply(prompt)
+    if night:
+        return night
     low = prompt.lower()
     if "zorblax pot" in low:
         return "Zorblax Pot is crafted at the Fizzwick Table. It needs 3 Quibble Stones and 2 Mazz Nuts and level 7."

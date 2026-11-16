@@ -1495,7 +1495,8 @@ class RepoHygieneTests(unittest.TestCase):
     def test_no_telegram_variable_is_required_to_start(self):
         for rel in ("Dockerfile", "railway.toml", "etc/cont-init.d/005-pixin-seed", "etc/cont-init.d/20-pixin-setup",
                     "railway/s6/hermes-webui/run"):
-            code = "\n".join(l for l in read(rel).splitlines() if not l.lstrip().startswith("#"))
+            # the one allowed mention: an optional NOTE when Hermes' own TELEGRAM_BOT_TOKEN is set (nothing is ever required)
+            code = "\n".join(l for l in read(rel).splitlines() if not l.lstrip().startswith("#") and "NOTE: TELEGRAM_BOT_TOKEN" not in l)
             self.assertNotIn("TELEGRAM", code, rel)
 
     def test_shell_scripts_parse(self):

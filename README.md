@@ -143,3 +143,21 @@ python3 -m unittest discover -s tests      # fast, no Docker
 scripts/gate.sh                            # builds the image and runs the full gate with fake model servers; section 16 also
                                            # runs the REAL site (commit pinned in scripts/site-commit.txt) beside the container
 ```
+
+## The night engine (P3a-1)
+
+Spec: `docs/p3-spec.md`. Runs INSIDE the pixin service as the s6 service `pixin-night` (switch off with `PIXIN_NIGHT=off`).
+At night (SAST) it fetches news, researches X read-only through xflux, writes the day's posts (writer model, then a checker on a different provider),
+and at **04:30 SAST** sends ONE numbered list to your Telegram. Reply `yes 1 3`, `no 2`, `edit 2: shorter`; it sends back the final text.
+Statuses go into the tracker (`/opt/data/pixin/tracker.db`, seeded with the 11 Nov AMA). Markdown copies: WebUI workspace `pixin-queue/YYYY-MM-DD.md`.
+
+Variables (Railway, on the pixin service only; leave Hermes' `TELEGRAM_*` UNSET):
+
+- `PIXIN_TELEGRAM_BOT_TOKEN`, `PIXIN_TELEGRAM_CHAT_ID`: the approval bot.
+- `XFLUX_API_KEY`: X research (read-only; hard cap `XFLUX_DAILY_CAP`, default 25 calls per day, counted in the tracker and shown in the chain report).
+- Optional: `PIXIN_X_HANDLE` (default `pixelsdojo`), `XFLUX_BASE_URL`, `XFLUX_PATH_USER|TIMELINE|SEARCH|TWEET`, `PIXIN_NEWS_FEED_URL`.
+
+Getting the chat ID: create the bot with @BotFather (`/newbot`), send it any message, open `https://api.telegram.org/bot<TOKEN>/getUpdates` in a browser,
+copy `message` -> `chat` -> `id`.
+
+One-off jobs (`PIXIN_RUN_ONCE=`): `telegram_test`, `xflux_test`, `night_now` (everything now, list sent now), `tracker`, `queue`, `voice_guide`, `transcript_test`.

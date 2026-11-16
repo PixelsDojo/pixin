@@ -1,0 +1,359 @@
+"""The night engine: research, drafts, checker, queue files, and the 04:30 SAST Telegram list. Idempotent per day (every step is recorded), so a restart in
+the middle of the night resumes instead of repeating. Code fetches; the AI only writes and checks."""
+import datetime
+import json
+import os
+import re
+import sys
+import threading
+import time
+
+from . import approvals, calendar, facts as facts_mod, llm, rules, sources, store as store_mod, telegram, voice, writer, xflux as xflux_mod
+from .calendar import SAST
+
+LOG_PREFIX = "[pixin-night] "
+STEP_TIMES = [("news", 1, 0), ("x_research", 1, 20), ("voice_guide", 1, 40), ("slots", 2, 0), ("extras", 2, 40), ("queue_files", 3, 20)]
+LIST_AT = (4, 30)
+WORKSPACE = os.environ.get("PIXIN_QUEUE_DIR", os.path.join(os.environ.get("HERMES_HOME", "/opt/data"), "workspace", "pixin-queue"))
+MAX_NEWS_EXTRAS = 2
+
+
+def log(msg):
+    print(LOG_PREFIX + msg, flush=True)
+
+
+def clock():
+    """Now, as an aware datetime. PIXIN_NIGHT_NOW (an ISO time with offset, for tests) overrides the real clock."""
+    fixed = os.environ.get("PIXIN_NIGHT_NOW")
+    if fixed:
+        return datetime.datetime.fromisoformat(fixed)
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def blocks_from_text(text):
+    """The article text the writer produced -> the door's structured blocks (h2, h3, p, tldr, ul). No HTML ever."""
+    title = summary = ""
+    blocks, bullets, para = [], [], []
+
+    def flush_para():
+        if para:
+            blocks.append({"type": "p", "text": " ".join(para).strip()})
+            para.clear()
+
+    def flush_bullets():
+        if bullets:
+            blocks.append({"type": "ul", "items": list(bullets)})
+            bullets.clear()
+    for raw in text.splitlines():
+        line = raw.strip()
+        m = re.match(r"^(TITLE|SUMMARY|TLDR)\s*:\s*(.+)$", line, re.I)
+        if m:
+            flush_para(); flush_bullets()
+            k, v = m.group(1).upper(), m.group(2).strip()
+            if k == "TITLE":
+                title = v
+            elif k == "SUMMARY":
+                summary = v
+            else:
+                blocks.append({"type": "tldr", "text": v})
+        elif line.startswith("### "):
+            flush_para(); flush_bullets(); blocks.append({"type": "h3", "text": line[4:].strip()})
+        elif line.startswith("## "):
+            flush_para(); flush_bullets(); blocks.append({"type": "h2", "text": line[3:].strip()})
+        elif re.match(r"^[-*] ", line):
+            flush_para(); bullets.append(line[2:].strip())
+        elif not line:
+            flush_para(); flush_bullets()
+        else:
+            flush_bullets(); para.append(line)
+    flush_para(); flush_bullets()
+    return title, summary, blocks
+
+
+class Engine:
+    def __init__(self, store, door=None, xf=None, bot=None, feed_fn=None):
+        self.store, self.door, self.xf, self.bot = store, door, xf, bot
+        self.feed_fn = feed_fn or sources.pixels_post
+        self.feed = []
+        self.facts = None
+        self.approvals = approvals.Approvals(store, door, day_fn=lambda: calendar.day_str(calendar.now_sast(clock())), log=log, facts_for=self._facts_for)
+
+    def _facts_for(self, item):
+        return (item.get("payload") or {}).get("facts", "")
+
+    # ---- alerts go to the owner at once ----
+    def alert(self, text):
+        log("ALERT: " + text[:160])
+        if self.bot:
+            try:
+                self.bot.send("🔔 " + text)
+            except telegram.TelegramError as err:
+                log("could not send the alert: %s" % err)
+
+    def prepare(self, day):
+        self.store.seed()
+        self.xf and setattr(self.xf, "day", day)
+        if not self.feed:
+            try:
+                self.feed = self.feed_fn()
+            except Exception as err:
+                log("the Pixels Post feed could not be read: %s" % str(err)[:120])
+                self.feed = []
+        for it in self.feed:
+            it["is_event"], it["is_ama"] = sources.is_event(it), sources.is_ama(it)
+        self.facts = facts_mod.Facts(self.store, self.door, self.xf, self.feed, day, log)
+
+    # ---- the steps ----
+    def step_news(self, day):
+        new = [it for it in self.feed if not self.store.seen("feed", it["key"])]
+        for it in new:
+            self.store.mark_seen("feed", it["key"])
+            if it["is_event"] and not it["is_ama"]:
+                self.alert("Event or news announced in the Pixels Post: %s %s" % (it["title"], it["link"]))
+        log("news: %d new Pixels Post items" % len(new))
+
+    def step_x_research(self, day):
+        if not (self.xf and self.xf.key):
+            log("x_research: no XFLUX_API_KEY, skipped")
+            return
+        try:
+            tweets, _, _ = self.xf.search(os.environ.get("PIXIN_NEWS_QUERY", "from:pixels_online"))
+        except Exception as err:
+            log("x_research: %s" % str(err)[:160])
+            return
+        added = 0
+        for t in tweets:
+            if self.store.seen("x-news", t["id"]) or len(t["text"]) < 80 or t["text"].startswith("RT @"):
+                continue
+            self.store.mark_seen("x-news", t["id"])
+            self.feed.append({"key": "x:" + t["id"], "title": re.sub(r"https?://\S+", "", t["text"])[:90].strip(), "link": t["url"], "published": "", "text": t["text"],
+                              "is_event": sources.is_event({"title": t["text"]}), "is_ama": False})
+            added += 1
+        log("x_research: %d new posts from the official account (xflux calls today: %d of %d)" % (added, self.xf.used_today(), xflux_mod.DAILY_CAP))
+
+    def step_voice_guide(self, day):
+        if not (self.xf and self.xf.key) or os.path.exists(writer.VOICE_FILE) or self.store.get("voice_guide_drafted") == "yes":
+            return
+        posts, calls, problem = voice.study(self.xf)
+        if len(posts) < voice.MIN_POSTS:
+            log("voice_guide: only %d posts could be read (%s); will try again tomorrow" % (len(posts), problem or "the account has few posts"))
+            return
+        res = voice.draft_guide(posts, log)
+        flags = [] if len(posts) >= 30 else ["based on only %d posts" % len(posts)]
+        self.store.add_item(day, "voice_guide", "voice_guide", "—", "voice guide", res["text"], writer="%s/%s" % (res["provider"], res["model"]), flags=flags)
+        self.store.put("voice_guide_drafted", "yes")
+        log("voice_guide: drafted from %d posts (%d xflux calls)" % (len(posts), calls))
+
+    def make_post(self, day, slot, spec, kind="post", needs_tag=True):
+        draft = writer.make(slot, spec["instruction"], spec["facts"], needs_tag=needs_tag, log=log)
+        payload = {"facts": spec["facts"][:3500]}
+        if spec.get("note"):
+            payload["note"] = spec["note"]
+        topic = spec["topic"]
+        item = self.store.add_item(day, slot, kind, "X", topic, draft["text"], link=spec.get("link", ""), writer=draft["writer"], checker=draft["checker"],
+                                   flags=draft["flags"] + ([spec["note"]] if spec.get("note") else []), payload=payload, idea_id=spec.get("idea_id"))
+        return item, draft
+
+    def build_article(self, spec):
+        prompt = ("TASK: ARTICLE\nWrite a wiki article for Pixels Dojo about: %s. Use ONLY the facts below. Reply in exactly this form:\nTITLE: <title>\nSUMMARY: <40 to 160 characters>\n"
+                  "TLDR: <one sentence>\n## <heading>\n<short paragraphs>\n- <short list items>\n(at least two ## headings; headings match the questions players ask; no links except pixelsdojo.xyz)\n\nFACTS:\n%s"
+                  % (spec["article_topic"], spec["facts"][:3500]))
+        res = llm.complete(writer.system_prompt(), prompt, max_tokens=1400, temperature=0.3, log=log)
+        title, summary, blocks = blocks_from_text(res["text"])
+        cats = self.facts.categories()
+        words = [w for w in re.findall(r"[A-Za-z]+", spec["article_topic"]) if len(w) > 3][:4]
+        article = {"title": title or spec["article_topic"], "summary": summary[:160], "category": cats[0] if cats else "Guides", "difficulty": "Beginner",
+                   "keywords": words, "blocks": blocks}
+        problems = []
+        if not (40 <= len(summary) <= 160):
+            problems.append("the article summary is %d characters (needs 40 to 160)" % len(summary))
+        if sum(1 for b in blocks if b["type"] == "h2") < 1:
+            problems.append("the article has no ## heading")
+        return article, res, problems
+
+    def step_slots(self, day):
+        for s in calendar.slots_for(day):
+            slot = s["slot"]
+            if self.store.one("SELECT id FROM items WHERE day = ? AND slot = ?", (day, slot)):
+                continue
+            try:
+                spec = self.facts.for_slot(slot)
+                if not spec["ok"]:
+                    self.store.add_item(day, slot, "question", "—", spec["topic"], spec["ask"], idea_id=spec.get("idea_id"))
+                    continue
+                if slot.startswith("wiki_article"):
+                    article, res, problems = self.build_article(spec)
+                    ck = writer.ai_check(json.dumps(article)[:2500], spec["facts"], res["provider"])
+                    item_id, draft = self.make_post(day, slot, dict(spec, instruction="Write ONE post sharing the new wiki article '%s'. Say what players will learn. The article address is not known yet, so do not write a link." % article["title"], link=""),
+                                                    kind="wiki_article")
+                    flags = problems + ([] if ck["ok"] else ["article check: " + p for p in ck["problems"]])
+                    payload = {"facts": spec["facts"][:3500], "article": article}
+                    self.store.exec("UPDATE items SET payload = ?, flags = ? WHERE id = ?", (json.dumps(payload), json.dumps(draft["flags"] + flags), item_id))
+                else:
+                    item_id, draft = self.make_post(day, slot, spec)
+                if spec.get("news_key"):
+                    self.store.mark_seen("news-used", spec["news_key"])
+            except llm.LLMUnavailable as err:
+                log("slot %s: no model could write it (%s); a question goes to the owner instead" % (slot, str(err)[:120]))
+                self.store.add_item(day, slot, "question", "—", "could not write " + slot, "No model was available tonight to write the %s post. Say 'list' again later, or write it yourself." % slot)
+            except Exception as err:
+                log("slot %s failed: %s %s" % (slot, type(err).__name__, str(err)[:160]))
+                raise
+
+    def step_extras(self, day):
+        n = 0
+        for it in self.facts.fresh_news():
+            if n >= MAX_NEWS_EXTRAS:
+                break
+            if it["is_ama"]:
+                continue                                   # AMA threads come with P3a-2 (transcripts)
+            spec = {"topic": it["title"], "link": it["link"], "instruction": "Write ONE short news post. Say it is from the Pixels Post.",
+                    "facts": "From the Pixels Post (official, confirmed).\nTitle: %s\nAddress: %s\n%s" % (it["title"], it["link"], it["text"][:1800])}
+            try:
+                self.make_post(day, "news", spec, kind="news")
+                self.store.mark_seen("news-used", it["key"])
+                n += 1
+            except llm.LLMUnavailable as err:
+                log("news extra: no model (%s)" % str(err)[:100])
+                break
+        self.giveaway(day)
+
+    def giveaway(self, day):
+        g = self.store.get("giveaway_date")
+        today = datetime.date.fromisoformat(day)
+        if g:
+            d = datetime.date.fromisoformat(g)
+            if (d - today).days == 7 and not self.store.one("SELECT id FROM items WHERE day = ? AND kind = 'giveaway'", (day,)):
+                self.store.add_item(day, "giveaway", "giveaway", "X", "giveaway reminder " + g, "The monthly X giveaway is a week away (%s). Please get the prize details ready." % g)
+            return
+        if today.day <= 3 and not self.store.one("SELECT id FROM items WHERE kind = 'question' AND topic = 'giveaway date' AND day >= ?", ((today - datetime.timedelta(days=25)).isoformat(),)):
+            self.store.add_item(day, "giveaway", "question", "—", "giveaway date", "When is this month's X giveaway? Reply: giveaway YYYY-MM-DD. I will remind you a week ahead.")
+
+    def step_queue_files(self, day):
+        write_queue_file(self.store, day)
+
+    # ---- the whole night, resumable ----
+    def run_steps(self, day, only_due=True, now=None):
+        self.prepare(day)
+        for name, h, m in STEP_TIMES:
+            if self.store.step_done(day, name):
+                continue
+            if only_due and now is not None and (now.hour, now.minute) < (h, m):
+                continue
+            try:
+                getattr(self, "step_" + name)(day)
+                self.store.step(day, name, "done")
+            except Exception as err:
+                log("step %s failed: %s %s" % (name, type(err).__name__, str(err)[:160]))
+                self.store.step(day, name, "failed", "%s %s" % (type(err).__name__, str(err)))
+                if only_due:
+                    continue
+
+    def send_list(self, day, late=False):
+        text = approvals.render_list(self.store, day, "(sent late: I was restarted)" if late else "")
+        self.store.put("list_day", day)
+        write_queue_file(self.store, day)
+        if self.bot:
+            try:
+                n = self.bot.send(text)
+                log("the approval list for %s was sent to Telegram (%d message(s))" % (day, n))
+            except telegram.TelegramError as err:
+                log("could not send the list: %s" % err)
+                return False
+        else:
+            log("Telegram is not set up (PIXIN_TELEGRAM_BOT_TOKEN / PIXIN_TELEGRAM_CHAT_ID): the list is in the queue files only")
+        self.store.step(day, "list_sent", "done")
+        return True
+
+    def tick(self):
+        """One look at the clock: run what is due, send the list at 04:30. Safe to call every few seconds."""
+        now = calendar.now_sast(clock())
+        day = calendar.day_str(now)
+        hm = (now.hour, now.minute)
+        if hm >= (1, 0) and hm < LIST_AT:
+            self.run_steps(day, True, now)
+        elif hm >= LIST_AT and not self.store.step_done(day, "list_sent"):
+            self.run_steps(day, False, now)                    # anything missed (a restart): catch up first
+            self.send_list(day, late=hm > (LIST_AT[0], LIST_AT[1] + 10))
+
+    def poll_once(self, timeout=25):
+        """One round of Telegram: read the owner's replies, answer them."""
+        if not self.bot:
+            return 0
+        offset = int(self.store.get("tg_offset", "0") or 0) or None
+        handled = 0
+        for update_id, chat, text in self.bot.updates(offset, timeout):
+            self.store.put("tg_offset", update_id + 1)
+            if chat is None or not text:
+                continue
+            reply = self.approvals.handle(text)
+            self.bot.send(reply)
+            handled += 1
+        return handled
+
+
+def write_queue_file(store, day):
+    """The backup view: the day's list as a Markdown file in the WebUI's workspace."""
+    try:
+        os.makedirs(WORKSPACE, exist_ok=True)
+        items = store.items_for(day)
+        lines = ["# Pixin queue for %s" % calendar.pretty(day), ""]
+        for it in items:
+            lines += ["## %s. %s · %s  [%s]" % (it["number"] or "-", approvals.label(it), it["platform"], it["status"]), "", it["text"], ""]
+            if it["link"]:
+                lines += ["Link: " + it["link"], ""]
+            if it["flags"]:
+                lines += ["WARNING: " + "; ".join(it["flags"]), ""]
+            if it["writer"]:
+                lines += ["_written by %s, checked by %s_" % (it["writer"], it["checker"] or "nobody"), ""]
+        path = os.path.join(WORKSPACE, day + ".md")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines))
+        return path
+    except OSError as err:
+        log("could not write the queue file: %s" % err)
+        return None
+
+
+def make_engine(day=None):
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    import door_client
+    st = store_mod.Store()
+    door = door_client.DoorClient() if (os.environ.get("PIXIN_WIKI_TOKEN") or "").strip() else None
+    xf = xflux_mod.Xflux(st, day=day or calendar.day_str(calendar.now_sast(clock())))
+    bot = telegram.Bot() if telegram.configured() else None
+    return Engine(st, door, xf, bot)
+
+
+def serve():
+    """The service loop (s6 service pixin-night): the clock every 20 seconds, Telegram in its own thread. Never exits on an error."""
+    if (os.environ.get("PIXIN_NIGHT", "on").strip().lower() in ("off", "0", "no")):
+        log("switched off (PIXIN_NIGHT=off)")
+        while True:
+            time.sleep(3600)
+    eng = make_engine()
+    log("started. Night steps 01:00-03:30 SAST, the list at 04:30 SAST. Telegram: %s. xflux: %s" % ("on" if eng.bot else "off", "on" if eng.xf.key else "off (no XFLUX_API_KEY)"))
+
+    def poll_loop():
+        wait = 5
+        while True:
+            try:
+                t0 = time.time()
+                if eng.poll_once() == 0 and time.time() - t0 < 2:
+                    time.sleep(2)                          # a real long poll lasts ~25 s; this only stops a fast answer from becoming a busy loop
+                wait = 5
+            except Exception as err:
+                log("Telegram poll: %s %s" % (type(err).__name__, str(err)[:120]))
+                time.sleep(wait)
+                wait = min(wait * 2, 120)
+    if not eng.bot:
+        log("idle: PIXIN_TELEGRAM_BOT_TOKEN / PIXIN_TELEGRAM_CHAT_ID are not set, so there is nobody to send the list to (no model calls are made). Set both to switch the night engine on.")
+        while True:
+            time.sleep(3600)
+    threading.Thread(target=poll_loop, daemon=True).start()
+    while True:
+        try:
+            eng.tick()
+        except Exception as err:
+            log("tick: %s %s" % (type(err).__name__, str(err)[:160]))
+        time.sleep(20)
