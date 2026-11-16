@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 
-from . import approvals, calendar, facts as facts_mod, llm, rules, sources, store as store_mod, telegram, voice, writer, xflux as xflux_mod
+from . import approvals, calendar, facts as facts_mod, llm, ready, rules, sources, store as store_mod, telegram, voice, writer, xflux as xflux_mod
 from .calendar import SAST
 
 LOG_PREFIX = "[pixin-night] "
@@ -145,7 +145,7 @@ class Engine:
         log("voice_guide: drafted from %d posts (%d xflux calls)" % (len(posts), calls))
 
     def make_post(self, day, slot, spec, kind="post", needs_tag=True):
-        draft = writer.make(slot, spec["instruction"], spec["facts"], needs_tag=needs_tag, log=log)
+        draft = writer.make(slot, spec["instruction"], spec["facts"], needs_tag=needs_tag, log=log, basic_terms=self.store.too_basic_terms())
         payload = {"facts": spec["facts"][:3500]}
         if spec.get("note"):
             payload["note"] = spec["note"]
@@ -162,7 +162,7 @@ class Engine:
         title, summary, blocks = blocks_from_text(res["text"])
         cats = self.facts.categories()
         words = [w for w in re.findall(r"[A-Za-z]+", spec["article_topic"]) if len(w) > 3][:4]
-        article = {"title": title or spec["article_topic"], "summary": summary[:160], "category": cats[0] if cats else "Guides", "difficulty": "Beginner",
+        article = {"title": title or spec["article_topic"], "summary": summary[:160], "category": cats[0] if cats else "Guides", "difficulty": "Intermediate",
                    "keywords": words, "blocks": blocks}
         problems = []
         if not (40 <= len(summary) <= 160):
@@ -193,6 +193,15 @@ class Engine:
                     item_id, draft = self.make_post(day, slot, spec)
                 if spec.get("news_key"):
                     self.store.mark_seen("news-used", spec["news_key"])
+            except writer.TooBasic as err:
+                log("slot %s: skipped, beginner material (%s)" % (slot, str(err)[:120]))
+                if spec.get("slug"):
+                    self.store.mark_seen("tip-basic", spec["slug"])          # that wiki page is never used for a daily post again
+                if spec.get("news_key"):
+                    self.store.mark_seen("news-used", spec["news_key"])
+                self.store.add_item(day, slot, "question", "—", "too basic: " + spec["topic"],
+                                    "I skipped '%s': it is beginner material, and posts are for mid to advanced players. Give me an advanced angle (reply note N: <angle>), "
+                                    "or leave it and I will pick something else tomorrow." % spec["topic"], idea_id=spec.get("idea_id"))
             except llm.LLMUnavailable as err:
                 log("slot %s: no model could write it (%s); a question goes to the owner instead" % (slot, str(err)[:120]))
                 self.store.add_item(day, slot, "question", "—", "could not write " + slot, "No model was available tonight to write the %s post. Say 'list' again later, or write it yourself." % slot)
@@ -213,6 +222,9 @@ class Engine:
                 self.make_post(day, "news", spec, kind="news")
                 self.store.mark_seen("news-used", it["key"])
                 n += 1
+            except writer.TooBasic as err:
+                log("news extra skipped, beginner material (%s)" % str(err)[:100])
+                self.store.mark_seen("news-used", it["key"])
             except llm.LLMUnavailable as err:
                 log("news extra: no model (%s)" % str(err)[:100])
                 break
@@ -231,6 +243,13 @@ class Engine:
 
     def step_queue_files(self, day):
         write_queue_file(self.store, day)
+        self.write_ready()
+
+    def write_ready(self):
+        try:
+            ready.write(self.store, self.approvals.ready_path)
+        except OSError as err:
+            log("could not write the Ready to post file: %s" % err)
 
     # ---- the whole night, resumable ----
     def run_steps(self, day, only_due=True, now=None):
@@ -253,6 +272,7 @@ class Engine:
         text = approvals.render_list(self.store, day, "(sent late: I was restarted)" if late else "")
         self.store.put("list_day", day)
         write_queue_file(self.store, day)
+        self.write_ready()
         if self.bot:
             try:
                 n = self.bot.send(text)

@@ -11,6 +11,8 @@ import sqlite3
 import threading
 import time
 
+from . import rules
+
 HERMES_HOME = os.environ.get("HERMES_HOME", "/opt/data")
 DATA_DIR = os.environ.get("PIXIN_DATA_DIR", os.path.join(HERMES_HOME, "pixin"))
 DB_PATH = os.path.join(DATA_DIR, "tracker.db")          # the default; PIXIN_TRACKER_DB (read when a Store is opened) overrides it
@@ -34,6 +36,8 @@ CREATE TABLE IF NOT EXISTS items (
 CREATE INDEX IF NOT EXISTS items_day ON items(day, number);
 CREATE TABLE IF NOT EXISTS runs (day TEXT NOT NULL, step TEXT NOT NULL, status TEXT NOT NULL, detail TEXT, started TEXT, finished TEXT, PRIMARY KEY (day, step));
 CREATE TABLE IF NOT EXISTS counters (day TEXT NOT NULL, name TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, name));
+CREATE TABLE IF NOT EXISTS too_basic (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, term TEXT NOT NULL, term_key TEXT NOT NULL UNIQUE, note TEXT, added TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS seen (source TEXT NOT NULL, key TEXT NOT NULL, first_seen TEXT NOT NULL, PRIMARY KEY (source, key));
 """
 
@@ -148,7 +152,7 @@ class Store:
 
     def add_idea(self, text, source, needs=None, notes=None, covered=False, ledger_id=None, now=None):
         key = topic_key(text)
-        if not key:
+        if not key or self.is_too_basic(text):
             return None
         have = self.one("SELECT id FROM ideas WHERE text_key = ?", (key,))
         if have:
@@ -158,8 +162,11 @@ class Store:
 
     def ideas(self, uncovered_only=True, needs_ok=None):
         rows = self.all("SELECT * FROM ideas ORDER BY id")
+        terms = self.too_basic_terms()
         out = []
         for r in rows:
+            if rules.basic_hit(r["text"], terms):
+                continue                                   # on the never-post list: the idea bank never suggests it
             if uncovered_only and r["covered"]:
                 continue
             if needs_ok is True and r["needs"]:
@@ -168,6 +175,25 @@ class Store:
                 continue
             out.append(r)
         return out
+
+    # ---- the "too basic, never post" list ----
+    def add_too_basic(self, term, note="", now=None):
+        key = topic_key(term)
+        if not key:
+            return None
+        have = self.one("SELECT id FROM too_basic WHERE term_key = ?", (key,))
+        if have:
+            return have["id"]
+        return self.exec("INSERT INTO too_basic (term, term_key, note, added) VALUES (?, ?, ?, ?)", (term.strip(), key, note, now_iso(now)))
+
+    def too_basic_list(self):
+        return self.all("SELECT * FROM too_basic ORDER BY id")
+
+    def too_basic_terms(self):
+        return [r["term"] for r in self.too_basic_list()]
+
+    def is_too_basic(self, text):
+        return rules.basic_hit(text, self.too_basic_terms())
 
     def mark_idea_covered(self, idea_id, ledger_id):
         self.exec("UPDATE ideas SET covered = 1, ledger_id = ? WHERE id = ?", (ledger_id, idea_id))
@@ -217,6 +243,12 @@ class Store:
         self.exec("UPDATE items SET text = ?, revision = revision + 1, writer = COALESCE(?, writer), flags = COALESCE(?, flags), status = 'pending' WHERE id = ?",
                   (text, writer, json.dumps(flags) if flags is not None else None, item_id))
 
+    def approved_posts(self, limit=60):
+        """Approved items that are posts for the owner to publish by hand, newest decision first."""
+        rows = self.all("SELECT * FROM items WHERE status = 'approved' AND kind IN ('post', 'news', 'thread', 'wiki_article') "
+                        "ORDER BY decided DESC, id DESC LIMIT ?", (int(limit),))
+        return [self._decode(r) for r in rows]
+
     def set_flags(self, item_id, flags, checker=None):
         self.exec("UPDATE items SET flags = ?, checker = COALESCE(?, checker) WHERE id = ?", (json.dumps(flags), checker, item_id))
 
@@ -241,6 +273,7 @@ class Store:
     # ---- the seed: what Lizzy already covered and what she wants covered ----
     def seed(self):
         """Idempotent. The spec's ledger entry and idea backlog."""
+        self.seed_basics()
         if self.get("seeded_v1") == "yes":
             return False
         lid = self.add_ledger("2026-11-15", "wiki + X thread", "https://www.pixelsdojo.xyz/pages/ama-recap-11-nov-2026", "AMA recap 11 Nov 2026", source="seed")
@@ -261,4 +294,13 @@ class Store:
             self.add_idea(text, src, needs=needs)
         self.add_idea("AMA recap 11 Nov 2026", "lizzy", covered=True, ledger_id=lid)
         self.put("seeded_v1", "yes")
+        return True
+
+    def seed_basics(self):
+        """Idempotent. Beginner material that daily posts and the idea bank must never use (the owner's list, 16 Nov); grows with 'basic' replies."""
+        if self.get("seeded_basics_v1") == "yes":
+            return False
+        for term, note in (("Clayum", "owner: too basic, never post"), ("starter resources", "owner: beginner material"), ("first day tasks", "owner: beginner material")):
+            self.add_too_basic(term, note)
+        self.put("seeded_basics_v1", "yes")
         return True

@@ -157,6 +157,11 @@ Variables (Railway, on the pixin service only; leave Hermes' `TELEGRAM_*` UNSET)
 - `XFLUX_API_KEY`: X research (read-only; hard cap `XFLUX_DAILY_CAP`, default 25 calls per day, counted in the tracker and shown in the chain report).
 - Optional: `PIXIN_X_HANDLE` (default `pixelsdojo`), `XFLUX_BASE_URL`, `XFLUX_PATH_USER|TIMELINE|SEARCH|TWEET`, `PIXIN_NEWS_FEED_URL`.
 
+Approved posts are collected in ONE WebUI file, **Ready to post** (workspace root, newest first, only the final text per box, threads split per tweet with a
+"Tweet 1/5" label; rejected items never appear). Telegram answers an approval with one line: "Ready to post: 2 items in the WebUI".
+Content level: mid to advanced players only. The tracker keeps a "too basic, never post" list (seeded with Clayum); reply `basic 2` or `basic: <topic>` to add to it.
+Wiki pages marked Beginner are never used for daily posts.
+
 Getting the chat ID: create the bot with @BotFather (`/newbot`), send it any message, open `https://api.telegram.org/bot<TOKEN>/getUpdates` in a browser,
 copy `message` -> `chat` -> `id`.
 

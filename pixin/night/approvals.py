@@ -4,12 +4,14 @@ article, a wiki DRAFT is created through the wiki door, which cannot publish).""
 import os
 import re
 
-from . import calendar, rules, telegram, writer
+from . import calendar, ready, rules, telegram, writer
 
 KIND = {"post": "Post", "news": "News post", "wiki_article": "Wiki article + share", "alert": "Alert", "voice_guide": "Voice guide", "question": "Question for you",
         "thread": "Thread", "giveaway": "Giveaway reminder"}
 HELP = ("Reply with:\n  yes 1 3  (approve those)   yes all\n  no 2  (reject)\n  edit 2: shorter  (I rewrite it and send it back)\n"
-        "  show 2  (full text and checks)   list  (today's list again)\n  note 4: <your input>  (for a question)\n  giveaway 2026-12-12  (this month's giveaway date)")
+        "  show 2  (full text and checks)   list  (today's list again)\n  note 4: <your input>  (for a question)\n  giveaway 2026-12-12  (this month's giveaway date)\n"
+        "  basic 2  (too basic: reject it and never use that topic again)   basic: clayum  (add a topic to the never-post list)\n"
+        "Approved posts are collected in the WebUI file 'Ready to post'.")
 
 
 def label(item):
@@ -44,8 +46,9 @@ def render_list(store, day, header_extra=""):
 
 
 class Approvals:
-    def __init__(self, store, door=None, day_fn=None, log=None, facts_for=None):
+    def __init__(self, store, door=None, day_fn=None, log=None, facts_for=None, ready_path=None):
         self.store, self.door, self.log = store, door, log or (lambda m: None)
+        self.ready_path = ready_path
         self.day_fn = day_fn or (lambda: calendar.day_str(calendar.now_sast()))
         self.facts_for = facts_for                  # item -> the facts text used when it was written (for edits), optional
 
@@ -81,6 +84,11 @@ class Approvals:
             return "Got it: the giveaway is on %s. I will remind you a week ahead." % cmd[1]
         if cmd[0] in ("yes", "no", "show"):
             return self._each(cmd[0], cmd[1])
+        if cmd[0] == "basic":
+            return self._basic(cmd[1])
+        if cmd[0] == "basicterm":
+            self.store.add_too_basic(cmd[1], "owner, by Telegram")
+            return "Added '%s' to the too-basic list. I will not post it or suggest it again." % cmd[1]
         if cmd[0] == "edit":
             return self._edit(cmd[1][0], cmd[2])
         if cmd[0] == "note":
@@ -93,6 +101,7 @@ class Approvals:
         if not items:
             return "I do not have those numbers on today's list. Send list to see it."
         asked = numbers if numbers != "all" else [it["number"] for it in items]
+        ready_texts = []
         for n, it in zip(asked, items) if numbers != "all" else [(it["number"], it) for it in items]:
             if not it:
                 replies.append("%s is not on today's list." % n)
@@ -104,7 +113,13 @@ class Approvals:
                 self.store.set_status(it["id"], "rejected")
                 replies.append("%d rejected. I will not use it." % n)
             else:
-                replies.append(self._approve(n, it))
+                msg, is_post = self._approve(n, it)
+                if is_post:                                               # a post: it goes to the 'Ready to post' file, one short line covers all of them
+                    ready_texts.append(it["text"])
+                if msg:
+                    replies.append(msg)
+        if ready_texts:
+            replies.append(self._ready_line(ready_texts))
         left = [i for i in self.store.items_for(self.list_day(), "pending")]
         if action != "show" and not left:
             replies.append("That is everything on today's list.")
@@ -112,12 +127,12 @@ class Approvals:
 
     def _approve(self, n, it):
         if it["kind"] == "question":
-            return "%d is a question for you, not something to approve. Answer with: note %d: <your input>" % (n, n)
+            return "%d is a question for you, not something to approve. Answer with: note %d: <your input>" % (n, n), False
         extra = ""
         if it["kind"] == "wiki_article":
             extra = self._create_wiki_draft(it)
             if extra.startswith("The wiki"):
-                return "%d NOT approved yet: %s" % (n, extra)
+                return "%d NOT approved yet: %s" % (n, extra), False
         if it["kind"] == "voice_guide":
             os.makedirs(os.path.dirname(writer.VOICE_FILE), exist_ok=True)
             with open(writer.VOICE_FILE, "w", encoding="utf-8") as fh:
@@ -128,8 +143,30 @@ class Approvals:
         if it.get("idea_id"):
             self.store.mark_idea_covered(it["idea_id"], lid)
         if it["kind"] in ("alert", "giveaway", "voice_guide"):
-            return "%d approved.%s" % (n, (" " + extra) if extra else "")
-        return "%d approved. Final text, ready to post:\n%s%s" % (n, it["text"], ("\n" + extra) if extra else "")
+            return "%d approved.%s" % (n, (" " + extra) if extra else ""), False
+        return ("%d approved. %s" % (n, extra) if extra else ""), True
+
+    def _ready_line(self, texts):
+        """The one short confirmation. If the file cannot be written, the final texts come here instead (nothing is ever lost)."""
+        try:
+            ready.write(self.store, self.ready_path)
+        except OSError as err:
+            return "Approved, but I could not write the 'Ready to post' file (%s). Final text:\n%s" % (str(err)[:80], "\n\n".join(texts))
+        return "Ready to post: %d item%s in the WebUI" % (len(texts), "" if len(texts) == 1 else "s")
+
+    def _basic(self, numbers):
+        out = []
+        for n in numbers:
+            it = self.store.by_number(self.list_day(), n)
+            if not it:
+                out.append("%d is not on today's list." % n)
+                continue
+            term = re.sub(r"(?i)^wiki tip\s+", "", it["topic"]).strip()
+            self.store.add_too_basic(term, "owner: marked too basic on %s" % self.list_day())
+            if it["status"] == "pending":
+                self.store.set_status(it["id"], "rejected")
+            out.append("%d rejected as too basic. '%s' is on the never-post list now." % (n, term))
+        return "\n".join(out)
 
     def _create_wiki_draft(self, it):
         art = (it.get("payload") or {}).get("article")
@@ -154,7 +191,7 @@ class Approvals:
         if it["kind"] in ("question", "voice_guide", "alert"):
             return "%d cannot be edited with an instruction: %s" % (n, "answer it with: note %d: <your input>" % n if it["kind"] == "question" else "reject it and tell me what to change")
         try:
-            out = writer.edit(it["text"], instruction, self.facts_for(it) if self.facts_for else "")
+            out = writer.edit(it["text"], instruction, self.facts_for(it) if self.facts_for else "", basic_terms=self.store.too_basic_terms())
         except Exception as err:
             return "I could not rewrite %d right now (%s). Try again in a minute." % (n, str(err)[:100])
         self.store.revise(it["id"], out["text"], writer=out["writer"], flags=out["flags"])

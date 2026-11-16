@@ -11,7 +11,7 @@ TOKEN = "t" * 40
 
 def make(pages=None):
     state = {"pages": pages if pages is not None else [
-        {"slug": "farming-basics", "title": "Farming basics", "summary": "How farming works.", "category": "Farming", "difficulty": "Beginner",
+        {"slug": "farming-basics", "title": "Farming basics", "summary": "How farming works.", "category": "Farming", "difficulty": "Intermediate",
          "updated_at": "2026-01-01 10:00:00", "text": "Plant seeds in soil. " * 40, "words": 160, "keywords": "farming"},
         {"slug": "tiny", "title": "Tiny page", "summary": "", "category": "Crafting", "difficulty": "Beginner",
          "updated_at": "2020-01-01 10:00:00", "text": "Short.", "words": 1, "keywords": ""}],

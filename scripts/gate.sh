@@ -852,20 +852,33 @@ curl -s -X POST -d "chat=9999&text=yes 1" $TGB/_inject >/dev/null
 curl -s -X POST -d "chat=4242&text=yes 1" $TGB/_inject >/dev/null
 curl -s -X POST -d "chat=4242&text=edit 2: shorter" $TGB/_inject >/dev/null
 for i in $(seq 1 45); do curl -s $TGB/_state | grep -q '2 edited' && break; sleep 2; done
+curl -s -X POST -d "chat=4242&text=yes 2" $TGB/_inject >/dev/null
+for i in $(seq 1 45); do docker exec $CTN cat "/opt/data/workspace/Ready to post.md" 2>/dev/null | grep -q 'short edit' && break; sleep 2; done
 TGS=$(curl -s $TGB/_state)
 echo "  INFO  replies seen by Telegram: $(echo "$TGS" | python3 -c '
 import json, sys
 st = json.load(sys.stdin)
 print(" | ".join(m["text"][:70].replace(chr(10), " / ") for m in st["sent"][-4:]))')"
-check "a reply from the owner's chat is answered with the final text; a stranger's chat is ignored" "$(echo "$TGS" | python3 -c '
+check "a reply from the owner's chat is answered (a short approval line); a stranger's chat is ignored" "$(echo "$TGS" | python3 -c '
 import json, sys
 st = json.load(sys.stdin)
 mine = [m for m in st["sent"] if str(m["chat"]) == "4242"]
-print("yes" if any("1 approved" in m["text"] for m in mine) and not any(str(m["chat"]) == "9999" for m in st["sent"]) else "no")')"
+print("yes" if any(m["text"].startswith(("1 approved", "Ready to post: ")) for m in mine) and not any(str(m["chat"]) == "9999" for m in st["sent"]) else "no")')"
 check "'edit 2: shorter' sends back a new text" "$(echo "$TGS" | python3 -c '
 import json, sys
 st = json.load(sys.stdin)
 print("yes" if any("2 edited" in m["text"] for m in st["sent"]) else "no")')"
+check "approving a post answers with ONE short line 'Ready to post: N item(s) in the WebUI' (no final text in Telegram)" "$(echo "$TGS" | python3 -c '
+import json, sys
+st = json.load(sys.stdin)
+lines = [m["text"] for m in st["sent"] if m["text"].startswith("Ready to post")]
+print("yes" if lines and all(l in ("Ready to post: 1 item in the WebUI", "Ready to post: 2 items in the WebUI") for l in lines) else "no")')"
+RP=$(docker exec $CTN cat "/opt/data/workspace/Ready to post.md" 2>&1)
+check "the WebUI file 'Ready to post.md' exists: the approved (edited) text in its own box, no numbers or notes inside the box" "$(echo "$RP" | python3 -c '
+import re, sys
+t = sys.stdin.read()
+boxes = t.split("```")[1::2]
+print("yes" if t.startswith("# Ready to post") and len(boxes) >= 1 and any("short edit" in b for b in boxes) and not any(re.search(r"^\s*\d+[.)]|checked by|written by", b, re.M) for b in boxes) else "no")')"
 TR=$(docker exec -u hermes -e PIXIN_RUN_ONCE= $CTN /opt/hermes/.venv/bin/python /opt/pixin/night_job.py tracker 2>&1)
 echo "  INFO  tracker: $(echo "$TR" | tr '\n' '/' | cut -c1-400)"
 check "the tracker shows the seeded 11 Nov AMA and the approved/edited statuses" "$(echo "$TR" | grep -q 'AMA recap 11 Nov 2026' && echo "$TR" | grep -qi 'approved' && echo yes || echo no)"

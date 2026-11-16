@@ -73,7 +73,7 @@ class Bot:
         return out
 
 
-COMMAND = re.compile(r"^\s*(yes|y|no|n|edit|show|note|giveaway|list|status|help)\b\s*(.*)$", re.I | re.S)
+COMMAND = re.compile(r"^\s*(yes|y|no|n|edit|show|note|basic|giveaway|list|status|help)\b\s*(.*)$", re.I | re.S)
 
 
 def parse_reply(text):
@@ -89,6 +89,12 @@ def parse_reply(text):
     if cmd == "giveaway":
         d = re.search(r"\d{4}-\d{2}-\d{2}", rest)
         return ("giveaway", d.group(0)) if d else ("unknown",)
+    if cmd == "basic":
+        nums = re.fullmatch(r"\d+(?:[\s,]+\d+)*", rest)
+        if nums:
+            return ("basic", [int(n) for n in re.findall(r"\d+", rest)])
+        term = re.sub(r"^[:\-]\s*", "", rest).strip()
+        return ("basicterm", term) if term else ("unknown",)
     if cmd in ("edit", "note"):
         m2 = re.match(r"^(\d+)\s*[:\-]?\s*(.+)$", rest, re.S)
         return (cmd, [int(m2.group(1))], m2.group(2).strip()) if m2 else ("unknown",)

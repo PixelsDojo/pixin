@@ -20,7 +20,7 @@ import fake_provider  # noqa: E402
 import night_fakes as nf  # noqa: E402
 import probe_models  # noqa: E402
 import voice_check  # noqa: E402
-from night import approvals, calendar, facts as facts_mod, llm, rules, runner, sources, store as store_mod, telegram, voice, writer, xflux  # noqa: E402
+from night import approvals, calendar, facts as facts_mod, llm, ready, rules, runner, sources, store as store_mod, telegram, voice, writer, xflux  # noqa: E402
 
 SAST = calendar.SAST
 
@@ -43,6 +43,7 @@ class Env(unittest.TestCase):
         voice_check.DATA_DIR = probe_models.DATA_DIR = data
         writer.VOICE_FILE = os.path.join(data, "voice-guide.md")
         runner.WORKSPACE = os.path.join(self.tmp, "queue")
+        self.saved_ready, ready.FILE = ready.FILE, os.path.join(self.tmp, "Ready to post.md")
         self.servers = []
         self.logs = {}
         for name in ("p1", "p2"):
@@ -72,6 +73,7 @@ class Env(unittest.TestCase):
             s.shutdown()
             s.server_close()
         voice_check.DATA_DIR, probe_models.DATA_DIR, writer.VOICE_FILE, runner.WORKSPACE, voice_check.PACE_GAP = self.saved
+        ready.FILE = self.saved_ready
         os.environ.clear()
         os.environ.update(self.old_env)
         os.environ.pop("PIXIN_NIGHT_NOW", None)
@@ -326,7 +328,7 @@ class FactsTests(Env):
         f2 = self.facts(feed=[dict(it, published="") for it in sources.pixels_post(self.feedsrv["url"])])
         self.assertNotEqual(f2.daily()["topic"], s["topic"])
         f3 = self.facts(feed=[])
-        tip = f3.daily()
+        tip = f3.daily()                                                                    # (the fake wiki's page is Intermediate: beginner pages are never used)
         self.assertTrue(tip["ok"] and tip["topic"].startswith("wiki tip") and tip["link"] == "https://www.pixelsdojo.xyz/pages/farming-basics")
         self.store.add_ledger("2026-11-16", "X", tip["link"], tip["topic"])
         self.assertFalse(self.facts(feed=[]).tip()["ok"])                                   # the only usable page is covered: a question, not a repeat
@@ -391,10 +393,11 @@ class ApprovalTests(Env):
         self.assertIn("(written by p1/m, checked by p2/m)", self.listing)
         self.assertIn("yes 1 3", self.listing)
 
-    def test_yes_approves_records_the_ledger_and_sends_back_the_final_text(self):
+    def test_yes_approves_records_the_ledger_and_confirms_with_one_short_line(self):
         r = self.a.handle("yes 1 3")
-        self.assertIn("1 approved. Final text, ready to post:", r)
-        self.assertIn("gm @pixels_online water crops", r)
+        self.assertEqual(r.split("\n\n")[0], "Ready to post: 2 items in the WebUI")          # one short line: the text itself is in the WebUI file
+        self.assertNotIn("gm @pixels_online water crops", r)
+        self.assertIn("gm @pixels_online water crops", open(ready.FILE).read())
         self.assertEqual(self.store.item(self.i1)["status"], "approved")
         self.assertEqual(self.store.item(self.i3)["status"], "approved")
         self.assertEqual(self.store.item(self.i2)["status"], "pending")
@@ -778,3 +781,143 @@ class JobsAndWiringTests(Env):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReadyAndBasicTests(Env):
+    """The 'Ready to post' WebUI file and the mid-to-advanced content rule (owner, 16 Nov)."""
+    DAY = "2026-11-16"
+
+    def setUp(self):
+        super().setUp()
+        self.a = approvals.Approvals(self.store, self.door, day_fn=lambda: self.DAY)
+        self.store.put("list_day", self.DAY)
+
+    def item(self, slot, kind, text, topic=None):
+        return self.store.add_item(self.DAY, slot, kind, "X", topic or slot, text, writer="p1/m", checker="p2/m")
+
+    def test_the_file_has_only_approved_posts_newest_first_with_final_text_only(self):
+        a = self.item("daily", "post", "gm @pixels_online first post")
+        b = self.item("hints", "post", "gm @pixels_online second post")
+        c = self.item("nft", "post", "gm @pixels_online discarded post")
+        self.store.number_items(self.DAY)
+        self.a.handle("yes 1")
+        self.a.handle("no 3")
+        self.a.handle("yes 2")
+        text = open(ready.FILE).read()
+        self.assertLess(text.index("second post"), text.index("first post"))                  # newest first
+        self.assertNotIn("discarded post", text)
+        self.assertEqual(text.count("```"), 4)                                                # each approved post is one box
+        for block in text.split("```")[1::2]:
+            self.assertTrue(block.strip().startswith("gm @pixels_online") and "\n" not in block.strip())   # only the final text in the box
+            self.assertNotRegex(block, r"^\s*\d+[.)]")
+        self.assertEqual(self.store.item(c)["status"], "rejected")
+
+    def test_a_thread_is_split_per_tweet_with_a_label_above_each_box(self):
+        self.item("daily", "post", "gm @pixels_online one\n---\ntwo\n---\nthree https://www.pixelsdojo.xyz/x")
+        self.store.number_items(self.DAY)
+        self.a.handle("yes 1")
+        text = open(ready.FILE).read()
+        for i in (1, 2, 3):
+            self.assertIn("**Tweet %d/3**\n\n```\n" % i, text)
+        self.assertIn("```\ntwo\n```", text)
+        self.assertNotIn("---", text.replace("```", ""))                                      # no separators inside or between boxes
+
+    def test_telegram_gets_one_short_line_and_a_single_item_is_singular(self):
+        self.item("daily", "post", "gm @pixels_online one")
+        self.item("hints", "post", "gm @pixels_online two")
+        self.store.number_items(self.DAY)
+        self.assertEqual(self.a.handle("yes 1"), "Ready to post: 1 item in the WebUI")
+        self.assertEqual(self.a.handle("no 2"), "2 rejected. I will not use it.\n\nThat is everything on today's list.")
+        self.assertEqual(open(ready.FILE).read().count("```"), 2)                             # rejected items never appear
+
+    def test_if_the_file_cannot_be_written_the_text_comes_to_telegram(self):
+        self.item("daily", "post", "gm @pixels_online one")
+        self.store.number_items(self.DAY)
+        a = approvals.Approvals(self.store, self.door, day_fn=lambda: self.DAY, ready_path="/proc/nope/Ready.md")
+        r = a.handle("yes 1")
+        self.assertIn("could not write", r)
+        self.assertIn("gm @pixels_online one", r)
+
+    def test_a_wiki_article_share_post_is_ready_too_and_the_draft_is_saved(self):
+        art = {"title": "Honey", "summary": "How honey works in Pixels and where players find it every day.", "category": "Farming", "difficulty": "Intermediate",
+               "keywords": ["honey"], "blocks": [{"type": "h2", "text": "Uses"}, {"type": "p", "text": "Honey is used in recipes. " * 8}]}
+        self.store.add_item(self.DAY, "wiki_article_1", "wiki_article", "X", "Honey wiki article", "gm @pixels_online new article on honey", writer="p1/m", payload={"article": art})
+        self.store.number_items(self.DAY)
+        r = self.a.handle("yes 1")
+        self.assertIn("Ready to post: 1 item in the WebUI", r)
+        self.assertIn("Wiki DRAFT saved", r)
+        self.assertIn("new article on honey", open(ready.FILE).read())
+
+    def test_the_empty_file_exists_and_says_so(self):
+        self.assertIn("Nothing approved yet.", ready.render(self.store))
+        ready.write(self.store)
+        self.assertTrue(os.path.exists(ready.FILE))
+
+    # ---- the too-basic list ----
+    def test_the_list_is_seeded_with_clayum_and_the_idea_bank_never_suggests_it(self):
+        self.store.seed()
+        self.assertIn("Clayum", self.store.too_basic_terms())
+        self.assertIsNone(self.store.add_idea("Where to get Clayum wiki article", "lizzy"))
+        self.store.exec("INSERT INTO ideas (text, text_key, source, needs, added) VALUES ('Clayum farming guide', 'clayum farming guide', 'x', NULL, 'now')")
+        self.assertNotIn("Clayum farming guide", [i["text"] for i in self.store.ideas(needs_ok=True)])
+        self.assertIn("Honey wiki article", [i["text"] for i in self.store.ideas(needs_ok=True)])
+        self.store.seed()
+        self.assertEqual(self.store.too_basic_terms().count("Clayum"), 1)                      # seeding twice changes nothing
+
+    def test_matching_ignores_case_plurals_and_hyphens(self):
+        self.assertEqual(rules.basic_hit("Your first-day Tasks explained", ["first day tasks"]), "first day tasks")
+        self.assertEqual(rules.basic_hit("clayum is great", ["Clayum"]), "Clayum")
+        self.assertIsNone(rules.basic_hit("Soil efficiency maths", ["Clayum", "first day tasks"]))
+        self.assertTrue(any(p.startswith("too basic") for p in rules.rule_check("gm @pixels_online get Clayum", basic_terms=["Clayum"])))
+
+    def test_the_writer_prompt_has_the_audience_rule(self):
+        sp = writer.system_prompt()
+        self.assertIn("mid to advanced", sp)
+        self.assertIn("where to get Clayum", sp)
+        self.assertIn("hidden mechanics", sp)
+
+    def test_the_checker_rejects_beginner_basics_so_the_owner_never_sees_it(self):
+        with self.assertRaises(writer.TooBasic):
+            writer.make("daily", "Write a tip", "BASICTEST water crops", log=lambda m: None)
+
+    def test_a_writer_that_says_too_basic_raises_too_basic(self):
+        with self.assertRaises(writer.TooBasic):
+            writer.make("daily", "Write a tip", "TOOBASIC-ONLY facts", log=lambda m: None)
+
+    def test_a_draft_about_a_never_post_topic_is_stopped_even_if_the_model_insists(self):
+        with self.assertRaises(writer.TooBasic):
+            writer.make("daily", "Write a tip", "facts", log=lambda m: None, basic_terms=["farming"])   # the fake model's draft is about farming
+
+    def test_basic_by_telegram_rejects_and_lists_the_topic(self):
+        self.item("daily", "post", "gm @pixels_online one", topic="wiki tip Soil basics")
+        self.store.number_items(self.DAY)
+        r = self.a.handle("basic 1")
+        self.assertIn("1 rejected as too basic", r)
+        self.assertEqual(self.store.items_for(self.DAY)[0]["status"], "rejected")
+        self.assertIn("Soil basics", self.store.too_basic_terms())
+        self.assertIn("Added 'clayum water'", self.a.handle("basic: clayum water"))
+        self.assertEqual(telegram.parse_reply("basic 2 3"), ("basic", [2, 3]))
+        self.assertEqual(telegram.parse_reply("basic: Honey"), ("basicterm", "Honey"))
+
+    def test_beginner_wiki_pages_and_too_basic_titles_are_never_used_for_daily_tips(self):
+        self.door_state["pages"][0]["difficulty"] = "Beginner"
+        f = facts_mod.Facts(self.store, self.door, None, [], self.DAY)
+        self.assertFalse(f.tip()["ok"])                                                       # the only long page is Beginner: a question, never a basic tip
+        self.door_state["pages"][0]["difficulty"] = "Advanced"
+        self.store.add_too_basic("Farming basics")
+        self.assertFalse(facts_mod.Facts(self.store, self.door, None, [], self.DAY).tip()["ok"])
+        self.assertNotIn("Clayum", " ".join(facts_mod.EXAMPLES))
+
+    def test_the_night_skips_a_too_basic_slot_with_a_question_not_a_post(self):
+        self.store.seed()
+        os.environ["PIXIN_TRACKER_DB"] = self.store.path
+        os.environ["PIXIN_NIGHT_NOW"] = at(self.DAY, 2, 5).isoformat()
+        eng = runner.make_engine(self.DAY)
+        eng.feed = [{"key": "k1", "title": "TOOBASIC-ONLY news", "link": "https://pixelspost.substack.com/p/x", "published": "", "text": "TOOBASIC-ONLY " * 30,
+                     "is_event": False, "is_ama": False}]
+        eng.prepare(self.DAY)
+        eng.step_slots(self.DAY)
+        daily = [i for i in self.store.items_for(self.DAY) if i["slot"] == "daily"][0]
+        self.assertEqual(daily["kind"], "question")
+        self.assertIn("beginner material", daily["text"])
+        self.assertIsNone(self.store.covered("TOOBASIC-ONLY news"))                          # nothing counted as posted

@@ -8,7 +8,7 @@ import re
 from . import calendar
 
 SITE = "https://www.pixelsdojo.xyz"
-EXAMPLES = [q.strip() for q in (os.environ.get("PIXIN_COMPANION_EXAMPLES") or "where do I get Clayum|what is Honey used for|how do I craft a Fizzwick Table").split("|") if q.strip()]
+EXAMPLES = [q.strip() for q in (os.environ.get("PIXIN_COMPANION_EXAMPLES") or "what is Honey used for|how do I craft a Fizzwick Table").split("|") if q.strip()]
 FRESH_DAYS = 3
 MIN_FACTS = 300           # characters of real facts needed before an article is written
 
@@ -68,6 +68,8 @@ class Facts:
             slug = p["slug"]
             if slug in avoid_slugs or slug in self.used_slugs or self.store.covered("wiki tip " + p["title"]):
                 continue
+            if str(p.get("difficulty") or "Beginner").lower() == "beginner" or self.store.is_too_basic(p["title"]) or self.store.seen("tip-basic", slug):
+                continue                                   # beginner pages stay on the wiki's beginner pages: daily posts are for mid to advanced players
             text = self.page_text(slug)
             if len(text) < MIN_FACTS:
                 continue
@@ -75,7 +77,7 @@ class Facts:
             return {"ok": True, "topic": "wiki tip " + p["title"], "link": "%s/pages/%s" % (SITE, slug), "slug": slug,
                     "facts": "Wiki page: %s\nAddress: %s/pages/%s\n%s" % (p["title"], SITE, slug, text[:1800]),
                     "instruction": "Write ONE useful tip for Pixels players taken from this wiki page. End with the page address."}
-        return {"ok": False, "topic": "wiki tip", "ask": "I ran out of wiki pages I have not already used for tips. Which topic should the next tips cover?"}
+        return {"ok": False, "topic": "wiki tip", "ask": "I ran out of mid-to-advanced wiki pages I have not already used for tips (beginner pages are never used). Which advanced topic should the next tips cover? reply note N: <topic>"}
 
     def daily(self):
         news = self.fresh_news()
@@ -90,6 +92,8 @@ class Facts:
     def companion_promo(self):
         week = "%s-W%02d" % calendar.datetime.date.fromisoformat(self.day).isocalendar()[:2]
         for q in EXAMPLES:
+            if self.store.is_too_basic(q):
+                continue
             topic = "companion promo: " + q
             if self.store.covered(topic + " " + week) or self.store.covered(topic):
                 continue

@@ -56,6 +56,18 @@ Last updated: 15 Nov 2026. Add to this as new wishes come up; Code builds from i
 - Some emojis, not too many. Simple, translator-friendly words. Always English. Not wordy.
 - Tone learned from the existing Pixels Dojo posts.
 
+### Content level (from Lizzy, 16 Nov)
+Posts and wiki articles must be MORE ADVANCED. No basics every player already knows (where to get Clayum, starter resources, first-day tasks).
+- Audience: mid to advanced players. Strategy, efficiency, hidden mechanics, numbers from game data, what is new or changed.
+- Writer prompt carries this audience rule; the checker rejects drafts that are beginner basics (they never reach the owner).
+- Tracker keeps a "too basic, never post" list, seeded with Clayum; the idea bank never suggests anything on it. It grows with Telegram replies `basic 2` or `basic: <topic>`.
+- Beginner material goes only into the wiki's beginner pages, never into daily posts (wiki pages marked Beginner are not used for daily tips).
+
+### Posting by hand (from Lizzy, 16 Nov, until P5)
+Lizzy posts to X manually from the browser where the WebUI is open. Telegram stays the quick approval (04:30 list; yes / no / edit). Approved posts are collected
+in ONE WebUI file, "Ready to post" (newest first): each post is its own block holding only the final text, threads split per tweet with a "Tweet 1/5" label
+above each block, rejected items never there. Telegram confirms with one short line: "Ready to post: 2 items in the WebUI".
+
 ## Tagging
 - Always tag @pixels_online (first tweet of a thread).
 - AMA threads: also tag whoever ran the AMA: Heidi = @heidichristne, Luke (handle to confirm), co-hosts e.g. AlRicky = @AlrickChewy.

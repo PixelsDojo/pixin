@@ -9,7 +9,10 @@ RULES = """Rules (all apply):
 - Only confirmed news. A rumour or leak only if clearly labelled "unconfirmed".
 - Never explain how to use an exploit or bug. No botting tips. No bashing of other games, guilds or creators.
 - Tag @pixels_online in the first tweet. Links only to pixelsdojo.xyz pages; in a thread the link goes only in the last tweet. Never write x.com (use twitter.com if a post link is needed).
-- At most 2 hashtags. At most 3 emojis. Each tweet is at most 270 characters including the link."""
+- At most 2 hashtags. At most 3 emojis. Each tweet is at most 270 characters including the link.
+- AUDIENCE: mid to advanced Pixels players. Never write basics every player already knows (where to get Clayum, starter resources, first-day tasks, how to move or plant). Give strategy, efficiency, hidden mechanics, numbers from the game data, or what is new or changed. If FACTS only hold beginner basics, reply with exactly: TOO BASIC"""
+
+TOO_BASIC_REPLY = re.compile(r"^\W*too basic\b", re.I)
 
 URL_RE = re.compile(r"https?://\S+", re.I)
 TWEET_MAX = 280
@@ -24,6 +27,26 @@ MONEY = re.compile(r"\b(?:will|gonna|going to)\s+(?:moon|pump|dump|rise|go up|dr
 RUMOUR = re.compile(r"\brumou?rs?\b|\bleaks?\b|\bleaked\b", re.I)
 EXPLOIT = re.compile(r"\bexploit|\bdupe\b|\bduping\b|glitch (?:abuse|trick)|\bbot(?:ting)? (?:tip|script|setup)|\bauto[- ]?click|\bmacro\b", re.I)
 EMOJI = re.compile("[\U0001F300-\U0001FAFF☀-➿\U0001F000-\U0001F2FF]")
+
+
+def _stem_tokens(text):
+    """Lower-case words with a plural 's' taken off, so 'first-day tasks' and 'first day task' match."""
+    out = set()
+    for w in re.findall(r"[a-z0-9]+", str(text).lower()):
+        if len(w) > 3 and w.endswith("s") and not w.endswith("ss"):
+            w = w[:-1]
+        out.add(w)
+    return out
+
+
+def basic_hit(text, terms):
+    """The first term of the 'too basic, never post' list whose words ALL appear in the text, or None. terms = list of strings."""
+    have = _stem_tokens(text)
+    for term in terms or []:
+        want = {w for w in _stem_tokens(term) if w not in ("a", "an", "the", "to", "of", "in", "is", "do", "i")}
+        if want and want <= have:
+            return term
+    return None
 
 
 def split_thread(text):
@@ -47,9 +70,12 @@ def clean(text):
     return unquote(t)
 
 
-def rule_check(text, platform="X", needs_tag=True):
+def rule_check(text, platform="X", needs_tag=True, basic_terms=None):
     """The problems found by code in a post or thread (a list of plain sentences, empty = nothing found)."""
     problems = []
+    hit = basic_hit(text, basic_terms)
+    if hit:
+        problems.append("too basic: it is about '%s', which is on the never-post list (posts are for mid to advanced players)" % hit)
     tweets = split_thread(text)
     if len(tweets) > MAX_TWEETS:
         problems.append("the thread has %d tweets (at most %d)" % (len(tweets), MAX_TWEETS))

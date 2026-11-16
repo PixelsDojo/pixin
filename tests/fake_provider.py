@@ -45,6 +45,8 @@ def night_reply(prompt):
     """The night engine's tasks (TASK: WRITE / CHECK / EDIT / VOICE_GUIDE / ARTICLE). FORCE-BAD in the facts makes the FIRST draft break the rules (so the rewrite can be
     tested), PRICEWILLPUMP makes the checker object, UNREADABLE makes the checker answer in prose."""
     if "TASK: WRITE" in prompt:
+        if "TOOBASIC-ONLY" in prompt:
+            return "TOO BASIC"
         m = re.search(r"SLOT: (\w+)", prompt)
         if "FORCE-BAD" in prompt and "FIX THESE PROBLEMS" not in prompt:
             return "Don't miss out! PIXEL will pump, buy now https://x.com/a"
@@ -54,6 +56,8 @@ def night_reply(prompt):
             return '{"ok": false, "problems": ["states a price prediction"]}'
         if "UNREADABLE" in prompt:
             return "I think it is fine."
+        if "BASICTEST" in prompt:
+            return '{"ok": false, "basic": true, "problems": ["beginner basics every player knows"]}'
         return '{"ok": true, "problems": []}'
     if "TASK: EDIT" in prompt:
         return "gm @pixels_online short edit 🐰 https://www.pixelsdojo.xyz/pages/farming-basics"
