@@ -154,3 +154,9 @@ Extras, OVER AND ABOVE the 2 daily posts (never replace a slot):
 
 ## Phases
 - P3a-1, P3a-2, P3b, P3c (above). P4 Telegram approvals. P5 publishing (X API with Lizzy's own developer app, Discord, Dojo Picks, replies when tagged). P6 media.
+
+## YouTube transcripts (from Lizzy, 16 Nov)
+All three direct ways (library, watch page, player endpoint) are blocked from Railway (IpBlocked / HTTP 429 / LOGIN_REQUIRED). Method D: send the public YouTube URL
+to Gemini with Pixin's own GEMINI_API_KEY (Google fetches the video; free tier up to 8 hours of video per day). Ask for a full transcript with timestamps and speaker
+names (Luke/Heidi/guests); low media resolution; if one call is too big for the free per-minute limits, split into 15-minute pieces with start/end offsets.
+This is the AMA transcript source in P3a-2. Fallback: Lizzy pastes the transcript.

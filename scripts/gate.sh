@@ -892,5 +892,26 @@ check "the chain report shows the xflux counter" "$(docker exec $CTN /opt/hermes
 check "no Hermes TELEGRAM_* variable is set in the container (the night bot has its own PIXIN_TELEGRAM_* ones)" "$(docker exec $CTN sh -c 'env | grep -q "^TELEGRAM_" && echo no || echo yes')"
 check "no Telegram token or xflux key in the log" "$(docker logs $CTN 2>&1 | grep -qE 'TEST-token-abcdef|xflux_test_key_0123456789' && echo no || echo yes)"
 
+echo "== 24. transcript method D: the YouTube address goes to Gemini (fake), first 15 minutes, timestamps + speakers, key never printed"
+python3 tests/fake_gemini.py 8130 2400 >"$WORK/fake-gemini.log" 2>&1 &
+FAKE_PIDS="$FAKE_PIDS $!"
+sleep 1
+docker rm -f "$CTN" >/dev/null 2>&1
+start_container "${ALL_KEYS[@]}" "${RO_VARS[@]}" -e GEMINI_API_KEY=gemini_test_key_0123456789abcdef -e PIXIN_GEMINI_BASE=http://127.0.0.1:8130/v1beta \
+    -e PIXIN_RUN_ONCE=transcript_test:4 -e PIXIN_YOUTUBE_BASE=http://127.0.0.1:1 -e PIXIN_YOUTUBE_OEMBED=http://127.0.0.1:1/oembed
+wait_health >/dev/null
+check "(transcript_test, YouTube blocked) the job ran and ended ('RESULT: transcript_test PASSED')" "$(wait_log 'RESULT: transcript_test PASSED' 240)"
+RL=$(docker logs $CTN 2>&1)
+check "the first three ways failed and are reported, then method D worked" "$(echo "$RL" | grep -q 'method A youtube-transcript-api did not work' && echo "$RL" | grep -q 'METHOD D Gemini (video address sent to Google) WORKED' && echo "$RL" | grep -q 'TRANSCRIPT RESULT: works from this server, method D' && echo yes || echo no)"
+check "the log shows the model, the piece (0:00 to 15:00), tokens and the speakers Luke and Heidi" "$(echo "$RL" | grep -q 'piece 1 (0:00 to 15:00)' && echo "$RL" | grep -q 'speakers named: Guest 1, Heidi, Luke' && echo yes || echo no)"
+GS=$(curl -s http://127.0.0.1:8130/_state)
+check "Gemini got ONE call: the YouTube address as a file, low media resolution, offsets 0 to 900, the key in a header only" "$(echo "$GS" | python3 -c '
+import json, sys
+st = json.load(sys.stdin)
+c = st["calls"]
+print("yes" if len(c) == 1 and c[0]["uri"] == "https://www.youtube.com/watch?v=ETJkFMB490E" and c[0]["res"] == "MEDIA_RESOLUTION_LOW" and (c[0]["start"], c[0]["end"]) == (0, 900) and st["bad"] == 0 else "no")')"
+check "the video-seconds allowance is counted on the volume (900)" "$(docker exec $CTN sh -c 'grep -q "\"seconds\": 900" /opt/data/pixin/transcribe-usage.json && echo yes || echo no')"
+check "no Gemini key in the log" "$(echo "$RL" | grep -q 'gemini_test_key_0123456789abcdef' && echo no || echo yes)"
+
 echo
 if [ "$FAILS" = 0 ]; then echo "GATE: ALL CHECKS PASSED"; exit 0; else echo "GATE: $FAILS CHECK(S) FAILED"; exit 1; fi

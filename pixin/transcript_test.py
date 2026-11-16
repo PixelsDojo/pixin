@@ -5,6 +5,9 @@ Tries three ways, in order, and says which one worked and what it saw:
   A  the youtube-transcript-api library (maintained against YouTube's changes; it ships inside the Hermes agent's own Python environment, v1.2.4)
   B  the video's watch page: captionTracks inside ytInitialPlayerResponse, then the caption file
   C  the YouTube "player" endpoint asked the way the Android app asks
+  D  Gemini: the video's public address is handed to the Gemini API with Pixin's own GEMINI_API_KEY (Google fetches the video, so this server's blocked
+     address does not matter). Asks for a transcript with timestamps and speaker names. This test asks for the FIRST 15 MINUTES only (about 60,000 tokens
+     at low media resolution, 900 of the 28,800 free video seconds a day); PIXIN_TRANSCRIPT_FULL=1 transcribes the whole video in 15-minute pieces.
 The video is PIXIN_TRANSCRIPT_VIDEO (an id or a link), default: the Pixels AMA the owner named. No key is used, nothing is saved, nothing
 is posted. Exit 0 when a way returned at least 200 characters of transcript, 1 otherwise (the log says why each way failed).
 """
@@ -147,6 +150,22 @@ def method_c(vid):
     return fetch_track(pick_track(tracks))
 
 
+def method_d(vid):
+    try:
+        import gemini_transcript as gt
+    except Exception as err:
+        return "", "the Gemini transcript helper could not be loaded (%s)" % type(err).__name__
+    full = os.environ.get("PIXIN_TRANSCRIPT_FULL", "").strip().lower() in ("1", "yes", "true")
+    try:
+        r = gt.transcribe(vid, max_chunks=None if full else 1, log=say)
+    except gt.TranscribeError as err:
+        return "", "%s: %s" % (err.kind, str(err)[:260])
+    speakers = sorted(set(re.findall(r"\]\s*([A-Z][A-Za-z0-9 .'-]{1,24}):", r["text"])))
+    say("Gemini (%s) read %d piece(s) = %d:%02d of video, %d tokens; %s" % (r["model"], r["pieces"], r["seconds"] // 60, r["seconds"] % 60, r["tokens"], r["ended"]))
+    say("speakers named: %s" % (", ".join(speakers[:8]) or "none"))
+    return r["text"], ""
+
+
 def reachable(vid):
     """Is YouTube reachable at all from here, and what is the video? (oEmbed: no cookies, no consent page)"""
     try:
@@ -167,7 +186,7 @@ def main(argv=None):
     say("transcript test for video %s (from this server's network address)" % vid)
     say(reachable(vid))
     results = []
-    for name, fn in (("A youtube-transcript-api", method_a), ("B watch page", method_b), ("C player endpoint", method_c)):
+    for name, fn in (("A youtube-transcript-api", method_a), ("B watch page", method_b), ("C player endpoint", method_c), ("D Gemini (video address sent to Google)", method_d)):
         try:
             text, why = fn(vid)
         except Exception as err:
@@ -183,7 +202,7 @@ def main(argv=None):
     if results:
         say("TRANSCRIPT RESULT: works from this server, method %s." % results[0])
         return 0
-    say("TRANSCRIPT RESULT: NO method worked from this server. Tell me how your Dora bot gets transcripts and I will copy that method.")
+    say("TRANSCRIPT RESULT: NO method worked from this server. Tell me how your Dora bot gets transcripts and I will copy that method, or paste the transcript.")
     return 1
 
 

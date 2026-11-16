@@ -166,3 +166,10 @@ Getting the chat ID: create the bot with @BotFather (`/newbot`), send it any mes
 copy `message` -> `chat` -> `id`.
 
 One-off jobs (`PIXIN_RUN_ONCE=`): `telegram_test`, `xflux_test`, `night_now` (everything now, list sent now), `tracker`, `queue`, `voice_guide`, `transcript_test`.
+
+### Transcripts from Railway (method D: Gemini reads the video)
+YouTube blocks Railway's address, so `PIXIN_RUN_ONCE=transcript_test` also tries method D: the video's public address is sent to the Gemini API with
+Pixin's own `GEMINI_API_KEY` (Google fetches the video). It asks for a transcript with timestamps and speaker names (Luke, Heidi, guests) at LOW media
+resolution, in 15-minute pieces (a test asks for the first piece only; `PIXIN_TRANSCRIPT_FULL=1` does the whole video). Free tier: 8 hours of video per day;
+Pixin stops at `PIXIN_TRANSCRIBE_DAILY_SECONDS` (default 7 hours), counted in `/opt/data/pixin/transcribe-usage.json`. Model: `PIXIN_TRANSCRIBE_MODEL`
+(default `gemini-2.5-flash`, then `-flash-lite`, `gemini-2.0-flash`). This becomes the AMA transcript source in P3a-2; the fallback is you pasting the transcript.
