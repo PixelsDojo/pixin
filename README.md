@@ -165,6 +165,8 @@ Wiki pages marked Beginner are never used for daily posts.
 Getting the chat ID: create the bot with @BotFather (`/newbot`), send it any message, open `https://api.telegram.org/bot<TOKEN>/getUpdates` in a browser,
 copy `message` -> `chat` -> `id`.
 
+`xflux_test` makes at most 3 xflux calls (the user, the timelines of pixelsdojo and pixels_online) and logs the SHAPE of each answer (keys and types, never values) so a parser mismatch is visible.
+
 One-off jobs (`PIXIN_RUN_ONCE=`): `telegram_test`, `xflux_test`, `night_now` (everything now, list sent now), `tracker`, `queue`, `voice_guide`, `transcript_test`.
 
 ### Transcripts from Railway (method D: Gemini reads the video)

@@ -35,42 +35,151 @@ def _scrub(text, key):
     return re.sub(r"(?i)bearer\s+\S+", "Bearer [key]", text)
 
 
+ID_KEYS = ("id", "id_str", "tweet_id", "tweetId", "rest_id", "restId", "status_id")
+TEXT_KEYS = ("text", "full_text", "fullText", "tweet_text", "tweetText", "content", "body", "message", "note_tweet_text")
+LIKE_KEYS = ("like_count", "likeCount", "favorite_count", "favoriteCount", "favourite_count", "likes", "favorites")
+HANDLE_KEYS = ("username", "screen_name", "screenName", "handle", "user_name", "userName")
+
+
+def _flat(d):
+    """A tweet object with a wrapper ('legacy', 'tweet', 'core', 'public_metrics', 'metrics', 'stats') merged into one level."""
+    out = dict(d)
+    for k in ("legacy", "tweet", "core", "public_metrics", "publicMetrics", "metrics", "stats", "statistics"):
+        v = d.get(k)
+        if isinstance(v, dict):
+            for kk, vv in v.items():
+                out.setdefault(kk, vv)
+    return out
+
+
+def _first(d, keys, kind):
+    for k in keys:
+        v = d.get(k)
+        if isinstance(v, kind) and v != "":
+            return v
+    return None
+
+
 def looks_like_tweet(d):
-    return isinstance(d, dict) and isinstance(d.get("text") or d.get("full_text"), str) and (d.get("id") or d.get("id_str") or d.get("tweet_id"))
+    if not isinstance(d, dict):
+        return False
+    f = _flat(d)
+    return _first(f, TEXT_KEYS, str) is not None and (_first(f, ID_KEYS, (str, int)) is not None)
 
 
-def extract_tweets(obj, out=None):
-    """Every tweet-like object anywhere in a JSON response: {id, text, created_at, likes, url}."""
-    out = [] if out is None else out
+def _users_by_id(obj, out=None):
+    """{author id: handle} from any list of user objects in the response (X-style 'includes': {'users': [...]})."""
+    out = {} if out is None else out
     if isinstance(obj, dict):
-        if looks_like_tweet(obj):
-            tid = str(obj.get("id") or obj.get("id_str") or obj.get("tweet_id"))
-            user = obj.get("user") or obj.get("author") or {}
-            handle = (user.get("username") or user.get("screen_name")) if isinstance(user, dict) else None
-            out.append({"id": tid, "text": (obj.get("text") or obj.get("full_text") or "").strip(),
-                        "created_at": obj.get("created_at") or obj.get("createdAt") or "",
-                        "likes": obj.get("like_count") or obj.get("favorite_count") or obj.get("likes") or 0,
-                        "url": obj.get("url") or ("https://twitter.com/%s/status/%s" % (handle, tid) if handle else "")})
-        else:
-            for v in obj.values():
-                extract_tweets(v, out)
+        h, i = _first(obj, HANDLE_KEYS, str), _first(obj, ("id", "id_str", "rest_id", "user_id"), (str, int))
+        if h and i is not None and not looks_like_tweet(obj):
+            out[str(i)] = h
+        for v in obj.values():
+            _users_by_id(v, out)
     elif isinstance(obj, list):
         for v in obj:
-            extract_tweets(v, out)
+            _users_by_id(v, out)
+    return out
+
+
+def extract_tweets(obj, out=None, users=None):
+    """Every tweet-like object anywhere in a JSON response: {id, text, created_at, likes, url}. Accepts the common shapes: X-API-v2 style
+    ({data: [{id, text, author_id, public_metrics}], includes: {users}}), legacy/rest_id style, and plain {id, content|text|full_text}."""
+    top = out is None
+    out = [] if out is None else out
+    if top:
+        users = _users_by_id(obj)
+    if isinstance(obj, dict):
+        if looks_like_tweet(obj):
+            f = _flat(obj)
+            tid = str(_first(f, ID_KEYS, (str, int)))
+            user = obj.get("user") or obj.get("author") or obj.get("core") or {}
+            if isinstance(user, dict) and isinstance(user.get("user_results"), dict):
+                user = (user["user_results"].get("result") or {})
+            handle = _first(user, HANDLE_KEYS, str) if isinstance(user, dict) else None
+            if not handle and isinstance(user, dict) and isinstance(user.get("legacy"), dict):
+                handle = _first(user["legacy"], HANDLE_KEYS, str)
+            if not handle:
+                aid = f.get("author_id") or f.get("authorId") or f.get("user_id")
+                handle = (users or {}).get(str(aid)) if aid is not None else None
+            if not handle and isinstance(f.get("author"), str) and re.fullmatch(r"[A-Za-z0-9_]{1,15}", f["author"]):
+                handle = f["author"]
+            likes = _first(f, LIKE_KEYS, (int, float, str)) or 0
+            try:
+                likes = int(likes)
+            except (TypeError, ValueError):
+                likes = 0
+            url = obj.get("url") if isinstance(obj.get("url"), str) and obj.get("url").startswith("http") else ""
+            out.append({"id": tid, "text": _first(f, TEXT_KEYS, str).strip(),
+                        "created_at": str(f.get("created_at") or f.get("createdAt") or f.get("date") or ""), "likes": likes,
+                        "url": re.sub(r"https?://(?:www\.)?x\.com/", "https://twitter.com/", url) or (("https://twitter.com/%s/status/%s" % (handle, tid)) if handle else "")})
+        else:
+            for v in obj.values():
+                extract_tweets(v, out, users)
+    elif isinstance(obj, list):
+        for v in obj:
+            extract_tweets(v, out, users)
     return out
 
 
 def next_cursor(obj):
     if isinstance(obj, dict):
-        for k in ("next_cursor", "nextCursor", "cursor", "next"):
+        for k in ("next_cursor", "nextCursor", "next_token", "nextToken", "end_cursor", "endCursor", "cursor", "next_page_token", "next"):
             v = obj.get(k)
             if isinstance(v, str) and v:
                 return v
-        for k in ("pagination", "meta", "paging"):
+        for k in ("pagination", "meta", "paging", "page_info", "pageInfo"):
             c = next_cursor(obj.get(k))
             if c:
                 return c
     return None
+
+
+def _tname(v):
+    if isinstance(v, list):
+        return "list[%d]" % len(v)
+    if isinstance(v, dict):
+        return "dict"
+    return type(v).__name__
+
+
+def _items(obj, depth=0):
+    """The first list of objects anywhere in the response (the likely tweets)."""
+    if isinstance(obj, list) and obj and isinstance(obj[0], dict):
+        return obj
+    if isinstance(obj, dict) and depth < 4:
+        for v in obj.values():
+            r = _items(v, depth + 1)
+            if r:
+                return r
+    return None
+
+
+def describe(obj, limit=300):
+    """The SHAPE of a response in words, no values: top-level keys with types, the type of 'data', the keys of its first item (with types and, for
+    nested objects, their keys). For the xflux_test job: shows what came back when the parser recognised nothing. At most `limit` characters."""
+    if not isinstance(obj, (dict, list)):
+        return type(obj).__name__
+    parts = []
+    if isinstance(obj, dict):
+        parts.append("top-level: " + ", ".join("%s(%s)" % (k, _tname(v)) for k, v in list(obj.items())[:8]))
+        data = obj.get("data")
+        if data is not None:
+            parts.append("data is %s" % _tname(data) + ((" with keys " + ", ".join(list(data.keys())[:10])) if isinstance(data, dict) else ""))
+        for k in ("meta", "pagination", "paging"):
+            if isinstance(obj.get(k), dict):
+                parts.append("%s keys: %s" % (k, ", ".join(list(obj[k].keys())[:8])))
+    else:
+        parts.append("top-level: list[%d]" % len(obj))
+    first = (_items(obj) or [None])[0]
+    if isinstance(first, dict):
+        bits = []
+        for k, v in list(first.items())[:14]:
+            bits.append("%s(%s)" % (k, _tname(v)) if not isinstance(v, dict) else "%s{%s}" % (k, ",".join(list(v.keys())[:6])))
+        parts.append("first item: " + ", ".join(bits))
+    else:
+        parts.append("no list of objects found")
+    return ("; ".join(parts))[:limit]
 
 
 class Xflux:

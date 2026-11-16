@@ -116,6 +116,12 @@ def fake_xflux(port=0, tweets=None):
                 page2 = q.get("cursor") == ["p2"]
                 chunk = mine[6:] if page2 else mine[:6]
                 return self._json({"data": {"tweets": [dict(t, user={"username": "pixelsdojo"}) for t in chunk]}, "next_cursor": None if page2 else "p2"})
+            if u.path == "/api/v1/users/pixels_online/tweets":                       # the X-API-v2 shape: data + includes.users + meta.next_token
+                return self._json({"data": [{"id": "9101", "text": "Official: the Neon Zone update is live on Pixels today with new quests and a new area to explore.", "author_id": "55",
+                                             "created_at": "2026-11-16T07:00:00Z", "public_metrics": {"like_count": 480, "retweet_count": 90}},
+                                            {"id": "9102", "text": "Farming Festival starts Friday: prizes for the top farmers and new limited items in the shop.", "author_id": "55",
+                                             "created_at": "2026-11-15T07:00:00Z", "public_metrics": {"like_count": 300}}],
+                                   "includes": {"users": [{"id": "55", "username": "pixels_online", "name": "Pixels"}]}, "meta": {"result_count": 2, "next_token": "n1"}})
             if u.path == "/api/v1/tweets/search":
                 query = (q.get("q") or [""])[0]
                 if query.strip() == "from:pixels_online":

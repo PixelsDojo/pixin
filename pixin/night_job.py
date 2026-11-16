@@ -38,18 +38,30 @@ def job_xflux_test(eng, day):
     try:
         u = xf.user(voice.HANDLE)
         out("GET user %s: OK. Top-level keys: %s" % (voice.HANDLE, ", ".join(sorted(u.keys()))[:200] if isinstance(u, dict) else type(u).__name__))
+        out("  structure: " + xflux.describe(u))
     except Exception as err:
         out("GET user %s failed: %s" % (voice.HANDLE, err))
         return 1
-    try:
-        tweets, cursor, raw = xf.timeline(voice.HANDLE)
-        out("timeline: %d tweet-like objects found; next page cursor: %s; top-level keys: %s" % (len(tweets), "yes" if cursor else "no", ", ".join(sorted(raw.keys()))[:200] if isinstance(raw, dict) else type(raw).__name__))
+    shown, failed = 0, False
+    for handle in (voice.HANDLE, "pixels_online"):                       # at most 3 calls in this test: the user + two timelines
+        if xf.calls_this_run >= 3:
+            break
+        try:
+            tweets, cursor, raw = xf.timeline(handle)
+        except Exception as err:
+            out("timeline %s failed: %s (if the path is different, set XFLUX_PATH_TIMELINE; now %s)" % (handle, err, os.environ.get("XFLUX_PATH_TIMELINE", "/users/{username}/tweets")))
+            failed = True
+            continue
+        out("timeline %s: %d tweet-like objects recognised; next page cursor: %s" % (handle, len(tweets), "yes" if cursor else "no"))
+        out("  structure: " + xflux.describe(raw))
         for t in tweets[:3]:
-            out("  - %s | %s" % (t["id"], t["text"][:90].replace("\n", " ")))
+            out("  - %s | %s | likes %s | %s" % (t["id"], t["text"][:80].replace("\n", " "), t["likes"], t["url"]))
         if not tweets:
-            out("No tweets were recognised. If the timeline path is different, set XFLUX_PATH_TIMELINE (now %s)." % os.environ.get("XFLUX_PATH_TIMELINE", "/users/{username}/tweets"))
-    except Exception as err:
-        out("timeline failed: %s (if the path is different, set XFLUX_PATH_TIMELINE; now %s)" % (err, os.environ.get("XFLUX_PATH_TIMELINE", "/users/{username}/tweets")))
+            out("  No tweets were recognised for %s. The structure line shows what came back; if the path is different, set XFLUX_PATH_TIMELINE (now %s)." % (
+                handle, os.environ.get("XFLUX_PATH_TIMELINE", "/users/{username}/tweets")))
+        shown += len(tweets)
+    if failed and not shown:
+        out("calls used today: %d of %d" % (xf.used_today(), xflux.DAILY_CAP))
         return 1
     out("calls used today: %d of %d" % (xf.used_today(), xflux.DAILY_CAP))
     return 0

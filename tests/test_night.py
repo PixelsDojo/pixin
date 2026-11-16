@@ -702,9 +702,34 @@ class JobsAndWiringTests(Env):
         code, out = self.run_job("xflux_test")
         self.assertEqual(code, 0, out)
         self.assertIn("GET user pixelsdojo: OK", out)
-        self.assertIn("12 tweet-like objects" if False else "tweet-like objects found", out)
-        self.assertIn("calls used today: 2 of 25", out)
+        self.assertIn("timeline pixelsdojo: 6 tweet-like objects recognised; next page cursor: yes", out)
+        self.assertIn("timeline pixels_online: 2 tweet-like objects recognised; next page cursor: yes", out)       # X-API-v2 shape: data + includes + meta.next_token
+        self.assertIn("structure: top-level: data(list[2]), includes(dict), meta(dict)", out)
+        self.assertIn("first item: id(str), text(str), author_id(str), created_at(str), public_metrics{like_count,retweet_count}", out)
+        self.assertIn("https://twitter.com/pixels_online/status/9101", out)                                          # author found through includes.users; never x.com
+        self.assertIn("calls used today: 3 of 25", out)                                                              # the user + two timelines: at most 3 calls
+        self.assertEqual(len(self.xsrv["calls"]), 3)
         self.assertNotIn(nf.XFLUX_KEY, out)
+
+    def test_the_parser_reads_the_common_response_shapes_and_describe_shows_only_the_shape(self):
+        v2 = {"data": [{"id": "1", "text": "hello world", "author_id": "11", "public_metrics": {"like_count": 5}}], "includes": {"users": [{"id": "11", "username": "ann"}]},
+              "meta": {"next_token": "abc", "result_count": 1}}
+        t = xflux.extract_tweets(v2)
+        self.assertEqual((t[0]["id"], t[0]["likes"], t[0]["url"]), ("1", 5, "https://twitter.com/ann/status/1"))
+        self.assertEqual(xflux.next_cursor(v2), "abc")
+        rest = {"data": {"timeline": [{"rest_id": "22", "legacy": {"full_text": "legacy text", "favorite_count": 7}, "core": {"user_results": {"result": {"legacy": {"screen_name": "bob"}}}}}]}}
+        t = xflux.extract_tweets(rest)
+        self.assertEqual((t[0]["id"], t[0]["text"], t[0]["likes"], t[0]["url"]), ("22", "legacy text", 7, "https://twitter.com/bob/status/22"))
+        plain = {"data": [{"id": 33, "content": "plain content", "likes": "9", "url": "https://x.com/cat/status/33"}], "pagination": {"nextCursor": "zz"}}
+        t = xflux.extract_tweets(plain)
+        self.assertEqual((t[0]["text"], t[0]["likes"], t[0]["url"]), ("plain content", 9, "https://twitter.com/cat/status/33"))      # x.com never survives
+        self.assertEqual(xflux.next_cursor(plain), "zz")
+        self.assertEqual(xflux.extract_tweets({"data": [{"name": "no text here"}]}), [])
+        d = xflux.describe({"data": [{"id": "1", "text": "SECRET VALUE", "x": {"a": 1}}], "meta": {"n": 1}})
+        self.assertIn("data(list[1])", d)
+        self.assertIn("x{a}", d)
+        self.assertNotIn("SECRET VALUE", d)                                                    # keys and types only, never values
+        self.assertLessEqual(len(xflux.describe({"data": [{"k%d" % i: "v" for i in range(40)}]})), 300)
 
     def test_xflux_test_says_what_to_set_when_the_path_is_wrong(self):
         os.environ["XFLUX_PATH_TIMELINE"] = "/nope/{username}"
