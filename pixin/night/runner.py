@@ -77,7 +77,8 @@ class Engine:
         self.feed = []
         self.facts = None
         self.approvals = approvals.Approvals(store, door, day_fn=lambda: calendar.day_str(calendar.now_sast(clock())), log=log, facts_for=self._facts_for)
-        self.intake = intake_mod.Intake(store, bot, log=log, now_fn=lambda: clock().timestamp(), on_transcript=self.on_transcript, on_article=self.on_article)
+        self.intake = intake_mod.Intake(store, bot, log=log, now_fn=lambda: clock().timestamp(), on_transcript=self.on_transcript, on_article=self.on_article,
+                                    day_fn=lambda: calendar.day_str(calendar.now_sast(clock())))
 
     def on_transcript(self, row, transcript_id):
         """A transcript is complete (P3a-2b turns it into an X thread + a wiki draft)."""

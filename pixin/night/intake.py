@@ -29,8 +29,9 @@ def clean_transcript(text):
 
 
 class Intake:
-    def __init__(self, store, bot=None, log=None, now_fn=None, on_transcript=None, on_article=None):
+    def __init__(self, store, bot=None, log=None, now_fn=None, on_transcript=None, on_article=None, day_fn=None):
         self.store, self.bot = store, bot
+        self.day_fn = day_fn or (lambda: time.strftime("%Y-%m-%d", time.gmtime(self.now())))
         self.log = log or (lambda m: None)
         self.now = now_fn or time.time
         self.on_transcript = on_transcript          # called with (ama row, transcript id) when a transcript is complete (P3a-2b makes the thread + wiki draft)
@@ -53,6 +54,24 @@ class Intake:
         if not rows:
             return "I have not seen any AMA or live stream yet (I look at the Pixels YouTube channel every night)."
         return "\n".join("%d. [%s] %s%s" % (r["n"], r["status"], r["title"], (" " + r["link"]) if r["link"] else "") for r in rows)
+
+    def close_amas(self, how, numbers):
+        """'ama done 1 2' (already covered: stop reminding, and note it in the tracker so it is never suggested again) or 'ama skip 3' (not needed: stop reminding)."""
+        out = []
+        for n in numbers:
+            row = self.store.ama(n)
+            if not row:
+                out.append("I have no AMA number %d. Send: ama list" % n)
+            elif row["status"] in ("done", "skipped", "got"):
+                out.append("AMA %d (\"%s\") is already %s." % (n, row["title"], {"got": "received", "done": "done", "skipped": "skipped"}[row["status"]]))
+            elif how == "done":
+                self.store.set_ama(n, status="done")
+                self.store.add_ledger(self.day_fn(), "AMA", row["link"], row["title"], source="ama done (owner: already covered)")
+                out.append("AMA %d marked done (already covered): \"%s\". No more reminders; it is in the tracker." % (n, row["title"]))
+            else:
+                self.store.set_ama(n, status="skipped")
+                out.append("AMA %d skipped (not needed): \"%s\". No more reminders." % (n, row["title"]))
+        return "\n".join(out)
 
     # ---- finishing ----
     def finish(self, row, via):
@@ -88,13 +107,9 @@ class Intake:
         low = text.lower()
         if re.match(r"^ama\s+list\b", low):
             return self.list_text()
-        m = re.match(r"^ama\s+skip\s+(\d+)\b", low)
+        m = re.match(r"^ama\s+(done|skip)\s+(\d+(?:[\s,]+\d+)*)\s*$", low)
         if m:
-            row = self.store.ama(m.group(1))
-            if not row:
-                return "I have no AMA number %s. Send: ama list" % m.group(1)
-            self.store.set_ama(row["n"], status="skipped")
-            return "OK, no more reminders for \"%s\"." % row["title"]
+            return self.close_amas(m.group(1), [int(n) for n in re.findall(r"\d+", m.group(2))])
         m = re.match(r"^ama\s+add\s+(.+)$", text, re.I | re.S)
         if m:
             n = self.store.add_ama("manual:" + str(int(self.now())), m.group(1).strip()[:200], "", "", "manual")

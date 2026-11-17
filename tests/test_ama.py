@@ -138,8 +138,22 @@ class IntakeTests(T.Env):
     def test_too_short_and_skip_and_unrelated_messages(self):
         self.assertIn("too short", self.it.handle(self.msg("transcript: tiny")) and self.it.handle(self.msg("transcript done")))
         self.assertIsNone(self.it.handle(self.msg("yes 1")))                       # approval commands are not taken
-        self.assertIn("no more reminders", self.it.handle(self.msg("ama skip 1")))
+        self.assertIn("skipped (not needed)", self.it.handle(self.msg("ama skip 1")))
         self.assertEqual(self.store.amas()[0]["status"], "skipped")
+
+    def test_ama_done_and_skip_take_several_numbers_and_done_is_logged_in_the_tracker(self):
+        for i in (2, 3):
+            self.store.add_ama("manual:%d" % i, "Extra AMA number %d" % i, "https://www.youtube.com/watch?v=x%d" % i, "", "manual")
+        out = self.it.handle(self.msg("ama done 1 2"))
+        self.assertIn("AMA 1 marked done", out)
+        self.assertIn("AMA 2 marked done", out)
+        self.assertEqual([r["status"] for r in self.store.amas()], ["done", "done", "waiting"])
+        self.assertTrue(self.store.covered("Extra AMA number 2"))                          # in the ledger: never suggested again
+        self.assertIn("skipped (not needed)", self.it.handle(self.msg("ama skip 3")))
+        self.assertEqual(self.store.amas("waiting"), [])
+        self.assertIn("already done", self.it.handle(self.msg("ama done 1")))
+        self.assertIn("no AMA number 9", self.it.handle(self.msg("ama skip 9")))
+        self.assertEqual(ama.send_reminders(self.store, self.bot_, "2026-11-20", now=NOW + datetime.timedelta(days=3)), 0)
 
     def test_the_engine_routes_files_and_messages_and_still_answers_approval_commands(self):
         eng = self.engine()

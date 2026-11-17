@@ -102,7 +102,7 @@ def reminder_text(rows):
     for r in rows:
         lines.append("%d. %s%s" % (r["n"], r["title"], (" " + r["link"]) if r["link"] else ""))
     lines.append("Send it here as a .txt file, or as messages starting with: transcript: <text> (then: transcript done). With several AMAs waiting, use: transcript 2: <text>. "
-                 "I remind you every day until it is here; ama skip %d stops it for that one." % rows[0]["n"])
+                 "I remind you every day until it is here. Already covered: ama done %d. Not needed: ama skip %d." % (rows[0]["n"], rows[0]["n"]))
     return "\n".join(lines)
 
 
