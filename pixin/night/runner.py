@@ -8,11 +8,11 @@ import sys
 import threading
 import time
 
-from . import ama as ama_mod, approvals, calendar, intake as intake_mod, facts as facts_mod, llm, ready, rules, sources, store as store_mod, telegram, voice, writer, xflux as xflux_mod
+from . import ama as ama_mod, ama_content, approvals, calendar, intake as intake_mod, facts as facts_mod, llm, ready, rules, sources, store as store_mod, telegram, voice, writer, xflux as xflux_mod
 from .calendar import SAST
 
 LOG_PREFIX = "[pixin-night] "
-STEP_TIMES = [("news", 1, 0), ("ama_watch", 1, 10), ("x_research", 1, 20), ("voice_guide", 1, 40), ("slots", 2, 0), ("x_research_retry", 2, 20), ("extras", 2, 40), ("queue_files", 3, 20)]
+STEP_TIMES = [("news", 1, 0), ("ama_watch", 1, 10), ("x_research", 1, 20), ("voice_guide", 1, 40), ("slots", 2, 0), ("x_research_retry", 2, 20), ("ama_content", 2, 30), ("extras", 2, 40), ("queue_files", 3, 20)]
 LIST_AT = (4, 30)
 WORKSPACE = os.environ.get("PIXIN_QUEUE_DIR", os.path.join(os.environ.get("HERMES_HOME", "/opt/data"), "workspace", "pixin-queue"))
 MAX_NEWS_EXTRAS = 2
@@ -81,7 +81,7 @@ class Engine:
                                     day_fn=lambda: calendar.day_str(calendar.now_sast(clock())))
 
     def on_transcript(self, row, transcript_id):
-        """A transcript is complete (P3a-2b turns it into an X thread + a wiki draft)."""
+        log("ama_content: the transcript of \"%s\" is saved; the X thread and the wiki draft are made at 02:30 SAST for the 04:30 list" % row["title"][:60])
 
     def on_article(self, *a, **k):
         return None
@@ -166,6 +166,96 @@ class Engine:
             if msg != getattr(self, "_inbox_err", ""):                                 # a failing door is logged once, not every minute
                 log("inbox: %s" % msg)
             self._inbox_err = msg
+
+    def step_ama_content(self, day):
+        todo = self.store.all("SELECT * FROM transcripts WHERE used = 0 ORDER BY id")
+        if not todo:
+            return
+        self.make_ama_content(day, todo[0])
+        if len(todo) > 1:
+            log("ama_content: %d more transcript(s) wait for the next night (one a night keeps the free model budgets)" % (len(todo) - 1))
+
+    def make_ama_content(self, day, tr):
+        """One transcript -> ONE list item: the X thread (hosts + @pixels_online tagged) and, when it passes the checks, the wiki recap draft in its payload.
+        Approving it creates the wiki DRAFT (never public) and puts the thread in 'Ready to post'."""
+        row = self.store.ama(tr["ama_n"])
+        slot = "ama_recap_%d" % row["n"]
+        if self.store.one("SELECT id FROM items WHERE slot = ?", (slot,)):
+            self.store.exec("UPDATE transcripts SET used = 1 WHERE id = ?", (tr["id"],))
+            return
+        title, when = row["title"], ama_mod.sast(row["published"], False)
+        notes, info = ama_content.gather_notes(tr["text"], title, log)
+        log("ama_content: %d confirmed notes from %d part(s) (%d part(s) unreadable, %d unverified number(s) dropped)" % (len(notes), info["parts"], info["failed"], info["dropped_numbers"]))
+        if info["failed"] * 2 > info["parts"]:
+            log("ama_content: too many parts could not be read by a model tonight; the transcript stays for tomorrow night")
+            return
+        if len(notes) < 3:
+            self.store.exec("UPDATE transcripts SET used = 1 WHERE id = ?", (tr["id"],))
+            self.store.add_item(day, slot, "question", "—", "AMA recap " + title, "I read the transcript of \"%s\" but found fewer than 3 things the team clearly confirmed, so I wrote nothing "
+                                "(plans without a date, hopes and ideas are left out on purpose). Tell me what to cover: reply note N: <what to say>, or ama redo %d to try again tomorrow." % (title, row["n"]))
+            return
+        hosts = ama_content.hosts_in(self.store, tr["text"])
+        notes_flags = []
+        for i, (name, h) in enumerate(hosts):
+            if not h:
+                h = ama_content.find_handle(self.xf, name, self.store, log)
+                hosts[i] = (name, h)
+                if not h:
+                    notes_flags.append("%s is named in the AMA but his/her X handle is not known, so not tagged. Tell me with: handle %s @name" % (name, name.lower()))
+        tags = [h for _, h in hosts if h]
+        facts = ama_content.facts_text(title, when, hosts, notes, self.store)
+        try:
+            draft = ama_content.make_thread(facts, tags, log, basic_terms=self.store.too_basic_terms())
+        except (writer.Dropped, writer.TooBasic) as err:
+            self.store.exec("UPDATE transcripts SET used = 1 WHERE id = ?", (tr["id"],))
+            self.drop(day, slot, "AMA recap " + title, "the thread: " + str(err))
+            return
+        except llm.LLMUnavailable as err:
+            log("ama_content: no model could write the thread (%s); the transcript stays for tomorrow night" % str(err)[:100])
+            return
+        flags = list(draft["flags"]) + notes_flags
+        if info["truncated"]:
+            flags.append("the transcript was very long: only the first %d characters were read" % info["chars"])
+        if info["failed"]:
+            flags.append("%d part(s) of the transcript could not be read tonight" % info["failed"])
+        payload = {"facts": facts[:3500]}
+        kind = "thread"
+        try:
+            related, outline = self.related_and_outline(notes)
+            made = ama_content.make_article("%s (%s)" % (title, when), facts, related, outline, (self.facts.categories() if self.facts else []), log, blocks_from_text)
+            payload["article"] = made["article"]
+            kind = "wiki_article"
+            flags.append("approving this also saves the wiki recap DRAFT (not public); the thread's link goes to the AMA list page")
+        except (writer.Dropped, llm.LLMUnavailable) as err:
+            flags.append("the wiki recap was NOT made (%s)" % str(err)[:140])
+        self.store.exec("UPDATE transcripts SET used = 1 WHERE id = ?", (tr["id"],))
+        self.store.add_item(day, slot, kind, "X", "AMA recap " + title, draft["text"], link=ama_content.NEWS_PAGE_AMAS, writer=draft["writer"], checker=draft["checker"], flags=flags, payload=payload)
+        log("ama_content: the %s for \"%s\" is in the list" % ("thread + wiki draft" if kind == "wiki_article" else "thread", title[:60]))
+
+    def related_and_outline(self, notes):
+        """Internal-link candidates (published wiki pages that match the notes) and the headings of the previous AMA recap, through the wiki door."""
+        related, outline = "", ""
+        if not self.door:
+            return related, outline
+        words = []
+        for n in notes[:12]:
+            words += [w for w in re.findall(r"[A-Z][a-z]{3,}", n)]
+        seen, lines = set(), []
+        for w in list(dict.fromkeys(words))[:5]:
+            try:
+                for r in (self.door.search(w, limit=3).get("results") or []):
+                    if r["slug"] not in seen and len(lines) < 6:
+                        seen.add(r["slug"])
+                        lines.append("%s -> /pages/%s" % (r["title"], r["slug"]))
+            except Exception:
+                break
+        related = "; ".join(lines)
+        try:
+            page = self.door.page(os.environ.get("PIXIN_AMA_STYLE_PAGE", "ama-recap-11-nov-2026"))
+            outline = " / ".join(h["text"] for h in (page.get("headings") or [])[:10])
+        except Exception:
+            pass
+        return related, outline
 
     def write_ama_file(self):
         try:

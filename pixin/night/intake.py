@@ -120,6 +120,21 @@ class Intake:
         m = re.match(r"^ama\s+(done|skip)\s+(\d+(?:[\s,]+\d+)*)\s*$", low)
         if m:
             return self.close_amas(m.group(1), [int(n) for n in re.findall(r"\d+", m.group(2))])
+        m = re.match(r"^handles?\s+(\w+)\s+@?(\w{2,15})\s*$", text, re.I)
+        if m:
+            from . import ama_content
+            return "OK: %s is now %s. I tag it in AMA threads." % (m.group(1).capitalize(), ama_content.set_handle(self.store, m.group(1), m.group(2)))
+        if re.match(r"^handles\s*$", low):
+            from . import ama_content
+            return "Host handles I tag: " + ", ".join("%s = %s" % (k.capitalize(), v) for k, v in sorted(ama_content.handles(self.store).items())) + ". Add one with: handle luke @name"
+        m = re.match(r"^ama\s+redo\s+(\d+)\s*$", low)
+        if m:
+            row = self.store.ama(m.group(1))
+            if not row or not row.get("transcript_id"):
+                return "AMA %s has no transcript yet." % m.group(1)
+            self.store.exec("UPDATE transcripts SET used = 0 WHERE id = ?", (row["transcript_id"],))
+            self.store.exec("DELETE FROM items WHERE slot = ? AND status IN ('pending', 'dropped')", ("ama_recap_%d" % row["n"],))
+            return "OK, I will make the thread and wiki draft again tonight (02:30 SAST) for \"%s\"." % row["title"]
         m = re.match(r"^ama\s+add\s+(.+)$", text, re.I | re.S)
         if m:
             n = self.store.add_ama("manual:" + str(int(self.now())), m.group(1).strip()[:200], "", "", "manual")

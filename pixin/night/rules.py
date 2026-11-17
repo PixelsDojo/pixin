@@ -96,7 +96,7 @@ def _split_text(text, limit):
     return out
 
 
-def normalize(text, platform="X", needs_tag=True):
+def normalize(text, platform="X", needs_tag=True, tags=()):
     """The mechanical fixes, done in code (the model is not asked): a Substack link becomes the Pixels Dojo news page; ONE link per post, placed in the last
     tweet; a post over 280 characters becomes a thread; the post never starts with @ and @pixels_online ends the FIRST tweet."""
     if platform != "X":
@@ -112,6 +112,8 @@ def normalize(text, platform="X", needs_tag=True):
     for t in tweets:
         t = URL_RE.sub("", t)
         t = re.sub(re.escape(TAG) + r"\b", "", t, flags=re.I)
+        for h in tags:
+            t = re.sub(re.escape(h) + r"\b", "", t, flags=re.I)
         t = re.sub(r"[ \t]+", " ", t)
         t = re.sub(r"\s+([,.!?;:])", r"\1", t).strip(" -–—:")
         t = re.sub(r"\s*\n\s*\n\s*", "\n\n", t).strip()
@@ -119,13 +121,14 @@ def normalize(text, platform="X", needs_tag=True):
             body.append(t)
     if not body:
         return text
-    tag_room = (len(TAG) + 1) if needs_tag else 0
+    tag_line = " ".join([h for h in tags if needs_tag] + [TAG]) if needs_tag else ""
+    tag_room = (len(tag_line) + 1) if needs_tag else 0
     out = []
     for i, t in enumerate(body):
         limit = SOFT_MAX - (tag_room if i == 0 else 0) - ((URL_COST + 1) if (link and i == len(body) - 1) else 0)
         out += _split_text(t, limit) if len(t) > limit else [t]
     if needs_tag:
-        out[0] = out[0].rstrip() + " " + TAG
+        out[0] = out[0].rstrip() + " " + tag_line
     if link:
         if tweet_len(out[-1] + " " + link) <= TWEET_MAX:
             out[-1] = out[-1].rstrip() + " " + link

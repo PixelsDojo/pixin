@@ -626,7 +626,7 @@ echo "-- a value that is not a job runs nothing"
 docker rm -f "$CTN" >/dev/null 2>&1
 start_container "${ALL_KEYS[@]}" "${RO_VARS[@]}" -e PIXIN_RUN_ONCE=format_disk
 wait_health >/dev/null
-check "an unknown PIXIN_RUN_ONCE value is explained in the log and nothing is run" "$(wait_log 'is not a job. Use one of: ama_check, chain, coverage, night_now, probe, queue, ready_check, telegram_test, tracker, transcript_test, voice_check, voice_check_all, voice_guide, xflux_test' 120)"
+check "an unknown PIXIN_RUN_ONCE value is explained in the log and nothing is run" "$(wait_log 'is not a job. Use one of: ama_check, ama_content, chain, coverage, night_now, probe, queue, ready_check, telegram_test, tracker, transcript_test, voice_check, voice_check_all, voice_guide, xflux_test' 120)"
 check "...no START line for it" "$(docker logs $CTN 2>&1 | grep -c 'START format_disk' | grep -qx 0 && echo yes || echo no)"
 
 echo "== 18. a tokens-per-minute 429 on the primary model: Hermes falls back to the next model instead of failing the reply"
@@ -897,9 +897,20 @@ import json, sys
 st = json.load(sys.stdin)
 print("yes" if any(m["text"].startswith("AMA transcript should be out: paste it.") and "gate test" in m["text"] for m in st["sent"]) else "no")')"
 check "the waiting list is also a WebUI file 'AMA waiting.md' (date in SAST, link)" "$(docker exec $CTN sh -c 'grep -q "SAST" "/opt/data/workspace/AMA waiting.md" && grep -q "GATEAMA0001" "/opt/data/workspace/AMA waiting.md" && echo yes || echo no')"
-curl -s -X POST --data-urlencode "chat=4242" --data-urlencode "name=ama.txt" --data-urlencode "content=$(python3 -c 'print("Luke: welcome to the gate AMA. " + "Heidi: an answer about farming and land. " * 12)')" $TGB/_inject_doc >/dev/null
+curl -s -X POST --data-urlencode "chat=4242" --data-urlencode "name=ama.txt" --data-urlencode "content=$(python3 -c 'print("Luke: welcome to the gate AMA with Heidi and AlRicky. " + "Heidi: the Neon Zone update is live with 12 new quests, speed boots cost 450 coins and the Farming Festival starts on 20 Nov. AlRicky: thanks Luke. " * 8)')" $TGB/_inject_doc >/dev/null
 for i in $(seq 1 45); do curl -s $TGB/_state | grep -q 'Transcript received' && break; sleep 2; done
 check "a transcript sent as a .txt file in Telegram is received and saved for that AMA" "$(curl -s $TGB/_state | grep -q 'Transcript received' && curl -s $TGB/_state | grep -q 'gate test' && echo yes || echo no)"
+# P3a-2b: the thread + wiki draft are made from the transcript that just arrived (the night does it at 02:30 SAST; the job does it now) and come in the list
+docker rm -f "$CTN" >/dev/null 2>&1
+start_container "${ALL_KEYS[@]}" "${RO_VARS[@]}" "${NIGHT_ENV[@]/PIXIN_RUN_ONCE=night_now/PIXIN_RUN_ONCE=ama_content}"
+wait_health >/dev/null
+check "(PIXIN_RUN_ONCE=ama_content) the job ran and ended ('RESULT: ama_content PASSED')" "$(wait_log 'RESULT: ama_content PASSED' 300)"
+AMAL=$(curl -s $TGB/_state | python3 -c '
+import json, sys
+st = json.load(sys.stdin)
+print("\n".join(m["text"] for m in st["sent"]))')
+echo "  INFO  AMA item in the list: $(echo "$AMAL" | grep -A3 'AMA recap with the team' | head -4 | tr '\n' '/' | cut -c1-300)"
+check "the next list has the AMA thread (hosts + @pixels_online ending tweet 1, link to the AMA list in the last tweet) and says approving saves the wiki draft" "$(echo "$AMAL" | grep -q '@heidichristne @AlrickChewy @pixels_online' && echo "$AMAL" | grep -q 'https://www.pixelsdojo.xyz/amas' && echo "$AMAL" | grep -q 'Wiki article' && echo "$AMAL" | grep -q 'wiki recap DRAFT' && echo yes || echo no)"
 XS=$(curl -s http://127.0.0.1:8121/_state)
 check "xflux was only read (GET) and the hard cap of 6 calls was not passed" "$(echo "$XS" | python3 -c '
 import json, sys

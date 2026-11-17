@@ -44,7 +44,27 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 def night_reply(prompt):
     """The night engine's tasks (TASK: WRITE / CHECK / EDIT / VOICE_GUIDE / ARTICLE). FORCE-BAD in the facts makes the FIRST draft break the rules (so the rewrite can be
     tested), PRICEWILLPUMP makes the checker object, UNREADABLE makes the checker answer in prose."""
+    if "TASK: AMA_NOTES" in prompt:
+        mark = "".join("\n- %s was said 12 times | CONFIRMED" % m for m in ("AMATHREADBAD", "AMAARTBAD") if m in prompt)
+        return mark + ("- The team confirmed the Neon Zone update is live with 12 new quests | CONFIRMED\n- Q: Will land rental change? A: Not decided yet, maybe next year | UNCONFIRMED\n"
+                "- Speed boots now cost 450 coins in the shop | CONFIRMED\n- The Farming Festival starts on 20 Nov | CONFIRMED\n- Heidi said a new pet is coming but there is no date | CONFIRMED\n"
+                "- The team announced 99 secret changes | CONFIRMED")
+    if "TASK: AMA_CONDENSE" in prompt:
+        return "- The Neon Zone update is live with 12 new quests\n- Speed boots cost 450 coins\n- The Farming Festival starts on 20 Nov"
+    if "TASK: AMA_ARTICLE" in prompt:
+        if "AMAARTBAD" in prompt and "FIX THESE PROBLEMS" not in prompt:
+            return "TITLE: Some title\nSUMMARY: short\nTLDR: x\n## One\nText."
+        return ("TITLE: Pixels AMA recap with the team\nSUMMARY: What the Pixels team confirmed in the AMA: the Neon Zone update, boot prices and the Farming Festival.\n"
+                "TLDR: The Neon Zone update is live with 12 new quests and the Farming Festival starts on 20 Nov.\n## What was announced\nThe Neon Zone update is live with 12 new quests.\n"
+                "- Speed boots cost 450 coins\n## Events\nThe Farming Festival starts on 20 Nov. See [farming basics](/pages/farming-basics).\n## Shop changes\nSpeed boots cost 450 coins.\n"
+                "## FAQ\n### What is new in the Neon Zone?\nThe update is live with 12 new quests.\n### When does the Farming Festival start?\nIt starts on 20 Nov.\n"
+                "### How much are speed boots?\nThey cost 450 coins.")
     if "TASK: WRITE" in prompt:
+        if "SLOT: ama_thread" in prompt:
+            if "AMATHREADBAD" in prompt:
+                return "AMA recap: 77 things changed.\n---\nTwo.\n---\nThree."
+            return ("AMA recap with the team 🐰 The Neon Zone update is live with 12 new quests.\n---\nSpeed boots now cost 450 coins in the shop.\n---\n"
+                    "The Farming Festival starts on 20 Nov.\n---\nAll the AMAs: https://www.pixelsdojo.xyz/amas")
         if "TOOBASIC-ONLY" in prompt:
             return "TOO BASIC"
         m = re.search(r"SLOT: (\w+)", prompt)

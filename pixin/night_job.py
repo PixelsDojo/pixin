@@ -111,6 +111,19 @@ def job_voice_guide(eng, day):
     return 0
 
 
+def job_ama_content(eng, day):
+    """Make the X thread + wiki recap draft from the transcripts that have arrived (the night does this at 02:30 SAST; this does it now) and send the list."""
+    eng.prepare(day)
+    waiting = eng.store.all("SELECT id, ama_n, chars FROM transcripts WHERE used = 0")
+    out("transcripts waiting to be used: %d" % len(waiting))
+    eng.step_ama_content(day)
+    eng.send_list(day)
+    for it in eng.store.items_for(day):
+        if it["slot"].startswith("ama_recap"):
+            out("item %s: %s [%s] flags=%d written=%s checked=%s" % (it["number"] or "-", it["slot"], it["status"], len(it["flags"]), it["writer"], it["checker"] or "-"))
+    return 0
+
+
 def job_ama_check(eng, day):
     """Can this server read the Pixels YouTube channel feed, which videos look like AMAs, and what is waiting for a transcript?"""
     from night import ama
@@ -199,7 +212,7 @@ def job_ready_check(eng, day):
     return 0
 
 
-JOBS = {"ama_check": job_ama_check, "ready_check": job_ready_check, "night_now": job_night_now, "xflux_test": job_xflux_test, "tracker": job_tracker, "queue": job_queue, "voice_guide": job_voice_guide, "telegram_test": job_telegram_test}
+JOBS = {"ama_content": job_ama_content, "ama_check": job_ama_check, "ready_check": job_ready_check, "night_now": job_night_now, "xflux_test": job_xflux_test, "tracker": job_tracker, "queue": job_queue, "voice_guide": job_voice_guide, "telegram_test": job_telegram_test}
 
 
 def main(argv=None):

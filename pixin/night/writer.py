@@ -75,7 +75,7 @@ CHECK_FACTS = 6000          # the checker sees AT LEAST everything the writer sa
 MAX_REWRITES = 2
 
 
-def make(slot, instruction, facts, needs_tag=True, platform="X", log=None, basic_terms=None):
+def make(slot, instruction, facts, needs_tag=True, platform="X", log=None, basic_terms=None, tags=()):
     """-> {"text", "writer", "checker", "flags": [..]}. Writes, fixes the mechanical things in code (links, thread split, the @ rule), then checks with code rules, the
     number/handle check against the facts, and the strict fact-checker on ANOTHER provider. Any problem: rewrite (at most 2 rewrites). Still failing:
     raise Dropped(reason). Beginner material raises TooBasic."""
@@ -86,7 +86,7 @@ def make(slot, instruction, facts, needs_tag=True, platform="X", log=None, basic
     for attempt in range(MAX_REWRITES + 1):
         if rules.TOO_BASIC_REPLY.match(res["text"] or ""):
             raise TooBasic("the writer says the facts are only beginner basics")
-        text = rules.normalize(rules.clean(res["text"]), platform, needs_tag)
+        text = rules.normalize(rules.clean(res["text"]), platform, needs_tag, tags)
         wlabel, writer = "%s/%s" % (res["provider"], res["model"]), res["provider"]
         problems = rules.rule_check(text, platform, needs_tag, basic_terms) + rules.unsupported_facts(text, facts)
         if any(p.startswith("too basic") for p in problems):

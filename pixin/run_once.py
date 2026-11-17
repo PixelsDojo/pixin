@@ -52,6 +52,7 @@ JOBS = {
     "telegram_test": [[os.path.join(HERE, "night_job.py"), "telegram_test"]],
     "ready_check": [[os.path.join(HERE, "night_job.py"), "ready_check"]],
     "ama_check": [[os.path.join(HERE, "night_job.py"), "ama_check"]],
+    "ama_content": [[os.path.join(HERE, "night_job.py"), "ama_content"]],
     # no calls at all: which models Pixin uses and WHY every other provider is out
     "chain": [[os.path.join(HERE, "chain_report.py")]],
     # test again, now, the providers that are not in the chain (their backoff timers are ignored; daily budgets still apply);
