@@ -8,11 +8,11 @@ import sys
 import threading
 import time
 
-from . import approvals, calendar, facts as facts_mod, llm, ready, rules, sources, store as store_mod, telegram, voice, writer, xflux as xflux_mod
+from . import ama as ama_mod, approvals, calendar, intake as intake_mod, facts as facts_mod, llm, ready, rules, sources, store as store_mod, telegram, voice, writer, xflux as xflux_mod
 from .calendar import SAST
 
 LOG_PREFIX = "[pixin-night] "
-STEP_TIMES = [("news", 1, 0), ("x_research", 1, 20), ("voice_guide", 1, 40), ("slots", 2, 0), ("x_research_retry", 2, 20), ("extras", 2, 40), ("queue_files", 3, 20)]
+STEP_TIMES = [("news", 1, 0), ("ama_watch", 1, 10), ("x_research", 1, 20), ("voice_guide", 1, 40), ("slots", 2, 0), ("x_research_retry", 2, 20), ("extras", 2, 40), ("queue_files", 3, 20)]
 LIST_AT = (4, 30)
 WORKSPACE = os.environ.get("PIXIN_QUEUE_DIR", os.path.join(os.environ.get("HERMES_HOME", "/opt/data"), "workspace", "pixin-queue"))
 MAX_NEWS_EXTRAS = 2
@@ -77,6 +77,13 @@ class Engine:
         self.feed = []
         self.facts = None
         self.approvals = approvals.Approvals(store, door, day_fn=lambda: calendar.day_str(calendar.now_sast(clock())), log=log, facts_for=self._facts_for)
+        self.intake = intake_mod.Intake(store, bot, log=log, now_fn=lambda: clock().timestamp(), on_transcript=self.on_transcript, on_article=self.on_article)
+
+    def on_transcript(self, row, transcript_id):
+        """A transcript is complete (P3a-2b turns it into an X thread + a wiki draft)."""
+
+    def on_article(self, *a, **k):
+        return None
 
     def _facts_for(self, item):
         return (item.get("payload") or {}).get("facts", "")
@@ -111,6 +118,16 @@ class Engine:
             if it["is_event"] and not it["is_ama"]:
                 self.alert("Event or news announced in the Pixels Post: %s %s" % (it["title"], it["link"]))
         log("news: %d new Pixels Post items" % len(new))
+
+    def step_ama_watch(self, day):
+        new = ama_mod.detect(self.store, xf=self.xf, now=clock().astimezone(datetime.timezone.utc).replace(tzinfo=None), log=log)
+        log("ama_watch: %d new AMA/live stream(s)%s; waiting for a transcript: %d" % (len(new), (" (" + "; ".join(new)[:140] + ")") if new else "", len(self.store.amas("waiting"))))
+
+    def ama_reminders(self, day, force=False):
+        n = ama_mod.send_reminders(self.store, self.bot, day, now=clock().astimezone(datetime.timezone.utc).replace(tzinfo=None), force=force)
+        if n:
+            log("ama_remind: reminded about %d AMA(s) waiting for a transcript" % n)
+        return n
 
     def step_x_research(self, day, retry=False):
         if not (self.xf and self.xf.key):
@@ -333,6 +350,18 @@ class Engine:
         elif hm >= LIST_AT and not self.store.step_done(day, "list_sent"):
             self.run_steps(day, False, now)                    # anything missed (a restart): catch up first
             self.send_list(day, late=hm > (LIST_AT[0], LIST_AT[1] + 10))
+        if hm >= ama_mod.REMIND_AT and not self.store.step_done(day, "ama_remind"):
+            try:
+                self.ama_reminders(day)
+                self.store.step(day, "ama_remind", "done")
+            except Exception as err:
+                log("ama_remind failed: %s %s" % (type(err).__name__, str(err)[:120]))
+        if self.bot:
+            for reply in self.intake.flush_quiet():
+                try:
+                    self.bot.send(reply)
+                except telegram.TelegramError as err:
+                    log("could not send: %s" % err)
 
     def poll_once(self, timeout=25):
         """One round of Telegram: read the owner's replies, answer them."""
@@ -340,11 +369,15 @@ class Engine:
             return 0
         offset = int(self.store.get("tg_offset", "0") or 0) or None
         handled = 0
-        for update_id, chat, text in self.bot.updates(offset, timeout):
-            self.store.put("tg_offset", update_id + 1)
-            if chat is None or not text:
+        for msg in self.bot.messages(offset, timeout):
+            self.store.put("tg_offset", msg["update_id"] + 1)
+            if msg["chat"] is None or not (msg["text"] or msg["document"] or msg["photos"]):
                 continue
-            reply = self.approvals.handle(text)
+            reply = self.intake.handle(msg)
+            if reply is None:
+                if not msg["text"]:
+                    continue
+                reply = self.approvals.handle(msg["text"])
             self.bot.send(reply)
             handled += 1
         return handled

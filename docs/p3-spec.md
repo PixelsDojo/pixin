@@ -168,3 +168,17 @@ This is the AMA transcript source in P3a-2. Fallback: Lizzy pastes the transcrip
 4. One link per post. News links go to https://www.pixelsdojo.xyz/news (the site's Pixels Post feed), never straight to Substack.
 5. The checker is a strict fact-checker ("Vimes"): every number, name and date must appear with the same value in the FACTS or the source article (Pixels Post text, game data, wiki); anything else fails. Always a different provider from the writer. Code also checks every number and @handle against the facts.
 Voice guide: xflux's timeline by handle is empty for @pixelsdojo, so the study uses the numeric id (/users/{id}/tweets), then a "from:pixelsdojo" search (at most 3 calls to find a route; the route is remembered). If neither returns posts, Lizzy pastes example posts in Telegram, one per message: "voice: <post text>" (5 or more are enough).
+
+## AMA transcripts (decided 17 Nov)
+- YouTube blocks Railway; Gemini video method is too slow. Lizzy pastes the transcript herself.
+- Pixin detects new AMAs/live streams (Pixels YouTube channel feed and/or @pixels_online posts) and sends a Telegram reminder 24h after the stream: "AMA transcript should be out: paste it". He keeps reminding daily until she pastes it. Then: X thread + wiki draft.
+
+## Articles from Lizzy (asked 17 Nov)
+- Lizzy sends Pixin her text (typed, pasted or a Word .docx) plus pictures (screenshots).
+- Pixin edits it into a Google-friendly wiki article (title, headings, meta description, keywords, internal links, FAQ), keeps her facts and meaning, places her pictures, and creates a wiki draft with the images.
+- He sends a preview link; Lizzy approves; it gets published (until P5: she presses publish in /admin). Plus an X share post for approval.
+
+## Build order for these (17 Nov, approved)
+2a AMA detection + daily reminder + transcript intake (Telegram .txt file, or several messages "transcript: ..." then "transcript done"; a .docx works too). Channel: @pixels_xyz, id UCGWT4IEdvQNO8ttikHiuJLA.
+2b the X thread + wiki draft from a pasted transcript. 2c article intake (text/.docx) -> Google-friendly wiki draft + preview link + X share post. 2d pictures: a minimal image upload endpoint on the wiki door (the site) and an `img` block.
+Method D (Gemini video) is parked: the code stays, off by default.

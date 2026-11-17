@@ -23,6 +23,7 @@ def out(line):
 def job_night_now(eng, day):
     eng.run_steps(day, only_due=False)
     eng.send_list(day)
+    eng.ama_reminders(day, force=True)
     items = eng.store.items_for(day)
     for it in items:
         out("item %s: %s/%s [%s] flags=%d written=%s checked=%s" % (it["number"] or "-", it["slot"], it["kind"], it["status"], len(it["flags"]), it["writer"], it["checker"] or "-"))
@@ -110,6 +111,24 @@ def job_voice_guide(eng, day):
     return 0
 
 
+def job_ama_check(eng, day):
+    """Can this server read the Pixels YouTube channel feed, which videos look like AMAs, and what is waiting for a transcript?"""
+    from night import ama
+    out("YouTube channel id %s; feed %s" % (ama.CHANNEL_ID, ama.FEED_URL))
+    try:
+        vids = ama.youtube_feed()
+        out("the feed was read: %d videos" % len(vids))
+        for v in vids[:8]:
+            out("  - %s | %s | %s | looks like an AMA/live stream: %s" % (v["published"][:16], v["title"][:70], v["vid"], "YES" if ama.looks_like_ama(v["title"]) else "no"))
+    except Exception as err:
+        out("the feed could NOT be read from this server: %s: %s (the night job then uses the @pixels_online posts through xflux)" % (type(err).__name__, str(err)[:160]))
+    new = ama.detect(eng.store, xf=eng.xf, log=out)
+    out("new AMAs added now: %d%s" % (len(new), (" (" + "; ".join(new)[:200] + ")") if new else ""))
+    for r in eng.store.amas():
+        out("AMA %d [%s] %s | stream time (UTC) %s | last reminder %s" % (r["n"], r["status"], r["title"][:70], r["published"], r["reminded"] or "never"))
+    return 0
+
+
 def job_telegram_test(eng, day):
     if not eng.bot:
         out("Telegram is not set up: add PIXIN_TELEGRAM_BOT_TOKEN and PIXIN_TELEGRAM_CHAT_ID to this service.")
@@ -178,7 +197,7 @@ def job_ready_check(eng, day):
     return 0
 
 
-JOBS = {"ready_check": job_ready_check, "night_now": job_night_now, "xflux_test": job_xflux_test, "tracker": job_tracker, "queue": job_queue, "voice_guide": job_voice_guide, "telegram_test": job_telegram_test}
+JOBS = {"ama_check": job_ama_check, "ready_check": job_ready_check, "night_now": job_night_now, "xflux_test": job_xflux_test, "tracker": job_tracker, "queue": job_queue, "voice_guide": job_voice_guide, "telegram_test": job_telegram_test}
 
 
 def main(argv=None):

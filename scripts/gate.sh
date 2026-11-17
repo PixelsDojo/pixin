@@ -617,7 +617,7 @@ echo "-- a value that is not a job runs nothing"
 docker rm -f "$CTN" >/dev/null 2>&1
 start_container "${ALL_KEYS[@]}" "${RO_VARS[@]}" -e PIXIN_RUN_ONCE=format_disk
 wait_health >/dev/null
-check "an unknown PIXIN_RUN_ONCE value is explained in the log and nothing is run" "$(wait_log 'is not a job. Use one of: chain, coverage, night_now, probe, queue, ready_check, telegram_test, tracker, transcript_test, voice_check, voice_check_all, voice_guide, xflux_test' 120)"
+check "an unknown PIXIN_RUN_ONCE value is explained in the log and nothing is run" "$(wait_log 'is not a job. Use one of: ama_check, chain, coverage, night_now, probe, queue, ready_check, telegram_test, tracker, transcript_test, voice_check, voice_check_all, voice_guide, xflux_test' 120)"
 check "...no START line for it" "$(docker logs $CTN 2>&1 | grep -c 'START format_disk' | grep -qx 0 && echo yes || echo no)"
 
 echo "== 18. a tokens-per-minute 429 on the primary model: Hermes falls back to the next model instead of failing the reply"
@@ -837,7 +837,7 @@ sleep 1
 TGB=http://127.0.0.1:8120
 NIGHT_ENV=(-e PIXIN_TELEGRAM_API=$TGB -e PIXIN_TELEGRAM_BOT_TOKEN=123456:TEST-token-abcdef -e PIXIN_TELEGRAM_CHAT_ID=4242
     -e XFLUX_API_KEY=xflux_test_key_0123456789 -e XFLUX_BASE_URL=http://127.0.0.1:8121/api/v1 -e XFLUX_DAILY_CAP=6
-    -e PIXIN_NEWS_FEED_URL=http://127.0.0.1:8122/feed -e PIXIN_RUN_ONCE=night_now)
+    -e PIXIN_NEWS_FEED_URL=http://127.0.0.1:8122/feed -e PIXIN_YT_FEED_URL=http://127.0.0.1:8122/yt -e PIXIN_RUN_ONCE=night_now)
 docker rm -f "$CTN" >/dev/null 2>&1
 start_container "${ALL_KEYS[@]}" "${RO_VARS[@]}" "${NIGHT_ENV[@]}"
 wait_health >/dev/null
@@ -883,6 +883,13 @@ TR=$(docker exec -u hermes -e PIXIN_RUN_ONCE= $CTN /opt/hermes/.venv/bin/python 
 echo "  INFO  tracker: $(echo "$TR" | tr '\n' '/' | cut -c1-400)"
 check "the tracker shows the seeded 11 Nov AMA and the approved/edited statuses" "$(echo "$TR" | grep -q 'AMA recap 11 Nov 2026' && echo "$TR" | grep -qi 'approved' && echo yes || echo no)"
 check "the queue backup file exists in the WebUI workspace (Markdown)" "$(docker exec $CTN sh -c 'ls /opt/data/workspace/pixin-queue/*.md >/dev/null 2>&1 && echo yes || echo no')"
+check "an AMA on the YouTube channel feed is found at night, and the owner gets 'AMA transcript should be out: paste it'" "$(echo "$TGS" | python3 -c '
+import json, sys
+st = json.load(sys.stdin)
+print("yes" if any(m["text"].startswith("AMA transcript should be out: paste it.") and "gate test" in m["text"] for m in st["sent"]) else "no")')"
+curl -s -X POST --data-urlencode "chat=4242" --data-urlencode "name=ama.txt" --data-urlencode "content=$(python3 -c 'print("Luke: welcome to the gate AMA. " + "Heidi: an answer about farming and land. " * 12)')" $TGB/_inject_doc >/dev/null
+for i in $(seq 1 45); do curl -s $TGB/_state | grep -q 'Got the transcript' && break; sleep 2; done
+check "a transcript sent as a .txt file in Telegram is received and saved for that AMA" "$(curl -s $TGB/_state | grep -q 'Got the transcript for' && curl -s $TGB/_state | grep -q 'gate test' && echo yes || echo no)"
 XS=$(curl -s http://127.0.0.1:8121/_state)
 check "xflux was only read (GET) and the hard cap of 6 calls was not passed" "$(echo "$XS" | python3 -c '
 import json, sys

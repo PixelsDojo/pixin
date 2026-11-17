@@ -1,0 +1,157 @@
+"""P3a-2a: AMA detection (YouTube channel feed, xflux fallback), the 24-hour reminder that repeats daily, and the transcript intake in Telegram (files and messages)."""
+import contextlib
+import datetime
+import io
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "pixin"))
+import night_fakes as nf  # noqa: E402
+import test_night as T  # noqa: E402
+from night import ama, docx, intake, runner  # noqa: E402
+
+NOW = datetime.datetime(2026, 11, 17, 8, 0, 0)          # UTC
+YT_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns="http://www.w3.org/2005/Atom">
+ <entry><id>yt:video:AAA11111111</id><yt:videoId>AAA11111111</yt:videoId><title>Pixels AMA with the team - November</title>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=AAA11111111"/><published>2026-11-15T15:00:00+00:00</published></entry>
+ <entry><id>yt:video:BBB22222222</id><yt:videoId>BBB22222222</yt:videoId><title>Farming trailer</title>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=BBB22222222"/><published>2026-11-16T15:00:00+00:00</published></entry>
+ <entry><id>yt:video:CCC33333333</id><yt:videoId>CCC33333333</yt:videoId><title>Pixels AMA - old one</title>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=CCC33333333"/><published>2026-09-01T15:00:00+00:00</published></entry>
+ <entry><id>yt:video:DDD44444444</id><yt:videoId>DDD44444444</yt:videoId><title>Live stream tomorrow</title>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=DDD44444444"/><published>2026-11-18T15:00:00+00:00</published></entry>
+</feed>"""
+LONG = "Luke: welcome everyone to the AMA. " + "Heidi: here is another answer about farming and land. " * 12
+
+
+class DetectTests(T.Env):
+    def test_only_recent_ama_or_live_videos_are_added_once(self):
+        new = ama.detect(self.store, feed_fn=lambda: ama.parse_youtube_feed(YT_XML), now=NOW, log=lambda m: None)
+        self.assertEqual(new, ["Pixels AMA with the team - November"])                   # not the trailer, not the old one, not one in the future
+        self.assertEqual(ama.detect(self.store, feed_fn=lambda: ama.parse_youtube_feed(YT_XML), now=NOW, log=lambda m: None), [])
+        row = self.store.amas("waiting")[0]
+        self.assertEqual((row["vid"], row["published"]), ("AAA11111111", "2026-11-15 15:00:00"))
+
+    def test_the_feed_that_cannot_be_read_falls_back_to_one_xflux_search_a_day(self):
+        def boom():
+            raise OSError("blocked")
+        logs = []
+        xf = self.xf()
+        xf.search = lambda q, cursor=None: ([{"id": "9", "text": "Join our community AMA live tomorrow with the team and answer your questions", "created_at": "2026-11-15T15:00:00Z",
+                                              "url": "https://twitter.com/pixels_online/status/9", "likes": 1}], None, {})
+        new = ama.detect(self.store, feed_fn=boom, xf=xf, now=NOW, log=logs.append)
+        self.assertEqual(len(new), 1)
+        self.assertTrue(any("could not be read" in l for l in logs))
+        self.assertEqual(self.store.amas()[0]["source"], "x")
+        xf.search = lambda *a, **k: (_ for _ in ()).throw(AssertionError("a second search on the same day"))
+        ama.detect(self.store, feed_fn=boom, xf=xf, now=NOW, log=lambda m: None)         # same day: no second call
+
+    def test_an_ama_the_ledger_already_covers_is_not_chased(self):
+        self.store.seed()
+        cov = self.store.all("SELECT topic FROM ledger WHERE topic LIKE '%AMA%'")
+        self.assertTrue(cov)
+        xml = YT_XML.replace("Pixels AMA with the team - November", cov[0]["topic"])
+        self.assertEqual(ama.detect(self.store, feed_fn=lambda: ama.parse_youtube_feed(xml), now=NOW, log=lambda m: None), [])
+
+
+class ReminderTests(T.Env):
+    def test_the_reminder_comes_24_hours_after_the_stream_and_then_every_day_until_the_transcript_is_here(self):
+        ama.detect(self.store, feed_fn=lambda: ama.parse_youtube_feed(YT_XML), now=NOW, log=lambda m: None)       # stream: 15 Nov 15:00 UTC
+        bot = self.bot()
+        early = datetime.datetime(2026, 11, 16, 14, 0)
+        self.assertEqual(ama.send_reminders(self.store, bot, "2026-11-16", now=early), 0)                       # 23 hours: too early
+        self.assertEqual(ama.send_reminders(self.store, bot, "2026-11-16", now=datetime.datetime(2026, 11, 16, 15, 1)), 1)
+        self.assertEqual(ama.send_reminders(self.store, bot, "2026-11-16", now=datetime.datetime(2026, 11, 16, 16, 0)), 0)  # once a day
+        self.assertEqual(ama.send_reminders(self.store, bot, "2026-11-17", now=NOW), 1)                         # next day: again
+        sent = [m["text"] for m in self.tg["sent_fn"]()] if "sent_fn" in self.tg else [m["text"] for m in self.tg["sent"]]
+        self.assertTrue(all(t.startswith("AMA transcript should be out: paste it.") for t in sent) and len(sent) == 2, sent)
+        self.assertIn("Pixels AMA with the team - November", sent[0])
+        n = self.store.amas()[0]["n"]
+        self.store.set_ama(n, status="skipped")
+        self.assertEqual(ama.send_reminders(self.store, bot, "2026-11-18", now=NOW + datetime.timedelta(days=1)), 0)   # skipped / pasted: no more
+
+
+class IntakeTests(T.Env):
+    def setUp(self):
+        super().setUp()
+        ama.detect(self.store, feed_fn=lambda: ama.parse_youtube_feed(YT_XML), now=NOW, log=lambda m: None)
+        self.t = [1000.0]
+        self.bot_ = self.bot()
+        self.logs = []
+        self.it = intake.Intake(self.store, self.bot_, log=self.logs.append, now_fn=lambda: self.t[0])
+
+    def msg(self, text="", document=None, caption=""):
+        return {"update_id": 1, "chat": nf.TG_CHAT, "text": text, "caption": caption, "document": document, "photos": []}
+
+    def doc(self, name, content, caption="", hex=False):
+        self.tg["inject_doc"](nf.TG_CHAT, name, content, caption, hex)
+        upd = self.bot_.messages(None, 1)[-1]
+        return upd
+
+    def test_a_txt_file_is_the_whole_transcript(self):
+        m = self.doc("ama.txt", LONG)
+        reply = self.it.handle(m)
+        self.assertIn("Got the transcript", reply)
+        row = self.store.amas()[0]
+        self.assertEqual(row["status"], "got")
+        self.assertEqual(self.store.transcript(row["transcript_id"])["text"], LONG.strip())
+
+    def test_several_messages_are_joined_in_order_and_finish_on_done_or_after_ten_quiet_minutes(self):
+        cut = LONG.rfind(" ", 0, 300)                                         # a long paste is cut by the app between words
+        self.assertIn("Piece 1 saved", self.it.handle(self.msg("transcript: " + LONG[:cut])))
+        self.assertIn("Piece 2 saved", self.it.handle(self.msg("transcript: " + LONG[cut:])))
+        self.assertEqual(self.store.amas()[0]["status"], "waiting")
+        reply = self.it.handle(self.msg("transcript done"))
+        self.assertIn("2 pieces", reply)
+        self.assertEqual(" ".join(self.store.transcript(self.store.amas()[0]["transcript_id"])["text"].split()), " ".join(LONG.split()))
+        # the quiet-time route
+        self.store.add_ama("manual:2", "Second AMA", "", "", "manual")
+        n2 = self.store.amas("waiting")[0]["n"]
+        self.it.handle(self.msg("transcript %d: %s" % (n2, LONG)))
+        self.assertEqual(self.it.flush_quiet(), [])
+        self.t[0] += 601
+        out = self.it.flush_quiet()
+        self.assertEqual(len(out), 1)
+        self.assertIn("Got the transcript", out[0])
+
+    def test_with_two_ama_waiting_it_asks_which_one(self):
+        self.store.add_ama("manual:2", "Second AMA", "", "", "manual")
+        self.assertIn("Say which one", self.it.handle(self.msg("transcript: " + LONG)))
+        self.assertIn("1.", self.it.handle(self.msg("ama list")))
+        self.assertIn("Got the transcript", self.it.handle(self.doc("x.txt", LONG, caption="transcript 2")))
+        self.assertEqual(self.store.ama(2)["status"], "got")
+
+    def test_a_word_document_is_read(self):
+        import io as _io
+        import zipfile
+        buf = _io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            body = "".join('<w:p><w:r><w:t>%s</w:t></w:r></w:p>' % line for line in (LONG[:150], LONG[150:300], LONG[300:]))
+            z.writestr("word/document.xml", '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>%s</w:body></w:document>' % body)
+        self.assertIn("welcome everyone", docx.to_text(buf.getvalue()))
+        reply = self.it.handle(self.doc("ama.docx", buf.getvalue().hex(), hex=True))
+        self.assertIn("Got the transcript", reply)
+
+    def test_too_short_and_skip_and_unrelated_messages(self):
+        self.assertIn("too short", self.it.handle(self.msg("transcript: tiny")) and self.it.handle(self.msg("transcript done")))
+        self.assertIsNone(self.it.handle(self.msg("yes 1")))                       # approval commands are not taken
+        self.assertIn("no more reminders", self.it.handle(self.msg("ama skip 1")))
+        self.assertEqual(self.store.amas()[0]["status"], "skipped")
+
+    def test_the_engine_routes_files_and_messages_and_still_answers_approval_commands(self):
+        eng = self.engine()
+        eng.xf = None
+        self.tg["inject"](nf.TG_CHAT, "list")
+        self.tg["inject_doc"](nf.TG_CHAT, "ama.txt", LONG, "")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(eng.poll_once(timeout=1), 2)
+        sent = [m["text"] for m in self.tg["sent"]]
+        self.assertTrue(any("Got the transcript" in s for s in sent), sent)
+        self.assertEqual(self.store.amas()[0]["status"], "got")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -17,7 +17,7 @@ def _serve(handler_cls, port=0):
 
 def fake_telegram(port=0):
     """sendMessage/getUpdates/getMe. state['sent'] = texts sent; inject(chat, text) queues an update the bot will read; state['bad_calls'] counts wrong-token calls."""
-    state = {"sent": [], "queue": [], "next_id": 100, "calls": [], "bad_calls": 0}
+    state = {"sent": [], "queue": [], "next_id": 100, "calls": [], "bad_calls": 0, "files": {}}
     lock = threading.Lock()
 
     class H(BaseHTTPRequestHandler):
@@ -36,9 +36,29 @@ def fake_telegram(port=0):
             if self.path.startswith("/_state"):
                 with lock:
                     return self._json({"sent": state["sent"], "calls": state["calls"], "bad_calls": state["bad_calls"]})
+            if self.path.startswith("/file/bot" + TG_TOKEN + "/"):
+                data = state["files"].get(self.path.rsplit("/", 1)[-1])
+                if data is None:
+                    return self._json({"ok": False}, 404)
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                return self.wfile.write(data)
             self._json({"ok": False}, 404)
 
         def do_POST(self):
+            if self.path.startswith("/_inject_doc"):
+                n = int(self.headers.get("Content-Length") or 0)
+                q = urllib.parse.parse_qs(self.rfile.read(n).decode())
+                with lock:
+                    state["next_id"] += 1
+                    fid = "file%d" % state["next_id"]
+                    state["files"][fid] = q["content"][0].encode("utf-8") if q.get("hex") is None else bytes.fromhex(q["content"][0])
+                    msg = {"chat": {"id": int(q["chat"][0])}, "document": {"file_id": fid, "file_name": q["name"][0], "file_size": len(state["files"][fid])}}
+                    if q.get("caption"):
+                        msg["caption"] = q["caption"][0]
+                    state["queue"].append({"update_id": state["next_id"], "message": msg})
+                return self._json({"ok": True})
             if self.path.startswith("/_inject"):
                 n = int(self.headers.get("Content-Length") or 0)
                 q = urllib.parse.parse_qs(self.rfile.read(n).decode())
@@ -60,6 +80,11 @@ def fake_telegram(port=0):
                 with lock:
                     state["sent"].append({"chat": form.get("chat_id", [""])[0], "text": form.get("text", [""])[0]})
                 return self._json({"ok": True, "result": {"message_id": 1}})
+            if method == "getFile":
+                fid = form.get("file_id", [""])[0]
+                if fid not in state["files"]:
+                    return self._json({"ok": False, "description": "file not found"}, 400)
+                return self._json({"ok": True, "result": {"file_id": fid, "file_path": fid, "file_size": len(state["files"][fid])}})
             if method == "getUpdates":
                 off = int(form.get("offset", ["0"])[0] or 0)
                 with lock:
@@ -71,7 +96,18 @@ def fake_telegram(port=0):
     state["url"] = "http://127.0.0.1:%d" % srv.server_port
     state["srv"] = srv
     state["inject"] = lambda chat, text: _inject(state["url"], chat, text)
+    state["inject_doc"] = lambda chat, name, content, caption="", hex=False: _inject_doc(state["url"], chat, name, content, caption, hex)
     return state
+
+
+def _inject_doc(url, chat, name, content, caption="", hex=False):
+    import urllib.request
+    form = {"chat": chat, "name": name, "content": content}
+    if caption:
+        form["caption"] = caption
+    if hex:
+        form["hex"] = "1"
+    urllib.request.urlopen(urllib.request.Request(url + "/_inject_doc", data=urllib.parse.urlencode(form).encode(), method="POST"), timeout=10).read()
 
 
 def _inject(url, chat, text):
@@ -162,6 +198,19 @@ def fake_feed(port=0, items=None):
 
         def do_GET(self):
             state["hits"] += 1
+            if self.path.startswith("/yt"):                       # the Pixels YouTube channel feed: an AMA 3 days ago, a trailer
+                import datetime as _d
+                t3 = (_d.datetime.utcnow() - _d.timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+                t1 = (_d.datetime.utcnow() - _d.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+                body = ('<?xml version="1.0"?><feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns="http://www.w3.org/2005/Atom">'
+                        '<entry><yt:videoId>GATEAMA0001</yt:videoId><title>Pixels AMA with the team - gate test</title><link rel="alternate" href="https://www.youtube.com/watch?v=GATEAMA0001"/>'
+                        '<published>%s</published></entry><entry><yt:videoId>GATETRL0002</yt:videoId><title>Farming trailer</title><link rel="alternate" href="https://www.youtube.com/watch?v=GATETRL0002"/>'
+                        '<published>%s</published></entry></feed>' % (t3, t1)).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/atom+xml")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                return self.wfile.write(body)
             body = ('<?xml version="1.0"?><rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Pixels Post</title>' + "".join(
                 "<item><title>%s</title><link>%s</link><guid>%s</guid><pubDate>%s</pubDate><content:encoded><![CDATA[%s]]></content:encoded></item>" % (t, l, l, d, c)
                 for t, l, d, c in state["items"]) + "</channel></rss>").encode()

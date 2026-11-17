@@ -38,6 +38,13 @@ CREATE TABLE IF NOT EXISTS runs (day TEXT NOT NULL, step TEXT NOT NULL, status T
 CREATE TABLE IF NOT EXISTS counters (day TEXT NOT NULL, name TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, name));
 CREATE TABLE IF NOT EXISTS too_basic (
   id INTEGER PRIMARY KEY AUTOINCREMENT, term TEXT NOT NULL, term_key TEXT NOT NULL UNIQUE, note TEXT, added TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS amas (
+  n INTEGER PRIMARY KEY AUTOINCREMENT, vid TEXT NOT NULL UNIQUE, title TEXT NOT NULL, link TEXT, published TEXT, source TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'waiting', reminded TEXT, detected TEXT NOT NULL, transcript_id INTEGER);
+CREATE TABLE IF NOT EXISTS transcripts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ama_n INTEGER NOT NULL, text TEXT NOT NULL, chars INTEGER NOT NULL, parts INTEGER NOT NULL, via TEXT, got TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS intake (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, ref TEXT NOT NULL, text TEXT NOT NULL, via TEXT, ts REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS seen (source TEXT NOT NULL, key TEXT NOT NULL, first_seen TEXT NOT NULL, PRIMARY KEY (source, key));
 """
 
@@ -262,6 +269,46 @@ class Store:
         self.exec("INSERT INTO runs (day, step, status, detail, started, finished) VALUES (?, ?, ?, ?, ?, ?) "
                   "ON CONFLICT(day, step) DO UPDATE SET status = excluded.status, detail = excluded.detail, finished = excluded.finished",
                   (day, step, status, detail[:500], t, t))
+
+    # ---- AMAs / live streams waiting for a transcript, the transcripts, and the pieces being collected ----
+    def add_ama(self, vid, title, link, published, source, now=None):
+        if self.one("SELECT n FROM amas WHERE vid = ?", (vid,)):
+            return None
+        return self.exec("INSERT INTO amas (vid, title, link, published, source, detected) VALUES (?, ?, ?, ?, ?, ?)", (vid, title[:200], link or "", published or "", source, now_iso(now)))
+
+    def amas(self, status=None):
+        sql, params = "SELECT * FROM amas", ()
+        if status:
+            sql, params = sql + " WHERE status = ?", (status,)
+        return self.all(sql + " ORDER BY n", params)
+
+    def ama(self, n):
+        return self.one("SELECT * FROM amas WHERE n = ?", (int(n),))
+
+    def set_ama(self, n, **fields):
+        for k, v in fields.items():
+            self.exec("UPDATE amas SET %s = ? WHERE n = ?" % k, (v, int(n)))
+
+    def add_transcript(self, ama_n, text, parts=1, via="", now=None):
+        tid = self.exec("INSERT INTO transcripts (ama_n, text, chars, parts, via, got) VALUES (?, ?, ?, ?, ?, ?)", (int(ama_n), text, len(text), parts, via, now_iso(now)))
+        self.set_ama(ama_n, status="got", transcript_id=tid)
+        return tid
+
+    def transcript(self, tid):
+        return self.one("SELECT * FROM transcripts WHERE id = ?", (int(tid),))
+
+    def add_chunk(self, kind, ref, text, via="text", ts=None):
+        self.exec("INSERT INTO intake (kind, ref, text, via, ts) VALUES (?, ?, ?, ?, ?)", (kind, str(ref), text, via, ts if ts is not None else time.time()))
+
+    def chunks(self, kind, ref):
+        return self.all("SELECT * FROM intake WHERE kind = ? AND ref = ? ORDER BY id", (kind, str(ref)))
+
+    def open_chunk_refs(self, kind):
+        """[(ref, time of the last piece)] for every collection that has pieces waiting."""
+        return [(r["ref"], r["t"]) for r in self.all("SELECT ref, MAX(ts) AS t FROM intake WHERE kind = ? GROUP BY ref", (kind,))]
+
+    def clear_chunks(self, kind, ref):
+        self.exec("DELETE FROM intake WHERE kind = ? AND ref = ?", (kind, str(ref)))
 
     # ---- feed items already seen ----
     def seen(self, source, key):

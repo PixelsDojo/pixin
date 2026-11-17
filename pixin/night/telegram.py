@@ -8,6 +8,7 @@ import urllib.parse
 import urllib.request
 
 API = os.environ.get("PIXIN_TELEGRAM_API", "https://api.telegram.org").rstrip("/")
+MAX_FILE = 20 * 1024 * 1024      # what a bot may download
 LIMIT = 3900            # Telegram's message limit is 4096 characters
 
 
@@ -57,8 +58,9 @@ class Bot:
             self._call("sendMessage", {"chat_id": self.chat_id, "text": p.rstrip("\n"), "disable_web_page_preview": "true"})
         return len(parts)
 
-    def updates(self, offset=None, timeout=25):
-        """New messages as [(update_id, chat_id, text)]. Everything from another chat is skipped and counted in self.ignored."""
+    def messages(self, offset=None, timeout=25):
+        """New messages from the owner's chat as dicts: {update_id, chat (None for a stranger), text, caption, document, photos}. A stranger's message has no content
+        and is only counted in self.ignored. document: {file_id, name, size, mime} or None; photos: [{file_id, size}] (the largest size of each photo)."""
         res = self._call("getUpdates", {"offset": offset, "timeout": timeout, "allowed_updates": json.dumps(["message"])}, timeout=timeout + 15) or []
         out = []
         self.ignored = getattr(self, "ignored", 0)
@@ -67,10 +69,36 @@ class Bot:
             chat = str((msg.get("chat") or {}).get("id", ""))
             if chat != self.chat_id:
                 self.ignored += 1
-                out.append((u["update_id"], None, None))
+                out.append({"update_id": u["update_id"], "chat": None, "text": "", "caption": "", "document": None, "photos": []})
                 continue
-            out.append((u["update_id"], chat, msg.get("text") or ""))
+            doc = msg.get("document")
+            photo = msg.get("photo") or []
+            out.append({"update_id": u["update_id"], "chat": chat, "text": msg.get("text") or "", "caption": msg.get("caption") or "",
+                        "document": {"file_id": doc["file_id"], "name": doc.get("file_name") or "", "size": int(doc.get("file_size") or 0), "mime": doc.get("mime_type") or ""} if doc else None,
+                        "photos": [{"file_id": max(photo, key=lambda x: x.get("file_size") or 0)["file_id"], "size": int(max(photo, key=lambda x: x.get("file_size") or 0).get("file_size") or 0)}] if photo else []})
         return out
+
+    def updates(self, offset=None, timeout=25):
+        """New messages as [(update_id, chat_id, text)]. Everything from another chat is skipped and counted in self.ignored."""
+        return [(m["update_id"], m["chat"], m["text"]) for m in self.messages(offset, timeout)]
+
+    def download(self, file_id, max_bytes=MAX_FILE):
+        """The bytes of a file the owner sent (bots may download up to 20 MB). Raises TelegramError with a plain reason."""
+        info = self._call("getFile", {"file_id": file_id}) or {}
+        path = info.get("file_path")
+        if not path:
+            raise TelegramError("Telegram gave no file path (the file may be over the 20 MB bot limit)")
+        if int(info.get("file_size") or 0) > max_bytes:
+            raise TelegramError("the file is larger than %d MB" % (max_bytes // (1024 * 1024)))
+        req = urllib.request.Request("%s/file/bot%s/%s" % (API, self.token, path))
+        try:
+            with self._open(req, timeout=60) as resp:
+                data = resp.read(max_bytes + 1)
+        except (urllib.error.URLError, OSError) as err:
+            raise TelegramError("the file could not be downloaded (%s)" % type(err).__name__)
+        if len(data) > max_bytes:
+            raise TelegramError("the file is larger than %d MB" % (max_bytes // (1024 * 1024)))
+        return data
 
 
 COMMAND = re.compile(r"^\s*(yes|y|no|n|edit|show|note|basic|giveaway|voice|list|status|help)\b\s*(.*)$", re.I | re.S)
