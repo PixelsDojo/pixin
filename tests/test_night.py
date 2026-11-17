@@ -1009,17 +1009,16 @@ class ReadyFileTests(Env):
         self.store.number_items(self.DAY)
         self.assertEqual(a.handle("yes 1").split("\n\n")[0], "Ready to post: 1 item in the WebUI")
 
-    def test_the_file_is_also_placed_in_every_workspace_the_webui_knows(self):
+    def test_the_file_is_written_only_to_the_one_workspace(self):
         state, other = os.path.join(self.tmp, "webui"), os.path.join(self.tmp, "ws-other")
         os.makedirs(state)
         os.makedirs(other)
         with open(os.path.join(state, "workspaces.json"), "w") as fh:
-            json.dump([{"path": other, "name": "Other"}, {"path": os.path.join(self.tmp, "gone"), "name": "Gone"}], fh)
+            json.dump([{"path": other, "name": "Other"}], fh)
         os.environ["HERMES_WEBUI_STATE_DIR"] = state
         path = ready.write(self.store)
         self.assertTrue(os.path.exists(path))
-        self.assertTrue(os.path.exists(os.path.join(other, "Ready to post.md")))
-        self.assertFalse(os.path.exists(os.path.join(self.tmp, "gone")))                           # a folder that does not exist is never created
+        self.assertFalse(os.path.exists(os.path.join(other, "Ready to post.md")))                   # no copies elsewhere
 
     def test_ready_check_reports_path_owner_permissions_and_the_webui_workspaces(self):
         state, other = os.path.join(self.tmp, "webui"), os.path.join(self.tmp, "ws-other")
@@ -1039,7 +1038,7 @@ class ReadyFileTests(Env):
         self.assertIn("file %s: exists=yes owner=" % ready.FILE, out)
         self.assertIn("mode=", out)
         self.assertIn("workspace folders the WebUI knows", out)
-        self.assertIn("%s: folder exists=True, has the file=True" % other, out)
+        self.assertIn("%s: folder exists=True, has the file=False" % other, out)
 
 
 class ReadyAndBasicTests(Env):

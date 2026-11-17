@@ -56,7 +56,7 @@ def _webui_state_dirs():
 def webui_workspaces():
     """Every workspace folder the WebUI knows: its default (environment), its saved list (workspaces.json), its last-used one (last_workspace.txt) and the
     default in settings.json. -> [(path, where it was found)]. The WebUI's file panel shows the workspace of the open chat, which can be a saved one that is
-    not the default, so the file is also placed in those."""
+    not the default (used by the ready_check job to report; the file is written only to FILE)."""
     found = []
     d = os.environ.get("HERMES_WEBUI_DEFAULT_WORKSPACE")
     if d:
@@ -90,8 +90,7 @@ def webui_workspaces():
 
 
 def write(store, path=None):
-    """Writes the file; returns its path. Raises OSError if it cannot be written (the caller says so). The same file is also written into the other workspace
-    folders the WebUI knows (only folders that already exist and can be written; a failure there never matters)."""
+    """Writes the file; returns its path. Raises OSError if it cannot be written (the caller says so)."""
     path = path or FILE
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     text = render(store)
@@ -99,15 +98,4 @@ def write(store, path=None):
     with open(tmp, "w", encoding="utf-8") as fh:
         fh.write(text)
     os.replace(tmp, path)
-    if path == FILE:
-        for folder, _ in webui_workspaces():
-            target = os.path.join(folder, os.path.basename(path))
-            if os.path.realpath(target) == os.path.realpath(path) or not os.path.isdir(folder):
-                continue
-            try:
-                with open(target + ".tmp", "w", encoding="utf-8") as fh:
-                    fh.write(text)
-                os.replace(target + ".tmp", target)
-            except OSError:
-                pass
     return path

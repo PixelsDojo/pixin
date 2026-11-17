@@ -178,4 +178,4 @@ Pixin stops at `PIXIN_TRANSCRIBE_DAILY_SECONDS` (default 7 hours), counted in `/
 
 A busy Gemini model (HTTP 503/500/429) is asked once more after ~30 s, then the next model in the list is used; if every model is busy the job reports "try again later" and the night check tries again the next night.
 
-`PIXIN_RUN_ONCE=ready_check` shows why the WebUI file area may look empty: the path of `Ready to post.md`, whether it exists, its owner and permissions, and the workspace folders the WebUI itself knows (the file is also copied into those). Until confirmed, every approved post's final text is also sent to Telegram (`PIXIN_SEND_FINAL_TEXT=no` turns that off).
+`PIXIN_RUN_ONCE=ready_check` shows why the WebUI file area may look empty: the path of `Ready to post.md`, whether it exists, its owner and permissions, and the workspace folders the WebUI itself knows. Until confirmed, every approved post's final text is also sent to Telegram (`PIXIN_SEND_FINAL_TEXT=no` turns that off).
