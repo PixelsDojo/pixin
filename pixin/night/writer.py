@@ -7,6 +7,10 @@ import re
 
 from . import llm, rules
 
+class Dropped(Exception):
+    """The draft still failed the checks after two automatic rewrites (or no second provider could check it): the owner gets one line instead of a post."""
+
+
 class TooBasic(Exception):
     """The facts (or the draft) are beginner material: daily posts are for mid to advanced players, so nothing is sent to the owner."""
 
@@ -52,64 +56,64 @@ def parse_check(text):
 
 
 def ai_check(text, facts, writer_provider):
-    prompt = ("TASK: CHECK\nYou check a draft post before it reaches the owner. Compare it with FACTS and the rules. Reply with JSON only: "
-              '{"ok": true or false, "basic": true or false, "problems": ["..."]}. ok is false if the draft states anything not in FACTS, predicts a price, gives buy/sell advice, '
-              "treats a rumour as news, explains an exploit, or breaks the voice (hype, filler). basic is true (and ok is false) if the draft is beginner material every "
+    """The strict fact-checker (always a DIFFERENT provider than the writer; if none is available this raises LLMUnavailable)."""
+    prompt = ("TASK: CHECK\nYou are a strict fact-checker ('Vimes'). You check a draft post before it reaches the owner. Go through the DRAFT and list every number, name, date, "
+              "item, place and claim in it. EACH must appear with the SAME value in FACTS (the source article, game data or wiki text below). Anything that is not in FACTS, or is "
+              "different (a changed number, a rounded number, another date, an invented name or feature), makes ok false: name it in problems. Also ok is false if the draft predicts a "
+              "price, gives buy/sell advice, treats a rumour as news, explains an exploit, or breaks the voice (hype, filler). Do NOT judge length or links: code checks those. "
+              'Reply with JSON only: {"ok": true or false, "basic": true or false, "problems": ["..."]}. basic is true (and ok is false) if the draft is beginner material every '
               "player already knows (where to get Clayum, starter resources, first-day tasks, basic controls) instead of strategy, efficiency, hidden mechanics, "
-              "numbers from the game data, or what is new or changed: the audience is mid to advanced players.\n\nFACTS:\n%s\n\nDRAFT:\n%s" % (facts[:3000], text))
-    res = llm.complete(rules.RULES, prompt, avoid=writer_provider, max_tokens=300, temperature=0.0)
+              "numbers from the game data, or what is new or changed: the audience is mid to advanced players.\n\nFACTS:\n%s\n\nDRAFT:\n%s" % (facts[:CHECK_FACTS], text))
+    res = llm.complete(rules.RULES, prompt, avoid=writer_provider, max_tokens=500, temperature=0.0, strict=True)
     out = parse_check(res["text"])
     out["checker"] = "%s/%s" % (res["provider"], res["model"])
-    out["same_provider"] = res["same_provider"]
+    out["same_provider"] = False
     return out
 
 
+CHECK_FACTS = 6000          # the checker sees AT LEAST everything the writer saw (the writer gets 3500)
+MAX_REWRITES = 2
+
+
 def make(slot, instruction, facts, needs_tag=True, platform="X", log=None, basic_terms=None):
-    """-> {"text", "writer", "checker", "flags": [..]}. Writes, applies the code checks, rewrites once if needed, then the AI check (other provider),
-    and rewrites once more if that found something."""
+    """-> {"text", "writer", "checker", "flags": [..]}. Writes, fixes the mechanical things in code (links, thread split, the @ rule), then checks with code rules, the
+    number/handle check against the facts, and the strict fact-checker on ANOTHER provider. Any problem: rewrite (at most 2 rewrites). Still failing:
+    raise Dropped(reason). Beginner material raises TooBasic."""
     log = log or (lambda m: None)
     system = system_prompt()
     res = llm.complete(system, write_prompt(slot, instruction, facts), max_tokens=500, log=log)
-    if rules.TOO_BASIC_REPLY.match(res["text"] or ""):
-        raise TooBasic("the writer says the facts are only beginner basics")
-    text, writer = rules.clean(res["text"]), res["provider"]
-    wlabel = "%s/%s" % (res["provider"], res["model"])
-    problems = rules.rule_check(text, platform, needs_tag, basic_terms)
-    for _ in range(2):
-        if not problems:
-            break
-        fix = write_prompt(slot, instruction, facts, "FIX THESE PROBLEMS from your last draft: " + "; ".join(problems) + "\nYour last draft was:\n" + text + "\n\n")
-        res = llm.complete(system, fix, max_tokens=500, log=log)
+    last = ""
+    for attempt in range(MAX_REWRITES + 1):
         if rules.TOO_BASIC_REPLY.match(res["text"] or ""):
             raise TooBasic("the writer says the facts are only beginner basics")
-        text, writer = rules.clean(res["text"]), res["provider"]
-        wlabel = "%s/%s" % (res["provider"], res["model"])
-        problems = rules.rule_check(text, platform, needs_tag, basic_terms)
-    if any(p.startswith("too basic") for p in problems):
-        raise TooBasic(problems[0])                         # still about a never-post topic after two rewrites
-    checked = {"ok": False, "problems": ["not checked by a second model"], "checker": "", "same_provider": False}
-    try:
-        checked = ai_check(text, facts, writer)
-        if not checked["ok"] and checked.get("readable"):
-            fix = write_prompt(slot, instruction, facts, "A CHECKER found: " + "; ".join(checked["problems"]) + "\nYour last draft was:\n" + text + "\n\n")
-            res = llm.complete(system, fix, max_tokens=500, log=log)
-            if rules.TOO_BASIC_REPLY.match(res["text"] or ""):
-                raise TooBasic("the writer says the facts are only beginner basics")
-            text, writer = rules.clean(res["text"]), res["provider"]
-            wlabel = "%s/%s" % (res["provider"], res["model"])
-            problems = rules.rule_check(text, platform, needs_tag, basic_terms)
-            checked = ai_check(text, facts, writer)
-    except llm.LLMUnavailable as err:
-        checked = {"ok": False, "problems": ["no second model could check this draft (%s)" % str(err)[:120]], "checker": "", "same_provider": False}
-    if checked.get("basic") or any(p.startswith("too basic") for p in problems):
-        raise TooBasic("; ".join(checked.get("problems") or problems)[:200])        # the checker rejects beginner basics: the owner never sees it
-    flags = list(problems)
-    if not checked["ok"]:
-        flags += ["checker: " + p for p in checked["problems"]]
-    if checked.get("same_provider"):
-        flags.append("checked by the same provider as the writer (no other model was available)")
-    flags += rules.human_flags(text)
-    return {"text": text, "writer": wlabel, "checker": checked.get("checker", ""), "flags": flags}
+        text = rules.normalize(rules.clean(res["text"]), platform, needs_tag)
+        wlabel, writer = "%s/%s" % (res["provider"], res["model"]), res["provider"]
+        problems = rules.rule_check(text, platform, needs_tag, basic_terms) + rules.unsupported_facts(text, facts)
+        if any(p.startswith("too basic") for p in problems):
+            raise TooBasic(problems[0])
+        checked = None
+        if not problems:
+            try:
+                checked = ai_check(text, facts, writer)
+                if not checked["readable"]:
+                    checked = ai_check(text, facts, writer)                              # an unreadable answer: ask once more
+            except llm.LLMUnavailable as err:
+                raise Dropped("no other provider could fact-check it (%s)" % str(err)[:120])
+            if checked.get("basic"):
+                raise TooBasic("; ".join(checked["problems"])[:200])
+            if not checked["readable"]:
+                raise Dropped("the fact-checker's answer could not be read")
+            if not checked["ok"]:
+                problems = ["fact-checker: " + p for p in checked["problems"]] or ["fact-checker: failed without saying why"]
+        if not problems:
+            return {"text": text, "writer": wlabel, "checker": checked["checker"], "flags": rules.human_flags(text)}
+        last = "; ".join(problems)[:240]
+        log("draft %d failed (%s)%s" % (attempt + 1, last[:160], "; rewriting" if attempt < MAX_REWRITES else "; dropped"))
+        if attempt == MAX_REWRITES:
+            break
+        fix = write_prompt(slot, instruction, facts, "FIX THESE PROBLEMS from your last draft: " + "; ".join(problems) + "\nWrite the post again using ONLY the facts. Your last draft was:\n" + text + "\n\n")
+        res = llm.complete(system, fix, max_tokens=500, log=log)
+    raise Dropped(last)
 
 
 def edit(original, instruction, facts="", log=None, basic_terms=None):
@@ -118,6 +122,6 @@ def edit(original, instruction, facts="", log=None, basic_terms=None):
     if facts:
         prompt += "\n\nFACTS:\n" + facts[:2500]
     res = llm.complete(system_prompt(), prompt, max_tokens=500, log=log)
-    text = rules.clean(res["text"])
-    flags = rules.rule_check(text, basic_terms=basic_terms) + rules.human_flags(text)
+    text = rules.normalize(rules.clean(res["text"]))
+    flags = rules.rule_check(text, basic_terms=basic_terms) + (rules.unsupported_facts(text, facts) if facts else []) + rules.human_flags(text)
     return {"text": text, "writer": "%s/%s" % (res["provider"], res["model"]), "flags": flags}

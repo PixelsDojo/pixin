@@ -111,8 +111,10 @@ def fake_xflux(port=0, tweets=None):
             if self.headers.get("Authorization") != "Bearer " + XFLUX_KEY:
                 return self._json({"error": "bad key"}, 401)
             if u.path == "/api/v1/users/pixelsdojo":
-                return self._json({"data": {"username": "pixelsdojo", "name": "Pixels Dojo", "followers": 1234}})
-            if u.path == "/api/v1/users/pixelsdojo/tweets":
+                return self._json({"data": {"id": "4242", "username": "pixelsdojo", "name": "Pixels Dojo", "followers_count": 1234}})
+            if u.path == "/api/v1/users/pixelsdojo/tweets":               # like the live API: the timeline BY HANDLE is empty for @pixelsdojo
+                return self._json({"data": [], "meta": {"count": 0}})
+            if u.path == "/api/v1/users/4242/tweets":
                 page2 = q.get("cursor") == ["p2"]
                 chunk = mine[6:] if page2 else mine[:6]
                 return self._json({"data": {"tweets": [dict(t, user={"username": "pixelsdojo"}) for t in chunk]}, "next_cursor": None if page2 else "p2"})

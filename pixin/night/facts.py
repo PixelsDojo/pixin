@@ -8,6 +8,7 @@ import re
 from . import calendar
 
 SITE = "https://www.pixelsdojo.xyz"
+NEWS_PAGE = SITE + "/news"            # the site's own Pixels Post feed: news posts link here, never straight to Substack
 EXAMPLES = [q.strip() for q in (os.environ.get("PIXIN_COMPANION_EXAMPLES") or "what is Honey used for|how do I craft a Fizzwick Table").split("|") if q.strip()]
 FRESH_DAYS = 3
 MIN_FACTS = 300           # characters of real facts needed before an article is written
@@ -84,9 +85,9 @@ class Facts:
         if news:
             it = news[0]
             self.used_news.add(it["key"])
-            return {"ok": True, "topic": it["title"], "link": it["link"], "news_key": it["key"],
-                    "facts": "From the Pixels Post (the game team's official newsletter, so this is confirmed news).\nTitle: %s\nAddress: %s\n%s" % (it["title"], it["link"], it["text"][:1800]),
-                    "instruction": "Write ONE short post telling players this news. Say it is from the Pixels Post. Link only to pixelsdojo.xyz if you link at all, so do not use the Substack address."}
+            return {"ok": True, "topic": it["title"], "link": NEWS_PAGE, "news_key": it["key"],
+                    "facts": "From the Pixels Post (the game team's official newsletter, so this is confirmed news). The news page is %s\nTitle: %s\n%s" % (NEWS_PAGE, it["title"], it["text"][:1800]),
+                    "instruction": "Write ONE short post telling players this news. Say it is from the Pixels Post. The one link is %s" % NEWS_PAGE}
         return self.tip()
 
     def companion_promo(self):
@@ -119,13 +120,13 @@ class Facts:
     def week_ahead(self):
         now = datetime.datetime.now(datetime.timezone.utc)
         events = [it for it in self.feed if it.get("is_event") and (parse_date(it.get("published")) or now) > now - datetime.timedelta(days=10)]
-        lines = ["- %s (%s)" % (it["title"], it["link"]) for it in events[:5]]
+        lines = ["- %s" % it["title"] for it in events[:5]]
         recent = self.store.all("SELECT topic, date FROM ledger WHERE date >= ? ORDER BY id DESC LIMIT 5", ((now - datetime.timedelta(days=7)).strftime("%Y-%m-%d"),))
         lines += ["- we covered: %s" % r["topic"] for r in recent]
         if not lines:
             return {"ok": False, "topic": "week ahead", "ask": "I have no events or news for the week-ahead post. What is happening this week? reply note N: <events>"}
         return {"ok": True, "topic": "week ahead " + self.day, "link": SITE,
-                "facts": "Events and news from the Pixels Post and our own coverage:\n" + "\n".join(lines),
+                "facts": "Events and news from the Pixels Post and our own coverage (the news page is %s):\n" % NEWS_PAGE + "\n".join(lines),
                 "instruction": "Write ONE 'week ahead' post: what is coming up and what is new. Only use the items listed."}
 
     def creator_spotlight(self):

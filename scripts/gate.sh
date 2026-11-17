@@ -836,7 +836,7 @@ FAKE_PIDS="$FAKE_PIDS $!"
 sleep 1
 TGB=http://127.0.0.1:8120
 NIGHT_ENV=(-e PIXIN_TELEGRAM_API=$TGB -e PIXIN_TELEGRAM_BOT_TOKEN=123456:TEST-token-abcdef -e PIXIN_TELEGRAM_CHAT_ID=4242
-    -e XFLUX_API_KEY=xflux_test_key_0123456789 -e XFLUX_BASE_URL=http://127.0.0.1:8121/api/v1 -e XFLUX_DAILY_CAP=5
+    -e XFLUX_API_KEY=xflux_test_key_0123456789 -e XFLUX_BASE_URL=http://127.0.0.1:8121/api/v1 -e XFLUX_DAILY_CAP=6
     -e PIXIN_NEWS_FEED_URL=http://127.0.0.1:8122/feed -e PIXIN_RUN_ONCE=night_now)
 docker rm -f "$CTN" >/dev/null 2>&1
 start_container "${ALL_KEYS[@]}" "${RO_VARS[@]}" "${NIGHT_ENV[@]}"
@@ -884,11 +884,11 @@ echo "  INFO  tracker: $(echo "$TR" | tr '\n' '/' | cut -c1-400)"
 check "the tracker shows the seeded 11 Nov AMA and the approved/edited statuses" "$(echo "$TR" | grep -q 'AMA recap 11 Nov 2026' && echo "$TR" | grep -qi 'approved' && echo yes || echo no)"
 check "the queue backup file exists in the WebUI workspace (Markdown)" "$(docker exec $CTN sh -c 'ls /opt/data/workspace/pixin-queue/*.md >/dev/null 2>&1 && echo yes || echo no')"
 XS=$(curl -s http://127.0.0.1:8121/_state)
-check "xflux was only read (GET) and the hard cap of 5 calls was not passed" "$(echo "$XS" | python3 -c '
+check "xflux was only read (GET) and the hard cap of 6 calls was not passed" "$(echo "$XS" | python3 -c '
 import json, sys
 st = json.load(sys.stdin)
-print("yes" if len(st["calls"]) <= 5 and set(st["methods"]) <= {"GET"} else "no")')"
-check "the chain report shows the xflux counter" "$(docker exec $CTN /opt/hermes/.venv/bin/python /opt/pixin/chain_report.py 2>&1 | grep -q 'xflux (X research, read-only): [0-9]* of 5 calls' && echo yes || echo no)"
+print("yes" if len(st["calls"]) <= 6 and set(st["methods"]) <= {"GET"} else "no")')"
+check "the chain report shows the xflux counter" "$(docker exec $CTN /opt/hermes/.venv/bin/python /opt/pixin/chain_report.py 2>&1 | grep -q 'xflux (X research, read-only): [0-9]* of 6 calls' && echo yes || echo no)"
 check "no Hermes TELEGRAM_* variable is set in the container (the night bot has its own PIXIN_TELEGRAM_* ones)" "$(docker exec $CTN sh -c 'env | grep -q "^TELEGRAM_" && echo no || echo yes')"
 check "no Telegram token or xflux key in the log" "$(docker logs $CTN 2>&1 | grep -qE 'TEST-token-abcdef|xflux_test_key_0123456789' && echo no || echo yes)"
 

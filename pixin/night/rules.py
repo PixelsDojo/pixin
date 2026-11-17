@@ -8,8 +8,9 @@ RULES = """Rules (all apply):
 - No money talk: never predict the PIXEL price and never tell anyone to buy or sell. Facts about rewards are fine.
 - Only confirmed news. A rumour or leak only if clearly labelled "unconfirmed".
 - Never explain how to use an exploit or bug. No botting tips. No bashing of other games, guilds or creators.
-- Tag @pixels_online in the first tweet. Links only to pixelsdojo.xyz pages; in a thread the link goes only in the last tweet. Never write x.com (use twitter.com if a post link is needed).
-- At most 2 hashtags. At most 3 emojis. Each tweet is at most 270 characters including the link.
+- Never start a post with @. Put @pixels_online at the END of the first tweet. ONE link per post, only to pixelsdojo.xyz pages; in a thread the link goes only in the last tweet. For news the link is https://www.pixelsdojo.xyz/news , never Substack. Never write x.com (use twitter.com if a post link is needed).
+- Every number, name, date and @handle you write must appear with the SAME value in FACTS. A fact that is not in FACTS must not be in the post (not even a rounded or approximate version).
+- At most 2 hashtags. At most 3 emojis. Each tweet is at most 270 characters including the link; a longer post is written as a thread (tweets separated by a line with ---).
 - AUDIENCE: mid to advanced Pixels players. Never write basics every player already knows (where to get Clayum, starter resources, first-day tasks, how to move or plant). Give strategy, efficiency, hidden mechanics, numbers from the game data, or what is new or changed. If FACTS only hold beginner basics, reply with exactly: TOO BASIC"""
 
 TOO_BASIC_REPLY = re.compile(r"^\W*too basic\b", re.I)
@@ -70,6 +71,95 @@ def clean(text):
     return unquote(t)
 
 
+TAG = "@pixels_online"
+NEWS_URL = "https://www.pixelsdojo.xyz/news"
+SUBSTACK_RE = re.compile(r"https?://(?:[\w-]+\.)?substack\.com\S*", re.I)
+SOFT_MAX = 270                       # the length the writer aims for; X's real limit is TWEET_MAX
+
+
+def _split_text(text, limit):
+    """Cut a long text into pieces of at most `limit` characters, at sentence ends when possible, else at spaces."""
+    out, cur = [], ""
+    for sent in re.findall(r"[^.!?\n]+[.!?]*\s*|\n+", text):
+        if len(cur) + len(sent.strip()) + 1 <= limit or not cur:
+            cur = (cur + " " + sent.strip()).strip()
+        else:
+            out.append(cur)
+            cur = sent.strip()
+        while len(cur) > limit:                                   # one sentence longer than a tweet: cut at a space
+            cut = cur.rfind(" ", 0, limit)
+            cut = cut if cut > limit // 2 else limit
+            out.append(cur[:cut].strip())
+            cur = cur[cut:].strip()
+    if cur:
+        out.append(cur)
+    return out
+
+
+def normalize(text, platform="X", needs_tag=True):
+    """The mechanical fixes, done in code (the model is not asked): a Substack link becomes the Pixels Dojo news page; ONE link per post, placed in the last
+    tweet; a post over 280 characters becomes a thread; the post never starts with @ and @pixels_online ends the FIRST tweet."""
+    if platform != "X":
+        return text
+    tweets = split_thread(text)
+    tweets = [SUBSTACK_RE.sub(NEWS_URL, t) for t in tweets]
+    link = ""
+    for t in tweets:
+        for u in URL_RE.findall(t):
+            if not link:
+                link = u.rstrip(".,)")
+    body = []
+    for t in tweets:
+        t = URL_RE.sub("", t)
+        t = re.sub(re.escape(TAG) + r"\b", "", t, flags=re.I)
+        t = re.sub(r"[ \t]+", " ", t)
+        t = re.sub(r"\s+([,.!?;:])", r"\1", t).strip(" -–—:")
+        t = re.sub(r"\s*\n\s*\n\s*", "\n\n", t).strip()
+        if t:
+            body.append(t)
+    if not body:
+        return text
+    tag_room = (len(TAG) + 1) if needs_tag else 0
+    out = []
+    for i, t in enumerate(body):
+        limit = SOFT_MAX - (tag_room if i == 0 else 0) - ((URL_COST + 1) if (link and i == len(body) - 1) else 0)
+        out += _split_text(t, limit) if len(t) > limit else [t]
+    if needs_tag:
+        out[0] = out[0].rstrip() + " " + TAG
+    if link:
+        if tweet_len(out[-1] + " " + link) <= TWEET_MAX:
+            out[-1] = out[-1].rstrip() + " " + link
+        else:
+            out.append(link)
+    return SEP.join(out) if len(out) > 1 else out[0]
+
+
+NUM_RE = re.compile(r"(?<![\w.])\d[\d,]*(?:\.\d+)?%?")
+
+
+def _numbers(text):
+    t = URL_RE.sub(" ", text or "")
+    out = set()
+    for m in NUM_RE.findall(t):
+        v = m.rstrip("%").replace(",", "")
+        out.add(v.lstrip("0") or "0")
+    return out
+
+
+def unsupported_facts(text, facts):
+    """Numbers and @handles in the draft that are NOT in the facts (the deterministic half of the fact-check; names are judged by the checker model).
+    Thread markers like 1/3 are ignored. -> list of plain sentences."""
+    draft = re.sub(r"(?m)\b\d+\s*/\s*\d+\b", " ", URL_RE.sub(" ", text or ""))
+    draft = re.sub(r"\b(\d+)(?:st|nd|rd|th)\b", r"\1", draft)
+    have = _numbers(re.sub(r"\b(\d+)(?:st|nd|rd|th)\b", r"\1", facts or ""))
+    bad = sorted(n for n in _numbers(draft) if n not in have)
+    problems = ["the number %s is not in the facts" % n for n in bad[:5]]
+    fhandles = {h.lower() for h in re.findall(r"@\w+", facts or "")} | {TAG}
+    for h in sorted({h.lower() for h in re.findall(r"@\w+", URL_RE.sub(" ", text or ""))} - fhandles)[:3]:
+        problems.append("the handle %s is not in the facts" % h)
+    return problems
+
+
 def rule_check(text, platform="X", needs_tag=True, basic_terms=None):
     """The problems found by code in a post or thread (a list of plain sentences, empty = nothing found)."""
     problems = []
@@ -89,11 +179,15 @@ def rule_check(text, platform="X", needs_tag=True, basic_terms=None):
                 problems.append("tweet %d links to x.com (use twitter.com, or better a pixelsdojo.xyz page)" % i)
             elif not re.fullmatch(r"(?:www\.)?(?:pixelsdojo\.xyz|twitter\.com)", host):
                 problems.append("tweet %d links off-site (%s): only pixelsdojo.xyz pages" % (i, host))
+        if t.lstrip().startswith("@"):
+            problems.append("tweet %d starts with @ (it must not)" % i)
         if urls and len(tweets) > 1 and i != len(tweets):
             problems.append("tweet %d has a link, but in a thread the link goes only in the last tweet" % i)
     first = tweets[0]
-    if needs_tag and "@pixels_online" not in first:
-        problems.append("the first tweet must tag @pixels_online")
+    if len(URL_RE.findall(text)) > 1:
+        problems.append("more than one link (one link per post)")
+    if needs_tag and not re.search(r"@pixels_online[\s.!?)]*$", re.sub(r"\s*https?://\S+\s*$", "", first) if len(tweets) == 1 else first, re.I):
+        problems.append("@pixels_online must end the first tweet")
     if re.search(r"\bx\.com\b", text, re.I) and not any("x.com" in p for p in problems):
         problems.append("the text mentions x.com (use twitter.com)")
     if len(re.findall(r"(?<!\w)#\w+", text)) > MAX_HASHTAGS:

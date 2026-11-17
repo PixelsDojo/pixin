@@ -144,17 +144,29 @@ class Engine:
             self.step_x_research(day, retry=True)
 
     def step_voice_guide(self, day):
-        if not (self.xf and self.xf.key) or os.path.exists(writer.VOICE_FILE) or self.store.get("voice_guide_drafted") == "yes":
+        if os.path.exists(writer.VOICE_FILE) or self.store.get("voice_guide_drafted") == "yes":
             return
-        posts, calls, problem = voice.study(self.xf, log=log)
-        if len(posts) < voice.MIN_POSTS:
-            log("voice_guide: only %d posts could be read (%s); will try again tomorrow" % (len(posts), problem or "the account has few posts"))
+        pasted = voice.examples(self.store)
+        posts, calls, problem = [], 0, ""
+        if self.xf and self.xf.key and self.store.get("voice_xflux_empty") != "yes":
+            posts, calls, problem = voice.study(self.xf, log=log)
+            if not posts:
+                self.store.put("voice_xflux_empty", "yes")                  # do not spend calls on it every night; the voice_guide job clears this
+        total = pasted + posts
+        if len(posts) < voice.MIN_POSTS and len(pasted) < voice.MIN_EXAMPLES:
+            log("voice_guide: %d posts from xflux and %d pasted examples (%s); not enough yet" % (len(posts), len(pasted), problem or "no posts found"))
+            if not self.store.get("voice_asked"):
+                self.store.put("voice_asked", "yes")
+                self.alert("I could not read the Pixels Dojo X posts through xflux. To write the voice guide please paste at least %d example posts of yours, one per message, "
+                           "each starting with: voice: <the post text>" % voice.MIN_EXAMPLES)
             return
-        res = voice.draft_guide(posts, log)
-        flags = [] if len(posts) >= 30 else ["based on only %d posts" % len(posts)]
+        res = voice.draft_guide(total, log)
+        flags = [] if len(total) >= 30 else ["based on only %d posts" % len(total)]
+        if pasted:
+            flags.append("includes %d example posts pasted by the owner" % len(pasted))
         self.store.add_item(day, "voice_guide", "voice_guide", "—", "voice guide", res["text"], writer="%s/%s" % (res["provider"], res["model"]), flags=flags)
         self.store.put("voice_guide_drafted", "yes")
-        log("voice_guide: drafted from %d posts (%d xflux calls)" % (len(posts), calls))
+        log("voice_guide: drafted from %d xflux posts + %d pasted examples (%d xflux calls)" % (len(posts), len(pasted), calls))
 
     def make_post(self, day, slot, spec, kind="post", needs_tag=True):
         draft = writer.make(slot, spec["instruction"], spec["facts"], needs_tag=needs_tag, log=log, basic_terms=self.store.too_basic_terms())
@@ -165,6 +177,13 @@ class Engine:
         item = self.store.add_item(day, slot, kind, "X", topic, draft["text"], link=spec.get("link", ""), writer=draft["writer"], checker=draft["checker"],
                                    flags=draft["flags"] + ([spec["note"]] if spec.get("note") else []), payload=payload, idea_id=spec.get("idea_id"))
         return item, draft
+
+    def drop(self, day, slot, topic, reason, idea_id=None):
+        """The one-line note for a draft that failed the checks twice. Status 'dropped': never numbered, never approvable, and the slot is not redone."""
+        line = "item dropped, reason: %s (%s)" % (str(reason)[:200], str(topic)[:60])
+        log("slot %s: %s" % (slot, line))
+        item_id = self.store.add_item(day, slot, "dropped", "—", topic, line, idea_id=idea_id)
+        self.store.set_status(item_id, "dropped")
 
     def build_article(self, spec):
         prompt = ("TASK: ARTICLE\nWrite a wiki article for Pixels Dojo about: %s. Use ONLY the facts below. Reply in exactly this form:\nTITLE: <title>\nSUMMARY: <40 to 160 characters>\n"
@@ -205,6 +224,10 @@ class Engine:
                     item_id, draft = self.make_post(day, slot, spec)
                 if spec.get("news_key"):
                     self.store.mark_seen("news-used", spec["news_key"])
+            except writer.Dropped as err:
+                if spec.get("news_key"):
+                    self.store.mark_seen("news-used", spec["news_key"])
+                self.drop(day, slot, spec["topic"], err, spec.get("idea_id"))
             except writer.TooBasic as err:
                 log("slot %s: skipped, beginner material (%s)" % (slot, str(err)[:120]))
                 if spec.get("slug"):
@@ -228,12 +251,15 @@ class Engine:
                 break
             if it["is_ama"]:
                 continue                                   # AMA threads come with P3a-2 (transcripts)
-            spec = {"topic": it["title"], "link": it["link"], "instruction": "Write ONE short news post. Say it is from the Pixels Post.",
-                    "facts": "From the Pixels Post (official, confirmed).\nTitle: %s\nAddress: %s\n%s" % (it["title"], it["link"], it["text"][:1800])}
+            spec = {"topic": it["title"], "link": facts_mod.NEWS_PAGE, "instruction": "Write ONE short news post. Say it is from the Pixels Post. The one link is " + facts_mod.NEWS_PAGE,
+                    "facts": "From the Pixels Post (official, confirmed). The news page is %s\nTitle: %s\n%s" % (facts_mod.NEWS_PAGE, it["title"], it["text"][:1800])}
             try:
                 self.make_post(day, "news", spec, kind="news")
                 self.store.mark_seen("news-used", it["key"])
                 n += 1
+            except writer.Dropped as err:
+                self.store.mark_seen("news-used", it["key"])
+                self.drop(day, "news", it["title"], err)
             except writer.TooBasic as err:
                 log("news extra skipped, beginner material (%s)" % str(err)[:100])
                 self.store.mark_seen("news-used", it["key"])

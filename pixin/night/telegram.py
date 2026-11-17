@@ -73,7 +73,7 @@ class Bot:
         return out
 
 
-COMMAND = re.compile(r"^\s*(yes|y|no|n|edit|show|note|basic|giveaway|list|status|help)\b\s*(.*)$", re.I | re.S)
+COMMAND = re.compile(r"^\s*(yes|y|no|n|edit|show|note|basic|giveaway|voice|list|status|help)\b\s*(.*)$", re.I | re.S)
 
 
 def parse_reply(text):
@@ -86,6 +86,9 @@ def parse_reply(text):
     cmd = {"y": "yes", "n": "no"}.get(cmd, cmd)
     if cmd in ("list", "status", "help"):
         return (cmd,)
+    if cmd == "voice":
+        post = re.sub(r"^[:\-]\s*", "", rest).strip()
+        return ("voice", post) if post else ("unknown",)
     if cmd == "giveaway":
         d = re.search(r"\d{4}-\d{2}-\d{2}", rest)
         return ("giveaway", d.group(0)) if d else ("unknown",)

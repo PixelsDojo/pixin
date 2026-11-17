@@ -160,3 +160,11 @@ All three direct ways (library, watch page, player endpoint) are blocked from Ra
 to Gemini with Pixin's own GEMINI_API_KEY (Google fetches the video; free tier up to 8 hours of video per day). Ask for a full transcript with timestamps and speaker
 names (Luke/Heidi/guests); low media resolution; if one call is too big for the free per-minute limits, split into 15-minute pieces with start/end offsets.
 This is the AMA transcript source in P3a-2. Fallback: Lizzy pastes the transcript.
+
+## Post rules from the first 04:30 list (from Lizzy, 17 Nov)
+1. A draft the checker flags (invented facts, too long) is rewritten automatically (at most 2 rewrites) BEFORE it reaches the list. Still failing: dropped, and the list says one line: "item dropped, reason: ...". A draft that no other provider could check is dropped too.
+2. Over 280 characters: split into a thread automatically; the link only in the last tweet.
+3. Never start a post with @. @pixels_online goes at the END of the first tweet.
+4. One link per post. News links go to https://www.pixelsdojo.xyz/news (the site's Pixels Post feed), never straight to Substack.
+5. The checker is a strict fact-checker ("Vimes"): every number, name and date must appear with the same value in the FACTS or the source article (Pixels Post text, game data, wiki); anything else fails. Always a different provider from the writer. Code also checks every number and @handle against the facts.
+Voice guide: xflux's timeline by handle is empty for @pixelsdojo, so the study uses the numeric id (/users/{id}/tweets), then a "from:pixelsdojo" search (at most 3 calls to find a route; the route is remembered). If neither returns posts, Lizzy pastes example posts in Telegram, one per message: "voice: <post text>" (5 or more are enough).

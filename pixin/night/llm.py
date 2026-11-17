@@ -59,12 +59,12 @@ def _post(info, model, messages, max_tokens, temperature):
     return text
 
 
-def complete(system, user, avoid=None, max_tokens=700, temperature=0.4, sleep=time.sleep, log=None):
+def complete(system, user, avoid=None, max_tokens=700, temperature=0.4, sleep=time.sleep, log=None, strict=False):
     """-> {"text", "provider", "model", "same_provider": bool}. Tries the chain from the top; skips `avoid` first (the writer's provider, for the checker)
     and only falls back to it when nothing else answers. A per-minute 429 is waited out once, a daily 429, an error or an empty answer moves to the next model."""
     log = log or (lambda m: None)
     order = chain()
-    pref = [m for m in order if m[0] != avoid] + [m for m in order if m[0] == avoid]
+    pref = [m for m in order if m[0] != avoid] + ([] if strict else [m for m in order if m[0] == avoid])      # strict: NEVER the avoided provider (the fact-checker)
     if not pref:
         raise LLMUnavailable("no model chain yet (models.json has no selection)")
     why = []

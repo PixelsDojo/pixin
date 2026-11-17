@@ -178,14 +178,15 @@ class XfluxTests(Env):
     def test_reads_the_user_and_the_timeline_with_a_bearer_key_and_only_ever_gets(self):
         xf = self.xf()
         self.assertEqual(xf.user("pixelsdojo")["data"]["username"], "pixelsdojo")
-        tweets, cur, _ = xf.timeline("pixelsdojo")
+        self.assertEqual(xf.timeline("pixelsdojo")[0], [])                              # the live API: the timeline BY HANDLE is empty for @pixelsdojo
+        tweets, cur, _ = xf.timeline("4242")
         self.assertEqual((len(tweets), cur), (6, "p2"))
-        t2, cur2, _ = xf.timeline("pixelsdojo", cur)
+        t2, cur2, _ = xf.timeline("4242", cur)
         self.assertEqual((len(t2), cur2), (6, None))
         self.assertTrue(all(a == "Bearer " + nf.XFLUX_KEY for a in self.xsrv["auth"]))
         self.assertEqual(set(self.xsrv["methods"]), {"GET"})
         self.assertTrue(self.xsrv["calls"][0].startswith("/api/v1/users/pixelsdojo"))
-        self.assertEqual(xf.used_today(), 3)
+        self.assertEqual(xf.used_today(), 4)
 
     def test_hard_cap_of_25_a_day_stops_the_26th_call_before_it_is_made(self):
         xf = self.xf()
@@ -222,7 +223,7 @@ class XfluxTests(Env):
         self.assertEqual((got[0]["id"], got[0]["url"]), ("5", "https://twitter.com/a/status/5"))
         self.assertEqual(xflux.next_cursor({"pagination": {"next": "c2"}}), "c2")
         os.environ["XFLUX_PATH_TIMELINE"] = "/users/{username}/tweets"
-        self.assertEqual(len(self.xf().timeline("pixelsdojo")[0]), 6)
+        self.assertEqual(len(self.xf().timeline("4242")[0]), 6)
 
 
 class SourcesRulesTests(Env):
@@ -234,23 +235,23 @@ class SourcesRulesTests(Env):
         self.assertTrue(sources.is_ama({"title": "AMA recap 11 Nov"}))
 
     def test_the_rule_checks_catch_each_content_rule(self):
-        ok = "gm @pixels_online water crops daily 🐰 https://www.pixelsdojo.xyz/pages/farming"
+        ok = "gm water crops daily 🐰 @pixels_online https://www.pixelsdojo.xyz/pages/farming"
         self.assertEqual(rules.rule_check(ok), [])
         bad = {"x.com link": "@pixels_online see https://x.com/a/status/1", "off-site": "@pixels_online see https://example.com/a", "no tag": "gm water crops",
                "hype": "@pixels_online Don't miss out on this", "money": "@pixels_online PIXEL will pump, buy now", "3 hashtags": "@pixels_online #a #b #c",
                "rumour": "@pixels_online a leak says new land", "too long": "@pixels_online " + "x" * 300}
         for name, text in bad.items():
             self.assertTrue(rules.rule_check(text), name)
-        self.assertEqual(rules.rule_check("@pixels_online a leak (unconfirmed) says new land"), [])        # labelled rumours may pass
+        self.assertEqual(rules.rule_check("a leak (unconfirmed) says new land @pixels_online"), [])        # labelled rumours may pass
         self.assertTrue(any("x.com" in p for p in rules.rule_check(bad["x.com link"])))
-        self.assertEqual(rules.rule_check("@pixels_online see https://twitter.com/a/status/1"), [])
+        self.assertEqual(rules.rule_check("see @pixels_online https://twitter.com/a/status/1"), [])
         self.assertTrue(rules.human_flags("here is how to dupe items"))
         self.assertEqual(rules.human_flags("water your crops"), [])
 
     def test_a_thread_keeps_its_link_for_the_last_tweet_and_links_count_23_characters(self):
-        thread = "@pixels_online one\n---\ntwo\n---\nthree https://www.pixelsdojo.xyz/pages/a"
+        thread = "one @pixels_online\n---\ntwo\n---\nthree https://www.pixelsdojo.xyz/pages/a"
         self.assertEqual(rules.rule_check(thread), [])
-        self.assertTrue(any("only in the last tweet" in p for p in rules.rule_check("@pixels_online https://www.pixelsdojo.xyz/pages/a\n---\ntwo")))
+        self.assertTrue(any("only in the last tweet" in p for p in rules.rule_check("one @pixels_online https://www.pixelsdojo.xyz/pages/a\n---\ntwo")))
         self.assertEqual(rules.tweet_len("a https://www.pixelsdojo.xyz/pages/a-very-long-address-that-goes-on-and-on-and-on-and-on-forever-and-ever"), 2 + 23)
         self.assertEqual(rules.clean('"Tweet: gm"'), "gm")
 
@@ -279,19 +280,61 @@ class LlmWriterTests(Env):
         self.assertTrue(any("FIX THESE PROBLEMS" in p for p in prompts))
         self.assertEqual(d["flags"], [])
 
-    def test_a_checker_that_disagrees_flags_the_draft_it_is_not_dropped(self):
-        d = writer.make("daily", "write a tip", "PRICEWILLPUMP facts")
-        self.assertTrue(any(f.startswith("checker:") and "price" in f for f in d["flags"]))
-        self.assertTrue(d["text"])
+    def test_a_draft_the_checker_keeps_failing_is_rewritten_twice_then_dropped_with_the_reason(self):
+        with self.assertRaises(writer.Dropped) as cm:
+            writer.make("daily", "write a tip", "PRICEWILLPUMP facts")
+        self.assertIn("price", str(cm.exception))
+        prompts = [c["last_user"] for c in self.calls("p1")]
+        self.assertEqual(len([p for p in prompts if "FIX THESE PROBLEMS" in p]), 2)               # two automatic rewrites, no more
 
     def test_an_unreadable_checker_answer_is_never_treated_as_ok(self):
-        d = writer.make("daily", "write a tip", "UNREADABLE facts")
-        self.assertTrue(any("could not be read" in f for f in d["flags"]))
+        with self.assertRaises(writer.Dropped) as cm:
+            writer.make("daily", "write a tip", "UNREADABLE facts")
+        self.assertIn("could not be read", str(cm.exception))
 
-    def test_no_second_model_is_said_out_loud(self):
+    def test_with_no_second_provider_nothing_is_posted_unchecked(self):
         self.set_chain([("p1", "p1-model")])
-        d = writer.make("daily", "write a tip", "Water crops daily.")
-        self.assertTrue(any("same provider as the writer" in f for f in d["flags"]))
+        with self.assertRaises(writer.Dropped) as cm:
+            writer.make("daily", "write a tip", "Water crops daily.")
+        self.assertIn("no other provider", str(cm.exception))
+
+    def test_the_checker_is_always_a_different_provider_and_sees_all_the_facts(self):
+        d = writer.make("daily", "write a tip", "Water crops daily. " + "x" * 3400 + " END-OF-FACTS")
+        self.assertEqual(d["writer"].split("/")[0], "p1")
+        self.assertEqual(d["checker"].split("/")[0], "p2")
+        seen = []
+        orig = llm.complete
+        llm.complete = lambda system, user, **kw: (seen.append((user, kw)), orig(system, user, **kw))[1]
+        try:
+            writer.ai_check("gm", "Water crops. " + "x" * 3400 + " END-OF-FACTS", "p1")
+        finally:
+            llm.complete = orig
+        self.assertTrue("END-OF-FACTS" in seen[0][0] and "strict fact-checker" in seen[0][0])        # the checker sees more than the writer's 3500 characters
+        self.assertTrue(seen[0][1]["strict"] and seen[0][1]["avoid"] == "p1")
+
+    def test_a_number_that_is_not_in_the_facts_fails_the_code_check(self):
+        self.assertEqual(rules.unsupported_facts("gm 12 new quests on the 15th @pixels_online", "12 new quests start 15 Dec"), [])
+        self.assertIn("the number 13 is not in the facts", rules.unsupported_facts("13 new quests", "12 new quests"))
+        self.assertEqual(rules.unsupported_facts("1,000 PIXEL", "reward 1000 PIXEL"), [])
+        self.assertTrue(rules.unsupported_facts("ask @someone", "no handles"))
+
+    def test_the_mechanical_fixes_are_done_in_code(self):
+        # starts with @, link inside, Substack link: tag at the END of tweet 1, ONE link, news page instead of Substack
+        n = rules.normalize("@pixels_online Season news from the Pixels Post. Read https://pixelspost.substack.com/p/abc now")
+        self.assertEqual(rules.rule_check(n), [])
+        self.assertTrue(n.startswith("Season news") and "@pixels_online https://www.pixelsdojo.xyz/news" in n and "substack" not in n)
+        # a long post becomes a thread; the link only in the last tweet; every tweet within 280
+        long = "@pixels_online " + " ".join("Sentence number %d tells you one more thing about farming." % i for i in range(12)) + " https://www.pixelsdojo.xyz/pages/a"
+        t = rules.normalize(long)
+        tweets = rules.split_thread(t)
+        self.assertGreater(len(tweets), 1)
+        self.assertTrue(all(rules.tweet_len(x) <= 280 for x in tweets))
+        self.assertTrue(tweets[0].endswith("@pixels_online") and not tweets[0].startswith("@"))
+        self.assertEqual([("https://" in x) for x in tweets], [False] * (len(tweets) - 1) + [True])
+        self.assertEqual(rules.rule_check(t), [])
+        # two links: one is kept
+        self.assertEqual(len(rules.URL_RE.findall(rules.normalize("gm https://www.pixelsdojo.xyz/a and https://www.pixelsdojo.xyz/b"))), 1)
+        self.assertTrue(any("starts with @" in p for p in rules.rule_check("@farmqueen nice @pixels_online")))
 
     def test_the_approved_voice_guide_is_used_when_it_exists(self):
         self.assertNotIn("Voice guide approved", writer.system_prompt())
@@ -370,20 +413,64 @@ class FirstNightFixesTests(Env):
         self.assertEqual(res["provider"], "p2")
         self.assertTrue(any("p1/p1-model: HTTP 401" in l for l in logs), logs)
 
-    def test_the_voice_guide_falls_back_to_a_search_and_logs_the_structure_when_the_timeline_is_unreadable(self):
+    def test_the_voice_study_reads_the_account_by_its_numeric_id_and_remembers_the_route(self):
         xf = self.xf()
-        calls = []
-
-        def timeline(handle, cursor=None):
-            calls.append("timeline")
-            return [], None, {"weird": {"items": [{"a": 1}]}}
-        xf.timeline = timeline
         logs = []
         posts, n, problem = voice.study(xf, log=logs.append)
-        self.assertEqual(calls, ["timeline"])
+        self.assertGreaterEqual(len(posts), 10)
+        self.assertEqual(self.xsrv["calls"][:2], ["/api/v1/users/pixelsdojo", "/api/v1/users/4242/tweets"])      # the handle timeline is never used
+        self.assertEqual((self.store.get("voice_route"), self.store.get("x_uid:pixelsdojo")), ("id", "4242"))
+        self.assertTrue(any("route 'id' returned" in l for l in logs), logs)
+        before = len(self.xsrv["calls"])
+        voice.study(self.xf(), log=logs.append)                                                                   # the next night: no user lookup, straight to the id route
+        self.assertEqual(self.xsrv["calls"][before], "/api/v1/users/4242/tweets")
+
+    def test_the_voice_study_falls_back_to_the_search_and_spends_at_most_three_calls_finding_a_route(self):
+        xf = self.xf()
+        xf.timeline = lambda key, cursor=None: ([], None, {"weird": {"items": [{"a": 1}]}})
+        logs = []
+        posts, n, problem = voice.study(xf, log=logs.append)
+        self.assertEqual(n, 3)                                                                                    # user + id timeline + ONE search
         self.assertTrue(any("structure:" in l and "weird" in l for l in logs), logs)
-        self.assertEqual(n, 2)                                                                  # the timeline and ONE search, no more
         self.assertTrue(any("from%3Apixelsdojo" in c for c in self.xsrv["calls"]))
+        self.assertIn("no posts", problem)
+
+    def test_pasted_voice_examples_write_the_guide_when_xflux_has_no_posts(self):
+        eng = self.engine()
+        eng.xf.timeline = lambda key, cursor=None: ([], None, {})
+        eng.xf.search = lambda q, cursor=None: ([], None, {})
+        alerts = []
+        eng.alert = alerts.append
+        with contextlib.redirect_stdout(io.StringIO()):
+            eng.step_voice_guide(self.DAY)
+            eng.step_voice_guide(self.DAY)                                                                        # asks ONCE, not every night
+        self.assertEqual(len([a for a in alerts if "voice:" in a]), 1)
+        self.assertEqual(self.store.get("voice_xflux_empty"), "yes")
+        ap = approvals.Approvals(self.store, day_fn=lambda: self.DAY)
+        for i in range(5):
+            reply = ap.handle("voice: gm farmers %d water your crops @pixels_online" % i)
+        self.assertIn("Saved example 5", reply)
+        calls = len(self.xsrv["calls"])
+        with contextlib.redirect_stdout(io.StringIO()):
+            eng.step_voice_guide(self.DAY)
+        self.assertEqual(len(self.xsrv["calls"]), calls)                                                          # no xflux calls once it is known to be empty
+        guide = [i for i in self.store.items_for(self.DAY) if i["kind"] == "voice_guide"]
+        self.assertEqual(len(guide), 1)
+        self.assertTrue(any("pasted by the owner" in f for f in guide[0]["flags"]))
+
+    def test_a_dropped_item_is_one_line_in_the_list_and_never_approvable_or_ready(self):
+        eng = self.engine()
+        with contextlib.redirect_stdout(io.StringIO()):
+            eng.drop(self.DAY, "daily", "tip farming", "the number 13 is not in the facts")
+        items = self.store.number_items(self.DAY)
+        self.assertEqual(items, [])
+        text = approvals.render_list(self.store, self.DAY)
+        self.assertIn("item dropped, reason: the number 13 is not in the facts", text)
+        self.assertEqual(self.store.approved_posts(), [])
+        self.assertTrue(self.store.one("SELECT id FROM items WHERE day = ? AND slot = 'daily'", (self.DAY,)))      # the slot is not redone
+        ap = approvals.Approvals(self.store, day_fn=lambda: self.DAY)
+        self.assertIn("not on today's list", ap.handle("yes 1"))
+        self.assertNotIn("approved", ap.handle("yes all"))
 
     def test_a_502_from_xflux_search_is_retried_once_later_in_the_night_and_logged_clearly(self):
         eng = self.engine()
@@ -803,7 +890,8 @@ class JobsAndWiringTests(Env):
         code, out = self.run_job("xflux_test")
         self.assertEqual(code, 0, out)
         self.assertIn("GET user pixelsdojo: OK", out)
-        self.assertIn("timeline pixelsdojo: 6 tweet-like objects recognised; next page cursor: yes", out)
+        self.assertIn("timeline pixelsdojo (by id): 6 tweet-like objects recognised; next page cursor: yes", out)
+        self.assertIn("numeric id of pixelsdojo: 4242", out)
         self.assertIn("timeline pixels_online: 2 tweet-like objects recognised; next page cursor: yes", out)       # X-API-v2 shape: data + includes + meta.next_token
         self.assertIn("structure: top-level: data(list[2]), includes(dict), meta(dict)", out)
         self.assertIn("first item: id(str), text(str), author_id(str), created_at(str), public_metrics{like_count,retweet_count}", out)

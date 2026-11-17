@@ -7,9 +7,9 @@ import re
 from . import calendar, ready, rules, telegram, writer
 
 KIND = {"post": "Post", "news": "News post", "wiki_article": "Wiki article + share", "alert": "Alert", "voice_guide": "Voice guide", "question": "Question for you",
-        "thread": "Thread", "giveaway": "Giveaway reminder"}
+        "thread": "Thread", "giveaway": "Giveaway reminder", "dropped": "Dropped"}
 HELP = ("Reply with:\n  yes 1 3  (approve those)   yes all\n  no 2  (reject)\n  edit 2: shorter  (I rewrite it and send it back)\n"
-        "  show 2  (full text and checks)   list  (today's list again)\n  note 4: <your input>  (for a question)\n  giveaway 2026-12-12  (this month's giveaway date)\n"
+        "  show 2  (full text and checks)   list  (today's list again)\n  note 4: <your input>  (for a question)\n  giveaway 2026-12-12  (this month's giveaway date)\n  voice: <post text>  (an example of your voice, one post per message)\n"
         "  basic 2  (too basic: reject it and never use that topic again)   basic: clayum  (add a topic to the never-post list)\n"
         "Approved posts are collected in the WebUI file 'Ready to post'.")
 
@@ -34,12 +34,17 @@ def render_item(it, full=False):
 
 def render_list(store, day, header_extra=""):
     items = store.number_items(day)
+    dropped = [it["text"] for it in store.items_for(day) if it["status"] == "dropped"]
     title = "Pixin: your list for %s" % calendar.pretty(day)
     if not items:
-        return title + "\nNothing needs your yes today.\n" + HELP
+        return title + "\nNothing needs your yes today.\n" + ("\n".join(dropped) + "\n" if dropped else "") + HELP
     parts = [title + ((" " + header_extra) if header_extra else ""), "%d items" % len(items), ""]
     for it in items:
         parts.append(render_item(it))
+        parts.append("")
+    for line in dropped:
+        parts.append(line)                                    # one unnumbered line each: not a post, nothing to approve
+    if dropped:
         parts.append("")
     parts.append(HELP)
     return "\n".join(parts)
@@ -82,6 +87,10 @@ class Approvals:
         if cmd[0] == "giveaway":
             self.store.put("giveaway_date", cmd[1])
             return "Got it: the giveaway is on %s. I will remind you a week ahead." % cmd[1]
+        if cmd[0] == "voice":
+            from . import voice
+            n = voice.add_example(self.store, cmd[1])
+            return "Saved example %d for the voice guide%s." % (n, "" if n >= voice.MIN_EXAMPLES else " (I need at least %d; keep pasting, one per message, as: voice: <post>)" % voice.MIN_EXAMPLES)
         if cmd[0] in ("yes", "no", "show"):
             return self._each(cmd[0], cmd[1])
         if cmd[0] == "basic":

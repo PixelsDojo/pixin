@@ -43,22 +43,25 @@ def job_xflux_test(eng, day):
         out("GET user %s failed: %s" % (voice.HANDLE, err))
         return 1
     shown, failed = 0, False
-    for handle in (voice.HANDLE, "pixels_online"):                       # at most 3 calls in this test: the user + two timelines
-        if xf.calls_this_run >= 3:
+    uid = voice._user_id(u)
+    out("  numeric id of %s: %s" % (voice.HANDLE, uid or "NOT FOUND in the answer"))
+    # the timeline BY HANDLE is empty for @pixelsdojo on the live API, so the account is read BY ITS NUMERIC ID; at most 3 calls in this test: user + two timelines
+    for label, key in (("%s (by id)" % voice.HANDLE, uid), ("pixels_online", "pixels_online")):
+        if xf.calls_this_run >= 3 or not key:
             break
         try:
-            tweets, cursor, raw = xf.timeline(handle)
+            tweets, cursor, raw = xf.timeline(key)
         except Exception as err:
-            out("timeline %s failed: %s (if the path is different, set XFLUX_PATH_TIMELINE; now %s)" % (handle, err, os.environ.get("XFLUX_PATH_TIMELINE", "/users/{username}/tweets")))
+            out("timeline %s failed: %s (if the path is different, set XFLUX_PATH_TIMELINE; now %s)" % (label, err, os.environ.get("XFLUX_PATH_TIMELINE", "/users/{username}/tweets")))
             failed = True
             continue
-        out("timeline %s: %d tweet-like objects recognised; next page cursor: %s" % (handle, len(tweets), "yes" if cursor else "no"))
+        out("timeline %s: %d tweet-like objects recognised; next page cursor: %s" % (label, len(tweets), "yes" if cursor else "no"))
         out("  structure: " + xflux.describe(raw))
         for t in tweets[:3]:
             out("  - %s | %s | likes %s | %s" % (t["id"], t["text"][:80].replace("\n", " "), t["likes"], t["url"]))
         if not tweets:
             out("  No tweets were recognised for %s. The structure line shows what came back; if the path is different, set XFLUX_PATH_TIMELINE (now %s)." % (
-                handle, os.environ.get("XFLUX_PATH_TIMELINE", "/users/{username}/tweets")))
+                label, os.environ.get("XFLUX_PATH_TIMELINE", "/users/{username}/tweets")))
         shown += len(tweets)
     if failed and not shown:
         out("calls used today: %d of %d" % (xf.used_today(), xflux.DAILY_CAP))
@@ -94,6 +97,8 @@ def job_queue(eng, day):
 def job_voice_guide(eng, day):
     eng.prepare(day)
     eng.store.put("voice_guide_drafted", "no")
+    eng.store.put("voice_xflux_empty", "no")
+    eng.store.put("voice_asked", "")
     try:
         os.remove(__import__("night.writer", fromlist=["x"]).VOICE_FILE)
     except OSError:
