@@ -176,4 +176,6 @@ resolution, in 15-minute pieces (a test asks for the first piece only; `PIXIN_TR
 Pixin stops at `PIXIN_TRANSCRIBE_DAILY_SECONDS` (default 7 hours), counted in `/opt/data/pixin/transcribe-usage.json`. Model: `PIXIN_TRANSCRIBE_MODEL`
 (no model name is hard-coded: `gemini-3.8-flash` is tried first, then the Gemini models the probe confirmed on the key, then the models Google lists; the log says which one worked). This becomes the AMA transcript source in P3a-2; the fallback is you pasting the transcript.
 
+A busy Gemini model (HTTP 503/500/429) is asked once more after ~30 s, then the next model in the list is used; if every model is busy the job reports "try again later" and the night check tries again the next night.
+
 `PIXIN_RUN_ONCE=ready_check` shows why the WebUI file area may look empty: the path of `Ready to post.md`, whether it exists, its owner and permissions, and the workspace folders the WebUI itself knows (the file is also copied into those). Until confirmed, every approved post's final text is also sent to Telegram (`PIXIN_SEND_FINAL_TEXT=no` turns that off).

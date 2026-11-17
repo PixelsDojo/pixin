@@ -173,6 +173,11 @@ def call(url, start, end, model, key, base=None):
             raise TranscribeError("end", msg)
         if err.code in (400, 403) and re.search(r"video|youtube|private|unavailable|fetch", low):
             raise TranscribeError("blocked", "Gemini could not use the video: %s" % msg)
+        if err.code in (500, 502, 503, 504):
+            e = TranscribeError("busy", "Gemini is busy (HTTP %s): %s" % (err.code, msg))
+            e.retry = 30.0
+            e.daily = False
+            raise e
         if err.code in (401, 403):
             raise TranscribeError("http", "the Gemini key was refused (HTTP %s): %s" % (err.code, msg))
         raise TranscribeError("http", "HTTP %s: %s" % (err.code, msg))
@@ -233,9 +238,11 @@ def transcribe(video, key=None, base=None, chunk_s=None, start_s=0, max_chunks=N
             if not parts:
                 raise TranscribeError("cap", ended)
             break
-        text, got, tries = None, 0, 0
-        while text is None:
-            for mdl in ([model] if model else models):
+        text, got = None, 0
+        order = ([model] + [m for m in models if m != model]) if model else list(models)
+        busy_models = []
+        for mdl in order:
+            for attempt in (1, 2):                                                # a busy or rate-limited model is asked once more after a pause, then the next one
                 try:
                     add_seconds(chunk_s, ledger)                                  # counted BEFORE the call, like xflux: a crash cannot hide a use
                     text, got = call(url, a, b, mdl, key, base)
@@ -247,19 +254,30 @@ def transcribe(video, key=None, base=None, chunk_s=None, start_s=0, max_chunks=N
                     add_seconds(-chunk_s, ledger)                                 # the call did not happen / did not give a piece
                     if err.kind == "no_model":
                         log("model %s did not work for this key (%s); trying the next" % (mdl, str(err)[:140]))
-                        continue
-                    if err.kind == "rate" and tries < 3 and not getattr(err, "daily", False):
-                        tries += 1
-                        wait = min(getattr(err, "retry", 30.0) + 2, 90)
-                        log("rate limit on piece %d (%s); waiting %d s and trying again (%d of 3)" % (i + 1, mdl, wait, tries))
-                        sleep(wait)
+                        break
+                    if err.kind in ("rate", "busy"):
+                        if getattr(err, "daily", False):
+                            log("model %s: its daily limit is used up (%s); trying the next" % (mdl, str(err)[:100]))
+                            busy_models.append(mdl)
+                            break
+                        if attempt == 1:
+                            wait = min(max(getattr(err, "retry", 30.0), 30.0) + 2, 90)
+                            log("%s on piece %d (%s); waiting %d s and trying once more" % ("rate limit" if err.kind == "rate" else "Gemini is busy", i + 1, mdl, wait))
+                            sleep(wait)
+                            continue
+                        log("model %s is still %s; trying the next" % (mdl, "rate limited" if err.kind == "rate" else "busy"))
+                        busy_models.append(mdl)
                         break
                     if err.kind == "end" and parts:
                         text, ended = "", "the video ended"
                         break
                     raise
-            else:
-                raise TranscribeError("no_model", "none of the models (%s) could read the video with this key" % ", ".join(models))
+            if text is not None:
+                break
+        if text is None:
+            if busy_models:
+                raise TranscribeError("busy", "every Gemini model is busy or limited right now (%s); try again later (the night job tries again the next night)" % ", ".join(busy_models))
+            raise TranscribeError("no_model", "none of the models (%s) could read the video with this key" % ", ".join(models))
         if text == "" and ended:
             break
         tokens += got

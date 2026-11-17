@@ -47,6 +47,12 @@ def make(port=0, video_s=2400, models=("gemini-3.5-flash-lite",)):
                 return self._json({"error": {"message": "models/%s is no longer available to new users. Please update your code to use models/gemini-3.8-flash" % m}}, 404)
             if m not in state["models"]:
                 return self._json({"error": {"message": "models/%s is not found for API version v1beta" % m}}, 404)
+            if state.get("busy", {}).get(m):                                 # {model: how many 503s to answer; -1 = always}
+                with lock:
+                    if state["busy"][m] > 0:
+                        state["busy"][m] -= 1
+                    state["calls"].append({"model": m, "busy": True})
+                return self._json({"error": {"code": 503, "message": "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later."}}, 503)
             part = body["contents"][0]["parts"][0]
             meta = part.get("videoMetadata") or {}
             start, end = int(meta.get("startOffset", "0s").rstrip("s")), int(meta.get("endOffset", "0s").rstrip("s"))

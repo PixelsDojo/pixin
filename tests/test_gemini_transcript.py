@@ -99,6 +99,28 @@ class TranscribeTests(Base):
         self.assertTrue(any("gemini-3.8-flash, gemini-3.5-flash-lite, gemini-3.1-flash-lite-preview" in l for l in logs), logs)
         self.assertEqual([c["model"] for c in self.st["calls"]], ["gemini-3.5-flash-lite"])
 
+    def test_a_503_is_waited_out_once_then_the_next_model_is_used_and_all_busy_means_try_tomorrow(self):
+        self.write_models_json(["gemini-3.5-flash-lite", "gemini-3.1-flash-lite-preview"])
+        self.st["models"][:] = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite-preview"]
+        waits, logs = [], []
+        self.st["busy"] = {"gemini-3.8-flash": 1}                                           # busy once: the retry after ~30 s works
+        r = gt.transcribe(VIDEO, key=fake_gemini.KEY, ledger=self.ledger, log=logs.append, sleep=waits.append, max_chunks=1)
+        self.assertEqual(r["model"], "gemini-3.8-flash")
+        self.assertTrue(waits and 30 <= waits[0] <= 40, waits)
+        self.st["busy"], self.st["calls"][:] = {"gemini-3.8-flash": -1}, []                 # busy for good: one retry, then the next model in the list
+        waits.clear()
+        r = gt.transcribe(VIDEO, key=fake_gemini.KEY, ledger=self.ledger, log=logs.append, sleep=waits.append, max_chunks=1)
+        self.assertEqual(r["model"], "gemini-3.5-flash-lite")
+        self.assertEqual([c["model"] for c in self.st["calls"]], ["gemini-3.8-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite"])
+        self.assertEqual(len(waits), 1)
+        self.assertTrue(any("still busy; trying the next" in l for l in logs), logs)
+        self.st["busy"] = {m: -1 for m in self.st["models"]}                                 # everything busy: a clear 'try again later', and nothing counted
+        with self.assertRaises(gt.TranscribeError) as cm:
+            gt.transcribe(VIDEO, key=fake_gemini.KEY, ledger=self.ledger, log=logs.append, sleep=waits.append, max_chunks=1)
+        self.assertEqual(cm.exception.kind, "busy")
+        self.assertIn("try again later", str(cm.exception))
+        self.assertEqual(gt.used_seconds(self.ledger), 1800)                                 # only the two pieces that worked are counted, never the busy attempts
+
     def test_the_newest_flash_is_used_first_when_this_key_can_use_it(self):
         self.write_models_json(["gemini-3.5-flash-lite"])
         self.st["models"][:] = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
