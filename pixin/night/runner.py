@@ -12,7 +12,7 @@ from . import approvals, calendar, facts as facts_mod, llm, ready, rules, source
 from .calendar import SAST
 
 LOG_PREFIX = "[pixin-night] "
-STEP_TIMES = [("news", 1, 0), ("x_research", 1, 20), ("voice_guide", 1, 40), ("slots", 2, 0), ("extras", 2, 40), ("queue_files", 3, 20)]
+STEP_TIMES = [("news", 1, 0), ("x_research", 1, 20), ("voice_guide", 1, 40), ("slots", 2, 0), ("x_research_retry", 2, 20), ("extras", 2, 40), ("queue_files", 3, 20)]
 LIST_AT = (4, 30)
 WORKSPACE = os.environ.get("PIXIN_QUEUE_DIR", os.path.join(os.environ.get("HERMES_HOME", "/opt/data"), "workspace", "pixin-queue"))
 MAX_NEWS_EXTRAS = 2
@@ -112,14 +112,21 @@ class Engine:
                 self.alert("Event or news announced in the Pixels Post: %s %s" % (it["title"], it["link"]))
         log("news: %d new Pixels Post items" % len(new))
 
-    def step_x_research(self, day):
+    def step_x_research(self, day, retry=False):
         if not (self.xf and self.xf.key):
             log("x_research: no XFLUX_API_KEY, skipped")
             return
         try:
             tweets, _, _ = self.xf.search(os.environ.get("PIXIN_NEWS_QUERY", "from:pixels_online"))
         except Exception as err:
-            log("x_research: %s" % str(err)[:160])
+            # a failure on xflux's side (HTTP 5xx, not reachable) is retried ONCE later in the night; a 4xx or the cap is not (it would only burn calls)
+            temporary = isinstance(err, xflux_mod.XfluxError) and (err.kind == "network" or (err.kind == "http" and (err.status or 0) >= 500))
+            if temporary and not retry:
+                self.store.put("x_retry:" + day, "yes")
+                log("x_research: xflux's search failed on THEIR side (%s). 1 call used. Will try ONCE more at 02:20 SAST (calls today: %d of %d)" % (
+                    str(err)[:200], self.xf.used_today(), xflux_mod.DAILY_CAP))
+            else:
+                log("x_research: %s%s" % ("RETRY FAILED too, no more tries tonight: " if retry else "", str(err)[:200]))
             return
         added = 0
         for t in tweets:
@@ -129,12 +136,17 @@ class Engine:
             self.feed.append({"key": "x:" + t["id"], "title": re.sub(r"https?://\S+", "", t["text"])[:90].strip(), "link": t["url"], "published": "", "text": t["text"],
                               "is_event": sources.is_event({"title": t["text"]}), "is_ama": False})
             added += 1
-        log("x_research: %d new posts from the official account (xflux calls today: %d of %d)" % (added, self.xf.used_today(), xflux_mod.DAILY_CAP))
+        log("x_research%s: %d new posts from the official account (xflux calls today: %d of %d)" % (" (retry)" if retry else "", added, self.xf.used_today(), xflux_mod.DAILY_CAP))
+
+    def step_x_research_retry(self, day):
+        if self.store.get("x_retry:" + day) == "yes":
+            self.store.put("x_retry:" + day, "done")
+            self.step_x_research(day, retry=True)
 
     def step_voice_guide(self, day):
         if not (self.xf and self.xf.key) or os.path.exists(writer.VOICE_FILE) or self.store.get("voice_guide_drafted") == "yes":
             return
-        posts, calls, problem = voice.study(self.xf)
+        posts, calls, problem = voice.study(self.xf, log=log)
         if len(posts) < voice.MIN_POSTS:
             log("voice_guide: only %d posts could be read (%s); will try again tomorrow" % (len(posts), problem or "the account has few posts"))
             return

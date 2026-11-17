@@ -316,6 +316,107 @@ class LlmWriterTests(Env):
             llm.complete("s", "u")
 
 
+class FirstNightFixesTests(Env):
+    """The four problems of the first real night."""
+    DAY = "2026-11-16"
+
+    def test_the_night_writer_fills_the_cloudflare_account_id_like_the_probe_does(self):
+        provs = {"providers": [{"name": "cf", "kind": "openai", "baseUrl": "https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1",
+                                "keyEnv": "CF_KEY", "extraEnv": ["CLOUDFLARE_ACCOUNT_ID"]}]}
+        path = os.path.join(self.tmp, "cf.json")
+        with open(path, "w") as fh:
+            json.dump(provs, fh)
+        os.environ.update(PIXIN_PROVIDERS_FILE=path, CF_KEY="cfkey")
+        os.environ.pop("CLOUDFLARE_ACCOUNT_ID", None)
+        self.assertEqual(voice_check.provider_info("cf")["missingEnv"], ["CLOUDFLARE_ACCOUNT_ID"])
+        os.environ["CLOUDFLARE_ACCOUNT_ID"] = "abc123"
+        self.assertEqual(voice_check.provider_info("cf")["base"], "https://api.cloudflare.com/client/v4/accounts/abc123/ai/v1")
+
+    def test_an_empty_answer_is_asked_again_with_room_and_the_reason_is_logged(self):
+        # a model that thinks first: no text while max_tokens is small or a system message is present
+        import http.server
+        seen = []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                seen.append((body["max_tokens"], [m["role"] for m in body["messages"]], self.headers.get("User-Agent")))
+                ok = body["max_tokens"] >= 1500 and len(body["messages"]) == 1
+                msg = {"content": "the answer"} if ok else {"content": None, "reasoning_content": "hmm..."}
+                raw = json.dumps({"choices": [{"message": msg, "finish_reason": "stop" if ok else "length"}]}).encode()
+                self.send_response(200); self.send_header("Content-Length", str(len(raw))); self.end_headers(); self.wfile.write(raw)
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        self.providers["providers"][0]["baseUrl"] = "http://127.0.0.1:%d/v1" % srv.server_address[1]
+        with open(os.path.join(self.tmp, "providers.json"), "w") as fh:
+            json.dump(self.providers, fh)
+        logs = []
+        res = llm.complete("sys", "user", max_tokens=300, log=logs.append)
+        self.assertEqual((res["provider"], res["text"]), ("p1", "the answer"))
+        self.assertEqual([x[0] for x in seen], [300, 1500])
+        self.assertEqual(seen[1][1], ["user"])
+        self.assertEqual(seen[0][2], "node")
+
+    def test_every_failure_reason_is_logged_with_the_provider_and_model(self):
+        self.set_chain([("p1", "p1-model"), ("p2", "p2-model")])
+        os.environ["P1_KEY"] = "wrong-key"
+        logs = []
+        res = llm.complete("sys", "user", log=logs.append)
+        self.assertEqual(res["provider"], "p2")
+        self.assertTrue(any("p1/p1-model: HTTP 401" in l for l in logs), logs)
+
+    def test_the_voice_guide_falls_back_to_a_search_and_logs_the_structure_when_the_timeline_is_unreadable(self):
+        xf = self.xf()
+        calls = []
+
+        def timeline(handle, cursor=None):
+            calls.append("timeline")
+            return [], None, {"weird": {"items": [{"a": 1}]}}
+        xf.timeline = timeline
+        logs = []
+        posts, n, problem = voice.study(xf, log=logs.append)
+        self.assertEqual(calls, ["timeline"])
+        self.assertTrue(any("structure:" in l and "weird" in l for l in logs), logs)
+        self.assertEqual(n, 2)                                                                  # the timeline and ONE search, no more
+        self.assertTrue(any("from%3Apixelsdojo" in c for c in self.xsrv["calls"]))
+
+    def test_a_502_from_xflux_search_is_retried_once_later_in_the_night_and_logged_clearly(self):
+        eng = self.engine()
+        self.xsrv["fail"] = 502
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            eng.step_x_research(self.DAY)
+            self.assertEqual(self.store.get("x_retry:" + self.DAY), "yes")
+            eng.step_x_research_retry(self.DAY)                                                  # still down: one retry, then no more
+            eng.step_x_research_retry(self.DAY)
+        out = buf.getvalue()
+        self.assertIn("on THEIR side", out)
+        self.assertIn("RETRY FAILED too", out)
+        searches = [c for c in self.xsrv["calls"] if "/tweets/search" in c]
+        self.assertEqual(len(searches), 2)
+        self.assertEqual(self.store.used(self.DAY, "xflux"), 2)
+
+    def test_a_4xx_from_xflux_is_not_retried(self):
+        eng = self.engine()
+        self.xsrv["fail"] = 401
+        with contextlib.redirect_stdout(io.StringIO()):
+            eng.step_x_research(self.DAY)
+            eng.step_x_research_retry(self.DAY)
+        self.assertEqual(len([c for c in self.xsrv["calls"] if "/tweets/search" in c]), 1)
+
+    def test_the_retry_step_does_nothing_when_the_first_search_worked(self):
+        eng = self.engine()
+        with contextlib.redirect_stdout(io.StringIO()):
+            eng.step_x_research(self.DAY)
+            eng.step_x_research_retry(self.DAY)
+        self.assertEqual(len([c for c in self.xsrv["calls"] if "/tweets/search" in c]), 1)
+
+
 class FactsTests(Env):
     def facts(self, day="2026-11-16", feed=None):
         return facts_mod.Facts(self.store, self.door, self.xf(day), feed if feed is not None else sources.pixels_post(self.feedsrv["url"]), day)

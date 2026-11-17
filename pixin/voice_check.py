@@ -64,6 +64,9 @@ def provider_info(name):
     path = os.environ.get("PIXIN_PROVIDERS_FILE") or os.path.join(HERE, "providers.json")
     for p in (load_json(path) or {}).get("providers", []):
         if p.get("name") == name:
+            p = probe_models.expand_provider(p)              # {CLOUDFLARE_ACCOUNT_ID} etc. in the address, exactly as the probe does
+            if p.get("missingEnv"):
+                return {"base": "", "key": "", "keyEnv": p["keyEnv"], "missingEnv": p["missingEnv"]}
             base = p["baseUrl"].rstrip("/")
             if p.get("kind") == "gemini":
                 base += "/openai"                      # Gemini's OpenAI-compatible endpoint
