@@ -77,7 +77,7 @@ class Engine:
         self.feed = []
         self.facts = None
         self.approvals = approvals.Approvals(store, door, day_fn=lambda: calendar.day_str(calendar.now_sast(clock())), log=log, facts_for=self._facts_for)
-        self.intake = intake_mod.Intake(store, bot, log=log, now_fn=lambda: clock().timestamp(), on_transcript=self.on_transcript, on_article=self.on_article,
+        self.intake = intake_mod.Intake(store, bot, log=log, now_fn=lambda: clock().timestamp(), on_transcript=self.on_transcript, on_article=self.on_article, on_change=self.write_ama_file,
                                     day_fn=lambda: calendar.day_str(calendar.now_sast(clock())))
 
     def on_transcript(self, row, transcript_id):
@@ -120,14 +120,23 @@ class Engine:
                 self.alert("Event or news announced in the Pixels Post: %s %s" % (it["title"], it["link"]))
         log("news: %d new Pixels Post items" % len(new))
 
+    def write_ama_file(self):
+        try:
+            ama_mod.write_waiting_file(self.store)
+        except OSError as err:
+            log("could not write the AMA waiting file: %s" % err)
+
     def step_ama_watch(self, day):
+        ama_mod.purge_old(self.store, log)
         new = ama_mod.detect(self.store, xf=self.xf, now=clock().astimezone(datetime.timezone.utc).replace(tzinfo=None), log=log)
         log("ama_watch: %d new AMA/live stream(s)%s; waiting for a transcript: %d" % (len(new), (" (" + "; ".join(new)[:140] + ")") if new else "", len(self.store.amas("waiting"))))
+        self.write_ama_file()
 
     def ama_reminders(self, day, force=False):
         n = ama_mod.send_reminders(self.store, self.bot, day, now=clock().astimezone(datetime.timezone.utc).replace(tzinfo=None), force=force)
         if n:
             log("ama_remind: reminded about %d AMA(s) waiting for a transcript" % n)
+        self.write_ama_file()
         return n
 
     def step_x_research(self, day, retry=False):

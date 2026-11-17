@@ -122,10 +122,12 @@ def job_ama_check(eng, day):
             out("  - %s | %s | %s | looks like an AMA/live stream: %s" % (v["published"][:16], v["title"][:70], v["vid"], "YES" if ama.looks_like_ama(v["title"]) else "no"))
     except Exception as err:
         out("the feed could NOT be read from this server: %s: %s (the night job then uses the @pixels_online posts through xflux)" % (type(err).__name__, str(err)[:160]))
+    ama.purge_old(eng.store, out)
     new = ama.detect(eng.store, xf=eng.xf, log=out)
     out("new AMAs added now: %d%s" % (len(new), (" (" + "; ".join(new)[:200] + ")") if new else ""))
     for r in eng.store.amas():
-        out("AMA %d [%s] %s | stream time (UTC) %s | last reminder %s" % (r["n"], r["status"], r["title"][:70], r["published"], r["reminded"] or "never"))
+        out("AMA %d [%s] %s | stream %s | last reminder %s" % (r["n"], r["status"], r["title"][:70], ama.sast(r["published"]), r["reminded"] or "never"))
+    out("the waiting list was written to %s" % ama.write_waiting_file(eng.store))
     return 0
 
 

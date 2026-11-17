@@ -12,17 +12,17 @@ import night_fakes as nf  # noqa: E402
 import test_night as T  # noqa: E402
 from night import ama, docx, intake, runner  # noqa: E402
 
-NOW = datetime.datetime(2026, 11, 17, 8, 0, 0)          # UTC
+NOW = datetime.datetime(2026, 11, 18, 8, 0, 0)          # UTC
 YT_XML = """<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns="http://www.w3.org/2005/Atom">
  <entry><id>yt:video:AAA11111111</id><yt:videoId>AAA11111111</yt:videoId><title>Pixels AMA with the team - November</title>
-  <link rel="alternate" href="https://www.youtube.com/watch?v=AAA11111111"/><published>2026-11-15T15:00:00+00:00</published></entry>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=AAA11111111"/><published>2026-11-16T15:00:00+00:00</published></entry>
  <entry><id>yt:video:BBB22222222</id><yt:videoId>BBB22222222</yt:videoId><title>Farming trailer</title>
-  <link rel="alternate" href="https://www.youtube.com/watch?v=BBB22222222"/><published>2026-11-16T15:00:00+00:00</published></entry>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=BBB22222222"/><published>2026-11-17T15:00:00+00:00</published></entry>
  <entry><id>yt:video:CCC33333333</id><yt:videoId>CCC33333333</yt:videoId><title>Pixels AMA - old one</title>
   <link rel="alternate" href="https://www.youtube.com/watch?v=CCC33333333"/><published>2026-09-01T15:00:00+00:00</published></entry>
  <entry><id>yt:video:DDD44444444</id><yt:videoId>DDD44444444</yt:videoId><title>Live stream tomorrow</title>
-  <link rel="alternate" href="https://www.youtube.com/watch?v=DDD44444444"/><published>2026-11-18T15:00:00+00:00</published></entry>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=DDD44444444"/><published>2026-11-19T15:00:00+00:00</published></entry>
 </feed>"""
 LONG = "Luke: welcome everyone to the AMA. " + "Heidi: here is another answer about farming and land. " * 12
 
@@ -33,14 +33,14 @@ class DetectTests(T.Env):
         self.assertEqual(new, ["Pixels AMA with the team - November"])                   # not the trailer, not the old one, not one in the future
         self.assertEqual(ama.detect(self.store, feed_fn=lambda: ama.parse_youtube_feed(YT_XML), now=NOW, log=lambda m: None), [])
         row = self.store.amas("waiting")[0]
-        self.assertEqual((row["vid"], row["published"]), ("AAA11111111", "2026-11-15 15:00:00"))
+        self.assertEqual((row["vid"], row["published"]), ("AAA11111111", "2026-11-16 15:00:00"))
 
     def test_the_feed_that_cannot_be_read_falls_back_to_one_xflux_search_a_day(self):
         def boom():
             raise OSError("blocked")
         logs = []
         xf = self.xf()
-        xf.search = lambda q, cursor=None: ([{"id": "9", "text": "Join our community AMA live tomorrow with the team and answer your questions", "created_at": "2026-11-15T15:00:00Z",
+        xf.search = lambda q, cursor=None: ([{"id": "9", "text": "Join our community AMA live tomorrow with the team and answer your questions", "created_at": "2026-11-16T15:00:00Z",
                                               "url": "https://twitter.com/pixels_online/status/9", "likes": 1}], None, {})
         new = ama.detect(self.store, feed_fn=boom, xf=xf, now=NOW, log=logs.append)
         self.assertEqual(len(new), 1)
@@ -57,21 +57,52 @@ class DetectTests(T.Env):
         self.assertEqual(ama.detect(self.store, feed_fn=lambda: ama.parse_youtube_feed(xml), now=NOW, log=lambda m: None), [])
 
 
+class CutoffAndFileTests(T.Env):
+    def test_only_streams_from_16_nov_onward_count_and_old_waiting_ones_are_closed(self):
+        xml = YT_XML.replace("2026-11-16T15:00:00+00:00", "2026-11-15T10:00:00+00:00")                 # 15 Nov 12:00 SAST: before the cutoff
+        self.assertEqual(ama.detect(self.store, feed_fn=lambda: ama.parse_youtube_feed(xml), now=NOW, log=lambda m: None), [])
+        self.store.add_ama("old1", "Pixels AMA before", "", "2026-11-14 10:00:00", "youtube")
+        self.store.add_ama("new1", "Pixels AMA after", "", "2026-11-16 08:00:00", "youtube")
+        self.assertEqual(ama.purge_old(self.store, lambda m: None), 1)
+        self.assertEqual([(r["title"], r["status"]) for r in self.store.amas()], [("Pixels AMA before", "skipped"), ("Pixels AMA after", "waiting")])
+
+    def test_the_waiting_list_is_also_a_file_in_the_webui_workspace(self):
+        ama.detect(self.store, feed_fn=lambda: ama.parse_youtube_feed(YT_XML), now=NOW, log=lambda m: None)
+        path = ama.write_waiting_file(self.store, os.path.join(self.tmp, "AMA waiting.md"))
+        text = open(path).read()
+        self.assertIn("## 1. Pixels AMA with the team - November", text)
+        self.assertIn("Stream: Mon 16 Nov 2026, 17:00 SAST", text)
+        self.assertIn("https://www.youtube.com/watch?v=AAA11111111", text)
+        self.store.set_ama(1, status="done")
+        self.assertIn("Nothing is waiting", open(ama.write_waiting_file(self.store, path)).read())
+
+    def test_the_engine_rewrites_the_file_when_the_list_changes(self):
+        os.environ["PIXIN_AMA_FILE"] = os.path.join(self.tmp, "AMA waiting.md")
+        eng = self.engine()
+        eng.xf = None
+        ama.detect(self.store, feed_fn=lambda: ama.parse_youtube_feed(YT_XML), now=NOW, log=lambda m: None)
+        eng.write_ama_file()
+        self.assertIn("November", open(os.environ["PIXIN_AMA_FILE"]).read())
+        eng.intake.handle({"update_id": 1, "chat": nf.TG_CHAT, "text": "ama skip 1", "caption": "", "document": None, "photos": []})
+        self.assertIn("Nothing is waiting", open(os.environ["PIXIN_AMA_FILE"]).read())
+
+
 class ReminderTests(T.Env):
     def test_the_reminder_comes_24_hours_after_the_stream_and_then_every_day_until_the_transcript_is_here(self):
         ama.detect(self.store, feed_fn=lambda: ama.parse_youtube_feed(YT_XML), now=NOW, log=lambda m: None)       # stream: 15 Nov 15:00 UTC
         bot = self.bot()
-        early = datetime.datetime(2026, 11, 16, 14, 0)
-        self.assertEqual(ama.send_reminders(self.store, bot, "2026-11-16", now=early), 0)                       # 23 hours: too early
-        self.assertEqual(ama.send_reminders(self.store, bot, "2026-11-16", now=datetime.datetime(2026, 11, 16, 15, 1)), 1)
-        self.assertEqual(ama.send_reminders(self.store, bot, "2026-11-16", now=datetime.datetime(2026, 11, 16, 16, 0)), 0)  # once a day
-        self.assertEqual(ama.send_reminders(self.store, bot, "2026-11-17", now=NOW), 1)                         # next day: again
+        early = datetime.datetime(2026, 11, 17, 14, 0)
+        self.assertEqual(ama.send_reminders(self.store, bot, "2026-11-17", now=early), 0)                       # 23 hours: too early
+        self.assertEqual(ama.send_reminders(self.store, bot, "2026-11-17", now=datetime.datetime(2026, 11, 17, 15, 1)), 1)
+        self.assertEqual(ama.send_reminders(self.store, bot, "2026-11-17", now=datetime.datetime(2026, 11, 17, 16, 0)), 0)  # once a day
+        self.assertEqual(ama.send_reminders(self.store, bot, "2026-11-18", now=NOW), 1)                         # next day: again
         sent = [m["text"] for m in self.tg["sent_fn"]()] if "sent_fn" in self.tg else [m["text"] for m in self.tg["sent"]]
         self.assertTrue(all(t.startswith("AMA transcript should be out: paste it.") for t in sent) and len(sent) == 2, sent)
-        self.assertIn("Pixels AMA with the team - November", sent[0])
+        self.assertIn("Pixels AMA with the team - November | stream: Mon 16 Nov 2026, 17:00 SAST | https://www.youtube.com/watch?v=AAA11111111", sent[0])
+        self.assertIn("AMA waiting.md", sent[0])
         n = self.store.amas()[0]["n"]
         self.store.set_ama(n, status="skipped")
-        self.assertEqual(ama.send_reminders(self.store, bot, "2026-11-18", now=NOW + datetime.timedelta(days=1)), 0)   # skipped / pasted: no more
+        self.assertEqual(ama.send_reminders(self.store, bot, "2026-11-19", now=NOW + datetime.timedelta(days=1)), 0)   # skipped / pasted: no more
 
 
 class IntakeTests(T.Env):
@@ -94,7 +125,7 @@ class IntakeTests(T.Env):
     def test_a_txt_file_is_the_whole_transcript(self):
         m = self.doc("ama.txt", LONG)
         reply = self.it.handle(m)
-        self.assertIn("Got the transcript", reply)
+        self.assertIn("Transcript received", reply)
         row = self.store.amas()[0]
         self.assertEqual(row["status"], "got")
         self.assertEqual(self.store.transcript(row["transcript_id"])["text"], LONG.strip())
@@ -115,13 +146,13 @@ class IntakeTests(T.Env):
         self.t[0] += 601
         out = self.it.flush_quiet()
         self.assertEqual(len(out), 1)
-        self.assertIn("Got the transcript", out[0])
+        self.assertIn("Transcript received", out[0])
 
     def test_with_two_ama_waiting_it_asks_which_one(self):
         self.store.add_ama("manual:2", "Second AMA", "", "", "manual")
         self.assertIn("Say which one", self.it.handle(self.msg("transcript: " + LONG)))
         self.assertIn("1.", self.it.handle(self.msg("ama list")))
-        self.assertIn("Got the transcript", self.it.handle(self.doc("x.txt", LONG, caption="transcript 2")))
+        self.assertIn("Transcript received", self.it.handle(self.doc("x.txt", LONG, caption="transcript 2")))
         self.assertEqual(self.store.ama(2)["status"], "got")
 
     def test_a_word_document_is_read(self):
@@ -133,7 +164,7 @@ class IntakeTests(T.Env):
             z.writestr("word/document.xml", '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>%s</w:body></w:document>' % body)
         self.assertIn("welcome everyone", docx.to_text(buf.getvalue()))
         reply = self.it.handle(self.doc("ama.docx", buf.getvalue().hex(), hex=True))
-        self.assertIn("Got the transcript", reply)
+        self.assertIn("Transcript received", reply)
 
     def test_too_short_and_skip_and_unrelated_messages(self):
         self.assertIn("too short", self.it.handle(self.msg("transcript: tiny")) and self.it.handle(self.msg("transcript done")))
@@ -163,7 +194,7 @@ class IntakeTests(T.Env):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(eng.poll_once(timeout=1), 2)
         sent = [m["text"] for m in self.tg["sent"]]
-        self.assertTrue(any("Got the transcript" in s for s in sent), sent)
+        self.assertTrue(any("Transcript received" in s for s in sent), sent)
         self.assertEqual(self.store.amas()[0]["status"], "got")
 
 

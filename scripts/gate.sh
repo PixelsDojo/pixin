@@ -837,7 +837,7 @@ sleep 1
 TGB=http://127.0.0.1:8120
 NIGHT_ENV=(-e PIXIN_TELEGRAM_API=$TGB -e PIXIN_TELEGRAM_BOT_TOKEN=123456:TEST-token-abcdef -e PIXIN_TELEGRAM_CHAT_ID=4242
     -e XFLUX_API_KEY=xflux_test_key_0123456789 -e XFLUX_BASE_URL=http://127.0.0.1:8121/api/v1 -e XFLUX_DAILY_CAP=6
-    -e PIXIN_NEWS_FEED_URL=http://127.0.0.1:8122/feed -e PIXIN_YT_FEED_URL=http://127.0.0.1:8122/yt -e PIXIN_RUN_ONCE=night_now)
+    -e PIXIN_NEWS_FEED_URL=http://127.0.0.1:8122/feed -e PIXIN_YT_FEED_URL=http://127.0.0.1:8122/yt -e PIXIN_AMA_SINCE=2020-01-01 -e PIXIN_RUN_ONCE=night_now)
 docker rm -f "$CTN" >/dev/null 2>&1
 start_container "${ALL_KEYS[@]}" "${RO_VARS[@]}" "${NIGHT_ENV[@]}"
 wait_health >/dev/null
@@ -887,9 +887,10 @@ check "an AMA on the YouTube channel feed is found at night, and the owner gets 
 import json, sys
 st = json.load(sys.stdin)
 print("yes" if any(m["text"].startswith("AMA transcript should be out: paste it.") and "gate test" in m["text"] for m in st["sent"]) else "no")')"
+check "the waiting list is also a WebUI file 'AMA waiting.md' (date in SAST, link)" "$(docker exec $CTN sh -c 'grep -q "SAST" "/opt/data/workspace/AMA waiting.md" && grep -q "GATEAMA0001" "/opt/data/workspace/AMA waiting.md" && echo yes || echo no')"
 curl -s -X POST --data-urlencode "chat=4242" --data-urlencode "name=ama.txt" --data-urlencode "content=$(python3 -c 'print("Luke: welcome to the gate AMA. " + "Heidi: an answer about farming and land. " * 12)')" $TGB/_inject_doc >/dev/null
-for i in $(seq 1 45); do curl -s $TGB/_state | grep -q 'Got the transcript' && break; sleep 2; done
-check "a transcript sent as a .txt file in Telegram is received and saved for that AMA" "$(curl -s $TGB/_state | grep -q 'Got the transcript for' && curl -s $TGB/_state | grep -q 'gate test' && echo yes || echo no)"
+for i in $(seq 1 45); do curl -s $TGB/_state | grep -q 'Transcript received' && break; sleep 2; done
+check "a transcript sent as a .txt file in Telegram is received and saved for that AMA" "$(curl -s $TGB/_state | grep -q 'Transcript received' && curl -s $TGB/_state | grep -q 'gate test' && echo yes || echo no)"
 XS=$(curl -s http://127.0.0.1:8121/_state)
 check "xflux was only read (GET) and the hard cap of 6 calls was not passed" "$(echo "$XS" | python3 -c '
 import json, sys

@@ -29,12 +29,13 @@ def clean_transcript(text):
 
 
 class Intake:
-    def __init__(self, store, bot=None, log=None, now_fn=None, on_transcript=None, on_article=None, day_fn=None):
+    def __init__(self, store, bot=None, log=None, now_fn=None, on_transcript=None, on_article=None, day_fn=None, on_change=None):
         self.store, self.bot = store, bot
         self.day_fn = day_fn or (lambda: time.strftime("%Y-%m-%d", time.gmtime(self.now())))
         self.log = log or (lambda m: None)
         self.now = now_fn or time.time
         self.on_transcript = on_transcript          # called with (ama row, transcript id) when a transcript is complete (P3a-2b makes the thread + wiki draft)
+        self.on_change = on_change or (lambda: None)         # the AMA list changed: the WebUI file 'AMA waiting.md' is rewritten
         self.on_article = on_article                # P3a-2c
 
     # ---- which AMA ----
@@ -89,7 +90,7 @@ class Intake:
                 self.on_transcript(self.store.ama(row["n"]), tid)
             except Exception as err:                                       # the transcript is saved either way
                 self.log("making content from the transcript failed: %s %s" % (type(err).__name__, str(err)[:120]))
-        return "Got the transcript for \"%s\": %s characters from %d %s. Saved." % (row["title"], "{:,}".format(len(text)), len(pieces), "piece" if len(pieces) == 1 else "pieces")
+        return "Transcript received ✅ (AMA %s): \"%s\", %s characters from %d %s." % (ama.sast(row["published"], False), row["title"], "{:,}".format(len(text)), len(pieces), "piece" if len(pieces) == 1 else "pieces")
 
     def flush_quiet(self):
         """Transcripts sent as messages: finish the ones that have been quiet for QUIET_S. -> [reply texts] (the caller sends them)."""
@@ -103,6 +104,15 @@ class Intake:
 
     # ---- one message ----
     def handle(self, msg):
+        reply = self._handle(msg)
+        if reply is not None:
+            try:
+                self.on_change()
+            except OSError:
+                pass
+        return reply
+
+    def _handle(self, msg):
         text, caption, doc = (msg.get("text") or "").strip(), (msg.get("caption") or "").strip(), msg.get("document")
         low = text.lower()
         if re.match(r"^ama\s+list\b", low):

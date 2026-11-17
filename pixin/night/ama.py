@@ -13,6 +13,7 @@ CHANNEL_ID = os.environ.get("PIXIN_YT_CHANNEL_ID", "UCGWT4IEdvQNO8ttikHiuJLA")  
 FEED_URL = os.environ.get("PIXIN_YT_FEED_URL") or "https://www.youtube.com/feeds/videos.xml?channel_id=" + CHANNEL_ID
 LOOKBACK_DAYS = int(os.environ.get("PIXIN_AMA_LOOKBACK_DAYS", "10") or 10)           # older streams are not chased
 REMIND_AFTER_H = int(os.environ.get("PIXIN_AMA_REMIND_AFTER_HOURS", "24") or 24)
+SINCE = os.environ.get("PIXIN_AMA_SINCE", "2026-11-16")                              # only streams from this SAST date onward count
 REMIND_AT = (9, 0)                                                                    # SAST: the daily reminder
 AMA_RE = re.compile(r"\b(ama|ask me anything|town hall|live ?stream|livestream|live|community call|dev ?stream|stream)\b", re.I)
 YT = "{http://www.youtube.com/xml/schemas/2015}"
@@ -39,6 +40,59 @@ def utc(text):
     if d.tzinfo:
         d = d.astimezone(datetime.timezone.utc).replace(tzinfo=None)
     return d
+
+
+def since_utc():
+    """The first moment (UTC) that counts: SINCE at 00:00 SAST."""
+    d = datetime.datetime.fromisoformat(SINCE)
+    return d - datetime.timedelta(hours=2)
+
+
+def sast(published, with_time=True):
+    """'2026-11-16 15:00:00' (UTC) -> 'Mon 16 Nov 2026, 17:00 SAST' (or without the time)."""
+    when = utc(published)
+    if not when:
+        return "date unknown"
+    t = when + datetime.timedelta(hours=2)
+    return "%s %d %s %d%s" % (calendar.DAYS[t.weekday()], t.day, t.strftime("%b"), t.year, (", %s SAST" % t.strftime("%H:%M")) if with_time else "")
+
+
+def purge_old(store, log=print):
+    """Waiting AMAs from before SINCE are closed (skipped): they do not count any more. -> how many."""
+    n = 0
+    for r in store.amas("waiting"):
+        when = utc(r.get("published"))
+        if when and when < since_utc():
+            store.set_ama(r["n"], status="skipped")
+            n += 1
+    if n:
+        log("ama_watch: %d AMA(s) from before %s were closed (they do not count)" % (n, SINCE))
+    return n
+
+
+def waiting_file():
+    from . import ready
+    return os.environ.get("PIXIN_AMA_FILE") or os.path.join(os.path.dirname(ready.FILE), "AMA waiting.md")
+
+
+def write_waiting_file(store, path=None):
+    """The same list as the Telegram reminder, as a file in the WebUI workspace: 'AMA waiting.md'. Rebuilt from the tracker every time. -> the path."""
+    path = path or waiting_file()
+    rows = store.amas()
+    wait = [r for r in rows if r["status"] == "waiting"]
+    out = ["# AMA waiting", "", "AMAs / live streams (from %s on) waiting for their transcript. Send it from the site's /admin page (\"Send transcript to Pixin\") or in Telegram." % SINCE, ""]
+    if not wait:
+        out.append("Nothing is waiting for a transcript.")
+    for r in wait:
+        out += ["## %d. %s" % (r["n"], r["title"]), "- Stream: %s" % sast(r["published"]), "- Link: %s" % (r["link"] or "(none)"), "- Last reminder: %s" % (r["reminded"] or "not yet (the first one comes 24 hours after the stream)"), ""]
+    done = [r for r in rows if r["status"] != "waiting"]
+    if done:
+        out += ["## Closed", ""] + ["- %d. %s (%s): %s" % (r["n"], r["title"], sast(r["published"], False), {"got": "transcript received", "done": "already covered", "skipped": "skipped"}.get(r["status"], r["status"])) for r in done[-15:]] + [""]
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path + ".tmp", "w", encoding="utf-8") as fh:
+        fh.write("\n".join(out).rstrip() + "\n")
+    os.replace(path + ".tmp", path)
+    return path
 
 
 def parse_youtube_feed(xml_text):
@@ -83,7 +137,7 @@ def detect(store, feed_fn=None, xf=None, now=None, log=print):
     new = []
     for c in cands:
         when = utc(c.get("published"))
-        if not c.get("vid") or not looks_like_ama(c.get("title")) or not when or now - when > datetime.timedelta(days=LOOKBACK_DAYS) or when > now:
+        if not c.get("vid") or not looks_like_ama(c.get("title")) or not when or now - when > datetime.timedelta(days=LOOKBACK_DAYS) or when > now or when < since_utc():
             continue
         if store.covered(c["title"]):
             continue
@@ -100,8 +154,8 @@ def due(row, now):
 def reminder_text(rows):
     lines = ["AMA transcript should be out: paste it."]
     for r in rows:
-        lines.append("%d. %s%s" % (r["n"], r["title"], (" " + r["link"]) if r["link"] else ""))
-    lines.append("Send it here as a .txt file, or as messages starting with: transcript: <text> (then: transcript done). With several AMAs waiting, use: transcript 2: <text>. "
+        lines.append("%d. %s | stream: %s%s" % (r["n"], r["title"], sast(r["published"]), (" | " + r["link"]) if r["link"] else ""))
+    lines.append("Easiest from a laptop: the site's /admin page, \"Send transcript to Pixin\". The list is also in the WebUI file \"AMA waiting.md\". Or here in Telegram: a .txt file, or messages starting with transcript: <text> (then: transcript done); with several AMAs waiting, transcript 2: <text>. "
                  "I remind you every day until it is here. Already covered: ama done %d. Not needed: ama skip %d." % (rows[0]["n"], rows[0]["n"]))
     return "\n".join(lines)
 
