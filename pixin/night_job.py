@@ -4,6 +4,7 @@
   xflux_test     call xflux twice (the account, then its timeline) and show what came back, so a wrong path or key is visible. Uses 2 of the 25 daily calls.
   tracker        what the tracker holds: ledger, idea bank, today's items, the xflux counter
   queue          today's list as it would be sent, without sending it
+  ready_check    why does the WebUI file area show nothing: the path of "Ready to post.md", whether it exists, owner/permissions, the WebUI's workspace folders
   voice_guide    study the Pixels Dojo X posts through xflux now and draft the voice guide (up to PIXIN_VOICE_STUDY_CALLS calls)
   telegram_test  send one test message to your chat and say which bot answered (the token is never shown)
 """
@@ -124,7 +125,60 @@ def job_telegram_test(eng, day):
         return 1
 
 
-JOBS = {"night_now": job_night_now, "xflux_test": job_xflux_test, "tracker": job_tracker, "queue": job_queue, "voice_guide": job_voice_guide, "telegram_test": job_telegram_test}
+def job_ready_check(eng, day):
+    """Why does the WebUI file area show nothing? Everything that decides it, in the log: where the file is written, whether it is there, who owns it and who
+    runs the WebUI, and which workspace folders the WebUI itself knows about."""
+    import grp
+    import pwd
+    from night import ready
+    path = ready.FILE
+    def who(st):
+        try:
+            return "%s:%s" % (pwd.getpwuid(st.st_uid).pw_name, grp.getgrgid(st.st_gid).gr_name)
+        except KeyError:
+            return "%d:%d" % (st.st_uid, st.st_gid)
+    out("this job runs as %s (uid %d); the night engine and the WebUI both run as 'hermes' (s6-setuidgid)" % (pwd.getpwuid(os.getuid()).pw_name, os.getuid()))
+    out("Ready to post file path (PIXIN_READY_FILE or HERMES_HOME/workspace): %s" % path)
+    out("WebUI workspace per its start script (HERMES_WEBUI_DEFAULT_WORKSPACE): %s" % (os.environ.get("HERMES_WEBUI_DEFAULT_WORKSPACE") or "(not set here; the WebUI script defaults to /opt/data/workspace)"))
+    out("WebUI state folder: %s" % (os.environ.get("HERMES_WEBUI_STATE_DIR") or "/opt/data/webui (default)"))
+    try:
+        wrote = ready.write(eng.store)
+        out("write test: OK, %s written" % wrote)
+    except OSError as err:
+        out("write test FAILED: %s" % err)
+    for label, p in (("file", path), ("its folder", os.path.dirname(path)), ("/opt/data", "/opt/data")):
+        try:
+            st = os.stat(p)
+            out("%s %s: exists=yes owner=%s mode=%s size=%d" % (label, p, who(st), oct(st.st_mode & 0o7777), st.st_size))
+        except OSError as err:
+            out("%s %s: exists=NO (%s)" % (label, p, type(err).__name__))
+    folder = os.path.dirname(path)
+    try:
+        out("files in %s: %s" % (folder, ", ".join(sorted(os.listdir(folder))[:20]) or "(empty)"))
+    except OSError as err:
+        out("cannot list %s: %s" % (folder, err))
+    spaces = ready.webui_workspaces()
+    out("workspace folders the WebUI knows (%d): %s" % (len(spaces), "; ".join("%s [from %s]" % w for w in spaces) or "none found"))
+    for folder, where in spaces:
+        target = os.path.join(folder, os.path.basename(path))
+        out("  %s: folder exists=%s, has the file=%s" % (folder, os.path.isdir(folder), os.path.exists(target)))
+    for state in ready._webui_state_dirs()[:3]:
+        for name in ("workspaces.json", "last_workspace.txt", "settings.json"):
+            fp = os.path.join(state, name)
+            if os.path.exists(fp):
+                try:
+                    txt = ready._read(fp)
+                    if name == "settings.json":
+                        import json as _j
+                        d = _j.loads(txt or "{}")
+                        txt = "keys: %s; default_workspace=%s; show_files/file panel settings: %s" % (", ".join(sorted(d)[:25]), d.get("default_workspace"), {k: v for k, v in d.items() if "file" in k.lower() or "panel" in k.lower()})
+                    out("%s: %s" % (fp, " ".join(txt.split())[:300]))
+                except (OSError, ValueError) as err:
+                    out("%s: unreadable (%s)" % (fp, err))
+    return 0
+
+
+JOBS = {"ready_check": job_ready_check, "night_now": job_night_now, "xflux_test": job_xflux_test, "tracker": job_tracker, "queue": job_queue, "voice_guide": job_voice_guide, "telegram_test": job_telegram_test}
 
 
 def main(argv=None):

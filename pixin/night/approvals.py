@@ -129,6 +129,9 @@ class Approvals:
                     replies.append(msg)
         if ready_texts:
             replies.append(self._ready_line(ready_texts))
+            if os.environ.get("PIXIN_SEND_FINAL_TEXT", "yes").lower() not in ("no", "0", "off", "false"):
+                for t in ready_texts:                                     # until the WebUI file is confirmed to show up: the final text here too, ready to copy
+                    replies.append("Final text (copy and post):\n" + t)
         left = [i for i in self.store.items_for(self.list_day(), "pending")]
         if action != "show" and not left:
             replies.append("That is everything on today's list.")

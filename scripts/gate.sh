@@ -617,7 +617,7 @@ echo "-- a value that is not a job runs nothing"
 docker rm -f "$CTN" >/dev/null 2>&1
 start_container "${ALL_KEYS[@]}" "${RO_VARS[@]}" -e PIXIN_RUN_ONCE=format_disk
 wait_health >/dev/null
-check "an unknown PIXIN_RUN_ONCE value is explained in the log and nothing is run" "$(wait_log 'is not a job. Use one of: chain, coverage, night_now, probe, queue, telegram_test, tracker, transcript_test, voice_check, voice_check_all, voice_guide, xflux_test' 120)"
+check "an unknown PIXIN_RUN_ONCE value is explained in the log and nothing is run" "$(wait_log 'is not a job. Use one of: chain, coverage, night_now, probe, queue, ready_check, telegram_test, tracker, transcript_test, voice_check, voice_check_all, voice_guide, xflux_test' 120)"
 check "...no START line for it" "$(docker logs $CTN 2>&1 | grep -c 'START format_disk' | grep -qx 0 && echo yes || echo no)"
 
 echo "== 18. a tokens-per-minute 429 on the primary model: Hermes falls back to the next model instead of failing the reply"
@@ -868,11 +868,11 @@ check "'edit 2: shorter' sends back a new text" "$(echo "$TGS" | python3 -c '
 import json, sys
 st = json.load(sys.stdin)
 print("yes" if any("2 edited" in m["text"] for m in st["sent"]) else "no")')"
-check "approving a post answers with ONE short line 'Ready to post: N item(s) in the WebUI' (no final text in Telegram)" "$(echo "$TGS" | python3 -c '
+check "approving a post answers with the short line 'Ready to post: N item(s) in the WebUI' first, then the final text of each approved post" "$(echo "$TGS" | python3 -c '
 import json, sys
 st = json.load(sys.stdin)
 lines = [m["text"] for m in st["sent"] if m["text"].startswith("Ready to post")]
-print("yes" if lines and all(l in ("Ready to post: 1 item in the WebUI", "Ready to post: 2 items in the WebUI") for l in lines) else "no")')"
+print("yes" if lines and all(l.split("\n\n")[0] in ("Ready to post: 1 item in the WebUI", "Ready to post: 2 items in the WebUI") and "Final text (copy and post):" in l for l in lines) else "no")')"
 RP=$(docker exec $CTN cat "/opt/data/workspace/Ready to post.md" 2>&1)
 check "the WebUI file 'Ready to post.md' exists: the approved (edited) text in its own box, no numbers or notes inside the box" "$(echo "$RP" | python3 -c '
 import re, sys

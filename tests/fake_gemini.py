@@ -12,7 +12,7 @@ KEY = "gemini_test_key_0123456789abcdef"
 URL = "https://www.youtube.com/watch?v=ETJkFMB490E"
 
 
-def make(port=0, video_s=2400, models=("gemini-2.5-flash",)):
+def make(port=0, video_s=2400, models=("gemini-3.5-flash-lite",)):
     state = {"calls": [], "bad": 0, "rate_once": False, "rate_sent": 0, "fail_video": False, "video_s": video_s, "models": list(models)}
     lock = threading.Lock()
 
@@ -31,6 +31,9 @@ def make(port=0, video_s=2400, models=("gemini-2.5-flash",)):
         def do_GET(self):
             if self.path == "/_state":
                 return self._json({"calls": state["calls"], "bad": state["bad"]})
+            if self.path.startswith("/v1beta/models") and "key=" not in self.path:
+                return self._json({"models": [{"name": "models/" + m, "supportedGenerationMethods": ["generateContent"]} for m in state["models"]]
+                                   + [{"name": "models/gemini-3.5-flash-preview-tts", "supportedGenerationMethods": ["generateContent"]}]})
             self._json({}, 404)
 
         def do_POST(self):
@@ -40,6 +43,8 @@ def make(port=0, video_s=2400, models=("gemini-2.5-flash",)):
             if self.headers.get("x-goog-api-key") != KEY or "key=" in self.path:
                 state["bad"] += 1
                 return self._json({"error": {"message": "API key not valid"}}, 403)
+            if m in state.get("retired", []):
+                return self._json({"error": {"message": "models/%s is no longer available to new users. Please update your code to use models/gemini-3.8-flash" % m}}, 404)
             if m not in state["models"]:
                 return self._json({"error": {"message": "models/%s is not found for API version v1beta" % m}}, 404)
             part = body["contents"][0]["parts"][0]

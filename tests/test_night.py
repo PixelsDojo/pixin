@@ -584,7 +584,8 @@ class ApprovalTests(Env):
     def test_yes_approves_records_the_ledger_and_confirms_with_one_short_line(self):
         r = self.a.handle("yes 1 3")
         self.assertEqual(r.split("\n\n")[0], "Ready to post: 2 items in the WebUI")          # one short line: the text itself is in the WebUI file
-        self.assertNotIn("gm @pixels_online water crops", r)
+        self.assertIn("Final text (copy and post):\ngm @pixels_online water crops", r)                # until the WebUI file is confirmed: the final text comes to Telegram too
+        self.assertEqual(r.count("Final text (copy and post)"), 2)
         self.assertIn("gm @pixels_online water crops", open(ready.FILE).read())
         self.assertEqual(self.store.item(self.i1)["status"], "approved")
         self.assertEqual(self.store.item(self.i3)["status"], "approved")
@@ -997,6 +998,50 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class ReadyFileTests(Env):
+    DAY = "2026-11-16"
+
+    def test_the_final_text_can_be_switched_off(self):
+        os.environ["PIXIN_SEND_FINAL_TEXT"] = "no"
+        a = approvals.Approvals(self.store, day_fn=lambda: self.DAY)
+        self.store.put("list_day", self.DAY)
+        self.store.add_item(self.DAY, "daily", "post", "X", "t", "gm @pixels_online x", writer="p1/m", checker="p2/m")
+        self.store.number_items(self.DAY)
+        self.assertEqual(a.handle("yes 1").split("\n\n")[0], "Ready to post: 1 item in the WebUI")
+
+    def test_the_file_is_also_placed_in_every_workspace_the_webui_knows(self):
+        state, other = os.path.join(self.tmp, "webui"), os.path.join(self.tmp, "ws-other")
+        os.makedirs(state)
+        os.makedirs(other)
+        with open(os.path.join(state, "workspaces.json"), "w") as fh:
+            json.dump([{"path": other, "name": "Other"}, {"path": os.path.join(self.tmp, "gone"), "name": "Gone"}], fh)
+        os.environ["HERMES_WEBUI_STATE_DIR"] = state
+        path = ready.write(self.store)
+        self.assertTrue(os.path.exists(path))
+        self.assertTrue(os.path.exists(os.path.join(other, "Ready to post.md")))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "gone")))                           # a folder that does not exist is never created
+
+    def test_ready_check_reports_path_owner_permissions_and_the_webui_workspaces(self):
+        state, other = os.path.join(self.tmp, "webui"), os.path.join(self.tmp, "ws-other")
+        os.makedirs(state)
+        os.makedirs(other)
+        with open(os.path.join(state, "last_workspace.txt"), "w") as fh:
+            fh.write(other)
+        os.environ.update(HERMES_WEBUI_STATE_DIR=state, HERMES_WEBUI_DEFAULT_WORKSPACE=os.path.dirname(ready.FILE))
+        import night_job
+        buf = io.StringIO()
+        eng = self.engine()
+        with contextlib.redirect_stdout(buf):
+            code = night_job.job_ready_check(eng, "2026-11-16")
+        out = buf.getvalue()
+        self.assertEqual(code, 0)
+        self.assertIn("Ready to post file path", out)
+        self.assertIn("file %s: exists=yes owner=" % ready.FILE, out)
+        self.assertIn("mode=", out)
+        self.assertIn("workspace folders the WebUI knows", out)
+        self.assertIn("%s: folder exists=True, has the file=True" % other, out)
+
+
 class ReadyAndBasicTests(Env):
     """The 'Ready to post' WebUI file and the mid-to-advanced content rule (owner, 16 Nov)."""
     DAY = "2026-11-16"
@@ -1040,7 +1085,7 @@ class ReadyAndBasicTests(Env):
         self.item("daily", "post", "gm @pixels_online one")
         self.item("hints", "post", "gm @pixels_online two")
         self.store.number_items(self.DAY)
-        self.assertEqual(self.a.handle("yes 1"), "Ready to post: 1 item in the WebUI")
+        self.assertEqual(self.a.handle("yes 1").split("\n\n")[0], "Ready to post: 1 item in the WebUI")
         self.assertEqual(self.a.handle("no 2"), "2 rejected. I will not use it.\n\nThat is everything on today's list.")
         self.assertEqual(open(ready.FILE).read().count("```"), 2)                             # rejected items never appear
 

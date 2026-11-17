@@ -16,7 +16,12 @@ import urllib.error
 import urllib.request
 
 BASE = os.environ.get("PIXIN_GEMINI_BASE", "https://generativelanguage.googleapis.com/v1beta")
-MODELS = [m.strip() for m in (os.environ.get("PIXIN_TRANSCRIBE_MODEL") or "gemini-2.5-flash,gemini-2.5-flash-lite,gemini-2.0-flash").split(",") if m.strip()]
+# NO model name is hard-coded: Google retires models without notice ("no longer available to new users"). PIXIN_TRANSCRIBE_MODEL (a comma list) forces a choice;
+# otherwise the models are: PIXIN_TRANSCRIBE_TRY_FIRST (the newest flash, tried first and skipped if this key has no free access), then the Gemini models the
+# probe CONFIRMED on Pixin's own key (models.json on the volume), flash before flash-lite; with no probe result, the flash models Google lists for the key.
+MODELS = [m.strip() for m in (os.environ.get("PIXIN_TRANSCRIBE_MODEL") or "").split(",") if m.strip()]
+TRY_FIRST = (os.environ.get("PIXIN_TRANSCRIBE_TRY_FIRST") or "gemini-3.8-flash").strip()
+NOT_VIDEO_RE = re.compile(r"tts|image|live|embed|audio|imagen|veo|robotics|computer-use|aqa|learnlm", re.I)
 CHUNK_S = int(os.environ.get("PIXIN_TRANSCRIBE_CHUNK_SECONDS", "900"))
 MAX_CHUNKS = int(os.environ.get("PIXIN_TRANSCRIBE_MAX_CHUNKS", "12"))
 DAILY_SECONDS = int(os.environ.get("PIXIN_TRANSCRIBE_DAILY_SECONDS", str(7 * 3600)))
@@ -82,6 +87,59 @@ def add_seconds(n, path=None):
         pass
 
 
+# ---- which models ----
+def _rank(name):
+    """flash before flash-lite before the rest; stable before preview; newest version first."""
+    n = name.lower()
+    v = re.search(r"gemini-(\d+(?:\.\d+)?)", n)
+    return (0 if "flash" in n and "lite" not in n else 1 if "flash-lite" in n else 2 if "flash" in n else 3, 1 if "preview" in n else 0, -(float(v.group(1)) if v else 0), n)
+
+
+def probe_confirmed():
+    """The Gemini models the probe confirmed on this key (models.json on the volume), best first."""
+    base = os.path.dirname(ledger_path())
+    try:
+        with open(os.path.join(base, "models.json"), "r", encoding="utf-8") as fh:
+            j = json.load(fh)
+    except (OSError, ValueError):
+        return []
+    names = []
+    for st in j.get("providers") or []:
+        if st.get("name") == "gemini":
+            names += [r["model"] for r in st.get("results") or [] if r.get("model") and not r.get("error")]
+    sel = j.get("selection") or {}
+    for e in ([sel.get("primary")] if sel.get("primary") else []) + list(sel.get("fallbacks") or []):
+        if e and e.get("provider") == "gemini" and e.get("model"):
+            names.append(e["model"])
+    names = [re.sub(r"^models/", "", n) for n in names]
+    return sorted({n for n in names if not NOT_VIDEO_RE.search(n)}, key=_rank)
+
+
+def listed(key, base=None):
+    """The flash models Google lists for this key that can generate content (used only when the probe has no Gemini result)."""
+    req = urllib.request.Request("%s/models?pageSize=200" % (base or BASE), headers={"x-goog-api-key": key})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            j = json.loads(resp.read(2 * 1024 * 1024).decode("utf-8", "replace"))
+    except (urllib.error.URLError, OSError, ValueError):
+        return []
+    names = [re.sub(r"^models/", "", m.get("name", "")) for m in j.get("models") or [] if "generateContent" in (m.get("supportedGenerationMethods") or [])]
+    return sorted({n for n in names if "flash" in n and not NOT_VIDEO_RE.search(n)}, key=_rank)
+
+
+def candidate_models(key, base=None, log=print):
+    if MODELS:
+        return list(MODELS)
+    out = [TRY_FIRST] if TRY_FIRST else []
+    found = probe_confirmed()
+    src = "the probe's confirmed Gemini models"
+    if not found:
+        found, src = listed(key, base), "the flash models Google lists for this key"
+    out += [m for m in found if m not in out]
+    log("Gemini models to try, in order: %s (%s%s)" % (", ".join(out) or "none", "newest flash first, then " if TRY_FIRST else "", src))
+    return out
+
+
 # ---- one call ----
 def _body(url, start, end):
     return {"contents": [{"parts": [
@@ -101,13 +159,15 @@ def call(url, start, end, model, key, base=None):
         body = err.read(4000).decode("utf-8", "replace")
         low = body.lower()
         msg = _message(body)
+        if err.code == 429 and re.search(r"limit:\s*0\b", low):
+            raise TranscribeError("no_model", "model %s has no free quota for this key: %s" % (model, msg))       # not free for this key: next model
         if err.code == 429:
             m = re.search(r"retry(?:Delay)?\W+(?:in\s+)?(\d+(?:\.\d+)?)\s*s", body, re.I)
             e = TranscribeError("rate", "rate limit: %s" % msg)
             e.retry = float(m.group(1)) if m else 30.0
             e.daily = "per day" in low or "perday" in low
             raise e
-        if err.code in (400, 404) and ("model" in low and ("not found" in low or "not supported" in low)):
+        if err.code in (400, 404) and "model" in low and re.search(r"not found|not supported|no longer available|not available|deprecated|does not exist|unsupported|retired", low):
             raise TranscribeError("no_model", "model %s: %s" % (model, msg))
         if err.code == 400 and re.search(r"offset|duration|out of range|beyond", low):
             raise TranscribeError("end", msg)
@@ -165,7 +225,7 @@ def transcribe(video, key=None, base=None, chunk_s=None, start_s=0, max_chunks=N
     if not key:
         raise TranscribeError("no_key", "no GEMINI_API_KEY (or GOOGLE_API_KEY) is set on this service")
     chunk_s, max_chunks = chunk_s or CHUNK_S, max_chunks or MAX_CHUNKS
-    models, model, parts, tokens, covered, ended = list(MODELS), None, [], 0, 0, ""
+    models, model, parts, tokens, covered, ended = candidate_models(key, base, log), None, [], 0, 0, ""
     for i in range(max_chunks):
         a, b = start_s + i * chunk_s, start_s + (i + 1) * chunk_s
         if used_seconds(ledger) + chunk_s > DAILY_SECONDS:
@@ -179,12 +239,14 @@ def transcribe(video, key=None, base=None, chunk_s=None, start_s=0, max_chunks=N
                 try:
                     add_seconds(chunk_s, ledger)                                  # counted BEFORE the call, like xflux: a crash cannot hide a use
                     text, got = call(url, a, b, mdl, key, base)
+                    if model != mdl:
+                        log("Gemini model that works: %s" % mdl)
                     model = mdl
                     break
                 except TranscribeError as err:
                     add_seconds(-chunk_s, ledger)                                 # the call did not happen / did not give a piece
                     if err.kind == "no_model":
-                        log("model %s is not available for this key; trying the next" % mdl)
+                        log("model %s did not work for this key (%s); trying the next" % (mdl, str(err)[:140]))
                         continue
                     if err.kind == "rate" and tries < 3 and not getattr(err, "daily", False):
                         tries += 1

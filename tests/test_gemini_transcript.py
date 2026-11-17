@@ -1,6 +1,7 @@
 """Method D: the YouTube address goes to Gemini (no YouTube fetch from this server), transcribed in 15-minute pieces with timestamps and speaker names."""
 import contextlib
 import io
+import json
 import os
 import subprocess
 import sys
@@ -73,12 +74,41 @@ class TranscribeTests(Base):
         self.assertTrue(waits and waits[0] >= 3)
 
     def test_an_unknown_model_falls_to_the_next_one(self):
-        gt.MODELS[:] = ["gemini-9-nope", "gemini-2.5-flash"]
+        gt.MODELS[:] = ["gemini-9-nope", "gemini-3.5-flash-lite"]
         try:
             r = self.run_t(max_chunks=1)
         finally:
-            gt.MODELS[:] = [m.strip() for m in "gemini-2.5-flash,gemini-2.5-flash-lite,gemini-2.0-flash".split(",")]
-        self.assertEqual(r["model"], "gemini-2.5-flash")
+            gt.MODELS[:] = []
+        self.assertEqual(r["model"], "gemini-3.5-flash-lite")
+
+    def write_models_json(self, names):
+        os.makedirs(os.path.join(self.tmp), exist_ok=True)
+        with open(os.path.join(self.tmp, "models.json"), "w") as fh:
+            json.dump({"providers": [{"name": "gemini", "results": [{"model": n, "easyOk": True} for n in names] + [{"model": "gemini-x-broken", "error": "empty"}]}],
+                       "selection": {"primary": {"provider": "nvidia", "model": "m"}, "fallbacks": [{"provider": "gemini", "model": names[0]}]}}, fh)
+
+    def test_no_model_name_is_hard_coded_the_probes_confirmed_models_are_used(self):
+        self.write_models_json(["gemini-3.1-flash-lite-preview", "gemini-3.5-flash-lite"])
+        self.st["retired"] = ["gemini-3.8-flash"]                                        # the newest flash is tried first, and is "no longer available"
+        self.st["models"][:] = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite-preview"]
+        logs = []
+        r = gt.transcribe(VIDEO, key=fake_gemini.KEY, ledger=self.ledger, log=logs.append, sleep=lambda s: None, max_chunks=1)
+        self.assertEqual(r["model"], "gemini-3.5-flash-lite")                               # stable before preview, after the retired first try
+        self.assertTrue(any("gemini-3.8-flash did not work" in l and "no longer available" in l for l in logs), logs)
+        self.assertTrue(any("Gemini model that works: gemini-3.5-flash-lite" in l for l in logs), logs)
+        self.assertTrue(any("gemini-3.8-flash, gemini-3.5-flash-lite, gemini-3.1-flash-lite-preview" in l for l in logs), logs)
+        self.assertEqual([c["model"] for c in self.st["calls"]], ["gemini-3.5-flash-lite"])
+
+    def test_the_newest_flash_is_used_first_when_this_key_can_use_it(self):
+        self.write_models_json(["gemini-3.5-flash-lite"])
+        self.st["models"][:] = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
+        r = self.run_t(max_chunks=1)
+        self.assertEqual(r["model"], "gemini-3.8-flash")
+
+    def test_with_no_probe_result_the_models_google_lists_are_used(self):
+        self.st["models"][:] = ["gemini-3.5-flash", "gemini-3.5-flash-lite"]
+        r = self.run_t(max_chunks=1)
+        self.assertEqual(r["model"], "gemini-3.5-flash")                                    # flash before flash-lite; the tts model is never chosen
 
     def test_the_daily_video_allowance_is_a_hard_stop_and_survives_restarts(self):
         gt.DAILY_SECONDS = 1000

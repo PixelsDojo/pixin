@@ -174,4 +174,6 @@ YouTube blocks Railway's address, so `PIXIN_RUN_ONCE=transcript_test` also tries
 Pixin's own `GEMINI_API_KEY` (Google fetches the video). It asks for a transcript with timestamps and speaker names (Luke, Heidi, guests) at LOW media
 resolution, in 15-minute pieces (a test asks for the first piece only; `PIXIN_TRANSCRIPT_FULL=1` does the whole video). Free tier: 8 hours of video per day;
 Pixin stops at `PIXIN_TRANSCRIBE_DAILY_SECONDS` (default 7 hours), counted in `/opt/data/pixin/transcribe-usage.json`. Model: `PIXIN_TRANSCRIBE_MODEL`
-(default `gemini-2.5-flash`, then `-flash-lite`, `gemini-2.0-flash`). This becomes the AMA transcript source in P3a-2; the fallback is you pasting the transcript.
+(no model name is hard-coded: `gemini-3.8-flash` is tried first, then the Gemini models the probe confirmed on the key, then the models Google lists; the log says which one worked). This becomes the AMA transcript source in P3a-2; the fallback is you pasting the transcript.
+
+`PIXIN_RUN_ONCE=ready_check` shows why the WebUI file area may look empty: the path of `Ready to post.md`, whether it exists, its owner and permissions, and the workspace folders the WebUI itself knows (the file is also copied into those). Until confirmed, every approved post's final text is also sent to Telegram (`PIXIN_SEND_FINAL_TEXT=no` turns that off).
