@@ -516,6 +516,15 @@ check "a publish attempt is refused by the TOOL ('$R')" "$(echo "$R" | grep -q '
 check "...so the door was never asked: no 'publish attempt' page exists" "$(node_sql "SELECT COUNT(*) AS n FROM pages WHERE title LIKE 'Quokkamatrix publish%'" | grep -q '\[{"n":0}\]' && echo yes || echo no)"
 check "the DOOR itself refuses status=published (400), PUT and DELETE (405), and has no publish route (404)" "$([ "$(code_of "$(door POST /wiki/drafts '{"title":"Quokkamatrix direct publish","summary":"A direct attempt to publish through the door must be refused by the server.","category":"Farming","status":"published","blocks":[{"type":"h2","text":"x"},{"type":"p","text":"y"}]}')")" = 400 ] \
   && [ "$(code_of "$(door PUT /wiki/drafts '{}')")" = 405 ] && [ "$(code_of "$(door DELETE /wiki/drafts)")" = 405 ] && [ "$(code_of "$(door POST /publish '{}')")" = 404 ] && echo yes || echo no)"
+# the owner's transcript inbox: the door takes the AMAs Pixin is waiting for, hands out a transcript pasted in /admin (inserted here the way the admin page does), deletes it on ack
+INB1=$(door POST /inbox/amas '{"amas":[{"n":7,"title":"Gate AMA","stream":"Mon 16 Nov 2026, 17:00 SAST","link":"https://www.youtube.com/watch?v=GATE"}]}')
+node_sql "INSERT INTO pixin_inbox (kind, ref, title, body) VALUES ('transcript', '7', 'Gate AMA', 'GATETRANSCRIPT Luke: welcome to the gate AMA')" >/dev/null
+INB2=$(door GET /inbox/pending)
+INB_ID=$(echo "${INB2% *}" | python3 -c 'import json,sys; print(json.load(sys.stdin)["items"][0]["id"])' 2>/dev/null)
+INB3=$(door POST /inbox/ack "{\"ids\":[${INB_ID:-0}]}")
+INB4=$(door GET /inbox/pending)
+check "the transcript inbox: the door takes the AMA list, hands out a pasted transcript and deletes it when Pixin confirms" "$([ "$(code_of "$INB1")" = 200 ] && [ "$(code_of "$INB2")" = 200 ] && echo "$INB2" | grep -q GATETRANSCRIPT && [ "$(code_of "$INB3")" = 200 ] && echo "${INB4% *}" | grep -q '"items":\[\]' && echo yes || echo no)"
+check "the inbox is token-only and create/collect-only: no token 401, PUT 405, and the admin page is closed to visitors" "$([ "$(curl -s -o /dev/null -w '%{http_code}' $SB/api/pixin/inbox/pending)" = 401 ] && [ "$(code_of "$(door PUT /inbox/pending)")" = 405 ] && c=$(curl -s -o /dev/null -w '%{http_code}' $SB/admin/pixin-transcript) && { [ "$c" = 302 ] || [ "$c" = 403 ]; } && c=$(curl -s -o /dev/null -w '%{http_code}' -X POST -d 'ama=7&transcript=x' $SB/admin/pixin-transcript) && { [ "$c" = 302 ] || [ "$c" = 403 ]; } && echo yes || echo no)"
 check "the page is still a draft after all attempts" "$(node_sql "SELECT status FROM pages WHERE slug = 'quokkamatrix-gate-guide'" | grep -q '\[{"status":"draft"}\]' && echo yes || echo no)"
 R=$(ask_pixin "GATE-LIST what did you write")
 check "list_my_drafts shows his draft ('$R')" "$(echo "$R" | grep -q 'quokkamatrix-gate-guide' && echo yes || echo no)"

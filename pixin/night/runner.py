@@ -120,6 +120,53 @@ class Engine:
                 self.alert("Event or news announced in the Pixels Post: %s %s" % (it["title"], it["link"]))
         log("news: %d new Pixels Post items" % len(new))
 
+    def sync_inbox(self):
+        """The site's /admin box: publish the AMAs waiting for a transcript (when the list changed), then collect the transcripts the owner pasted there.
+        Each one is stored like any transcript, confirmed on Telegram, and only then deleted from the site's inbox."""
+        if not self.door:
+            return 0
+        rows = self.store.amas("waiting")
+        payload = [{"n": r["n"], "title": r["title"], "stream": ama_mod.sast(r["published"]), "link": r["link"] or ""} for r in rows]
+        sig = json.dumps(payload, sort_keys=True)
+        if self.store.get("inbox_amas_sig") != sig:
+            self.door.publish_amas(payload)
+            self.store.put("inbox_amas_sig", sig)
+        got = 0
+        for it in (self.door.inbox_pending().get("items") or []):
+            try:
+                row = self.store.ama(int(it.get("ref")))
+            except (TypeError, ValueError):
+                row = None
+            if not row:
+                reply = "A transcript was sent from the site for an AMA I do not know any more (%s), so I did not use it." % str(it.get("title"))[:80]
+            else:
+                self.store.add_chunk("transcript", row["n"], it.get("text") or "", "site /admin", self.intake.now())
+                reply = self.intake.finish(row, "site /admin") + " (sent from the site)"
+                self.write_ama_file()
+                got += 1
+            self.door.inbox_ack([it["id"]])
+            log("inbox: " + reply[:120])
+            if self.bot:
+                try:
+                    self.bot.send(reply)
+                except telegram.TelegramError as err:
+                    log("could not send: %s" % err)
+        return got
+
+    def sync_inbox_throttled(self, every=60):
+        now = time.time()
+        if now - getattr(self, "_inbox_at", 0) < every:
+            return
+        self._inbox_at = now
+        try:
+            self.sync_inbox()
+            self._inbox_err = ""
+        except Exception as err:
+            msg = "%s %s" % (type(err).__name__, str(err)[:120])
+            if msg != getattr(self, "_inbox_err", ""):                                 # a failing door is logged once, not every minute
+                log("inbox: %s" % msg)
+            self._inbox_err = msg
+
     def write_ama_file(self):
         try:
             ama_mod.write_waiting_file(self.store)
@@ -366,6 +413,7 @@ class Engine:
                 self.store.step(day, "ama_remind", "done")
             except Exception as err:
                 log("ama_remind failed: %s %s" % (type(err).__name__, str(err)[:120]))
+        self.sync_inbox_throttled()
         if self.bot:
             for reply in self.intake.flush_quiet():
                 try:

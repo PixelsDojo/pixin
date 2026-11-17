@@ -15,7 +15,7 @@ def make(pages=None):
          "updated_at": "2026-01-01 10:00:00", "text": "Plant seeds in soil. " * 40, "words": 160, "keywords": "farming"},
         {"slug": "tiny", "title": "Tiny page", "summary": "", "category": "Crafting", "difficulty": "Beginner",
          "updated_at": "2020-01-01 10:00:00", "text": "Short.", "words": 1, "keywords": ""}],
-        "drafts": [], "calls": [], "lookup_found": True, "token_seen": []}
+        "drafts": [], "calls": [], "lookup_found": True, "token_seen": [], "inbox": [], "amas": None, "acked": []}
 
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -62,6 +62,8 @@ def make(pages=None):
                 if state.get("llm_probe_error"):
                     return self._send(state["llm_probe_error"], {"error": "unavailable"})
                 return self._send(200, state.get("llm_probe") or {"available": False, "reason": "the site language-model probe is not running on this server", "providers": []})
+            if u.path == "/api/pixin/inbox/pending":
+                return self._send(200, {"ok": True, "items": list(state["inbox"][:3])})
             if u.path == "/api/pixin/wiki/drafts":
                 return self._send(200, {"drafts": [dict(d, public_url=None) for d in state["drafts"]]})
             self._send(404, {"error": "not found"})
@@ -73,6 +75,13 @@ def make(pages=None):
             state["calls"].append(("POST", u.path, body))
             if not self._auth():
                 return self._send(401, {"error": "unauthorized"})
+            if u.path == "/api/pixin/inbox/amas":
+                state["amas"] = body.get("amas")
+                return self._send(200, {"ok": True, "count": len(body.get("amas") or [])})
+            if u.path == "/api/pixin/inbox/ack":
+                state["acked"] += body.get("ids") or []
+                state["inbox"] = [i for i in state["inbox"] if i["id"] not in (body.get("ids") or [])]
+                return self._send(200, {"ok": True})
             if u.path != "/api/pixin/wiki/drafts":
                 return self._send(404, {"error": "not found"})
             bad = [k for k in body if k in ("status", "author", "author_id", "is_admin", "published", "content", "html")]

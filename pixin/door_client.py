@@ -140,6 +140,16 @@ class DoorClient:
     def list_drafts(self):
         return self._request("GET", "/wiki/drafts")
 
+    # the owner's transcript inbox (the site's /admin "Send transcript to Pixin" box); nothing here can touch the wiki
+    def publish_amas(self, amas):
+        return self._request("POST", "/inbox/amas", body={"amas": amas})
+
+    def inbox_pending(self):
+        return self._request("GET", "/inbox/pending")
+
+    def inbox_ack(self, ids):
+        return self._request("POST", "/inbox/ack", body={"ids": ids})
+
     def all_pages(self, page_size=50, cap=2000):
         """Every published page, listed (summary level), following the door's paging."""
         out, offset = [], 0

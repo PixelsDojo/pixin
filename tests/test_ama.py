@@ -87,6 +87,56 @@ class CutoffAndFileTests(T.Env):
         self.assertIn("Nothing is waiting", open(os.environ["PIXIN_AMA_FILE"]).read())
 
 
+class InboxSyncTests(T.Env):
+    def setUp(self):
+        super().setUp()
+        ama.detect(self.store, feed_fn=lambda: ama.parse_youtube_feed(YT_XML), now=NOW, log=lambda m: None)
+        self.eng = self.engine()
+        self.eng.xf = None
+        os.environ["PIXIN_AMA_FILE"] = os.path.join(self.tmp, "AMA waiting.md")
+
+    def test_the_waiting_list_is_published_to_the_site_only_when_it_changes(self):
+        self.eng.sync_inbox()
+        a = self.door_state["amas"]
+        self.assertEqual((a[0]["n"], a[0]["title"], a[0]["stream"]), (1, "Pixels AMA with the team - November", "Mon 16 Nov 2026, 17:00 SAST"))
+        n = len([c for c in self.door_state["calls"] if c[1].endswith("/inbox/amas")])
+        self.eng.sync_inbox()
+        self.assertEqual(len([c for c in self.door_state["calls"] if c[1].endswith("/inbox/amas")]), n)            # unchanged: not sent again
+        self.store.set_ama(1, status="skipped")
+        self.eng.sync_inbox()
+        self.assertEqual(self.door_state["amas"], [])
+
+    def test_a_transcript_pasted_on_the_site_is_stored_confirmed_on_telegram_and_then_deleted_there(self):
+        self.door_state["inbox"].append({"id": 5, "ref": "1", "title": "Pixels AMA with the team - November", "text": LONG})
+        self.assertEqual(self.eng.sync_inbox(), 1)
+        row = self.store.amas()[0]
+        self.assertEqual(row["status"], "got")
+        self.assertEqual(self.store.transcript(row["transcript_id"])["text"], LONG.strip())
+        sent = [m["text"] for m in self.tg["sent"]]
+        self.assertTrue(any(s.startswith("Transcript received ✅ (AMA Mon 16 Nov 2026)") and "sent from the site" in s for s in sent), sent)
+        self.assertEqual(self.door_state["acked"], [5])                                                              # deleted on the site only after it was stored
+        self.assertIn("transcript received", open(os.environ["PIXIN_AMA_FILE"]).read())
+
+    def test_a_transcript_for_an_ama_that_is_gone_is_reported_and_removed(self):
+        self.door_state["inbox"].append({"id": 6, "ref": "77", "title": "Ghost AMA", "text": LONG})
+        self.assertEqual(self.eng.sync_inbox(), 0)
+        self.assertTrue(any("do not know any more" in m["text"] for m in self.tg["sent"]))
+        self.assertEqual(self.door_state["acked"], [6])
+
+    def test_a_failing_door_is_logged_once_and_never_stops_the_clock(self):
+        self.eng.door = None
+        self.assertEqual(self.eng.sync_inbox(), 0)
+        class Broken:
+            def publish_amas(self, *a):
+                raise OSError("down")
+        self.eng.door = Broken()
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.eng.sync_inbox_throttled(0)
+            self.eng.sync_inbox_throttled(0)
+        self.assertEqual(buf.getvalue().count("inbox: OSError down"), 1)
+
+
 class ReminderTests(T.Env):
     def test_the_reminder_comes_24_hours_after_the_stream_and_then_every_day_until_the_transcript_is_here(self):
         ama.detect(self.store, feed_fn=lambda: ama.parse_youtube_feed(YT_XML), now=NOW, log=lambda m: None)       # stream: 15 Nov 15:00 UTC
