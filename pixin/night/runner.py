@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 
-from . import ama as ama_mod, ama_content, approvals, creators as creators_mod, calendar, intake as intake_mod, facts as facts_mod, llm, ready, rules, sources, store as store_mod, telegram, voice, writer, xflux as xflux_mod
+from . import ama as ama_mod, ama_content, approvals, creator_feed, creators as creators_mod, calendar, intake as intake_mod, facts as facts_mod, llm, ready, rules, sources, store as store_mod, telegram, voice, writer, xflux as xflux_mod
 from .calendar import SAST
 
 LOG_PREFIX = "[pixin-night] "
@@ -328,21 +328,31 @@ class Engine:
         return n
 
     def step_x_research(self, day, retry=False):
+        """Official-account news and the creators' posts, read from TIMELINES (xflux's search is unreliable; it stays only as a fallback)."""
         if not (self.xf and self.xf.key):
             log("x_research: no XFLUX_API_KEY, skipped")
             return
+        tweets, problem = [], ""
         try:
-            tweets, _, _ = self.xf.search(os.environ.get("PIXIN_NEWS_QUERY", "from:pixels_online"))
+            tweets, used, note = creator_feed.read_timeline(self.xf, self.store, creator_feed.OFFICIAL, with_handle_fallback=True)
+            log("x_research: read the @%s timeline (%d posts, %d xflux calls)%s" % (creator_feed.OFFICIAL, len(tweets), used, (" " + note) if note else ""))
         except Exception as err:
             # a failure on xflux's side (HTTP 5xx, not reachable) is retried ONCE later in the night; a 4xx or the cap is not (it would only burn calls)
             temporary = isinstance(err, xflux_mod.XfluxError) and (err.kind == "network" or (err.kind == "http" and (err.status or 0) >= 500))
+            problem = str(err)[:200]
             if temporary and not retry:
                 self.store.put("x_retry:" + day, "yes")
-                log("x_research: xflux's search failed on THEIR side (%s). 1 call used. Will try ONCE more at 02:20 SAST (calls today: %d of %d)" % (
-                    str(err)[:200], self.xf.used_today(), xflux_mod.DAILY_CAP))
+                log("x_research: xflux's timeline failed on THEIR side (%s). Will try ONCE more at 02:20 SAST (calls today: %d of %d)" % (problem, self.xf.used_today(), xflux_mod.DAILY_CAP))
             else:
-                log("x_research: %s%s" % ("RETRY FAILED too, no more tries tonight: " if retry else "", str(err)[:200]))
-            return
+                log("x_research: %s%s" % ("RETRY FAILED too, no more tries tonight: " if retry else "", problem))
+        if not tweets and not (self.store.get("x_retry:" + day) == "yes" and not retry) and creator_feed.search_allowed(self.store, day) and self.xf.remaining() > creator_feed.RESERVE + 1:
+            try:                                                           # the fallback: search, only if it is not known to be broken
+                tweets, _, _ = self.xf.search(os.environ.get("PIXIN_NEWS_QUERY", "from:%s" % creator_feed.OFFICIAL))
+                creator_feed.search_worked(self.store)
+                log("x_research: the timeline gave nothing, the search fallback gave %d posts" % len(tweets))
+            except Exception as err:
+                creator_feed.search_failed(self.store, day)
+                log("x_research: the search fallback failed too (%s); not tried again for %d days" % (str(err)[:100], creator_feed.SEARCH_RETRY_DAYS))
         added = 0
         for t in tweets:
             if self.store.seen("x-news", t["id"]) or len(t["text"]) < 80 or t["text"].startswith("RT @"):
@@ -352,6 +362,8 @@ class Engine:
                               "is_event": sources.is_event({"title": t["text"]}), "is_ama": False})
             added += 1
         log("x_research%s: %d new posts from the official account (xflux calls today: %d of %d)" % (" (retry)" if retry else "", added, self.xf.used_today(), xflux_mod.DAILY_CAP))
+        if not retry:
+            creator_feed.refresh(self.store, self.xf, creators_mod.get(self.store), log)
 
     def step_x_research_retry(self, day):
         if self.store.get("x_retry:" + day) == "yes":

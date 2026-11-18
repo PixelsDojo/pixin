@@ -45,6 +45,8 @@ CREATE TABLE IF NOT EXISTS transcripts (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ama_n INTEGER NOT NULL, text TEXT NOT NULL, chars INTEGER NOT NULL, parts INTEGER NOT NULL, via TEXT, got TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS intake (
   id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, ref TEXT NOT NULL, text TEXT NOT NULL, via TEXT, ts REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS creator_posts (
+  handle TEXT NOT NULL, tid TEXT NOT NULL, text TEXT NOT NULL, likes INTEGER NOT NULL DEFAULT 0, created TEXT, url TEXT, fetched TEXT NOT NULL, PRIMARY KEY (handle, tid));
 CREATE TABLE IF NOT EXISTS seen (source TEXT NOT NULL, key TEXT NOT NULL, first_seen TEXT NOT NULL, PRIMARY KEY (source, key));
 """
 
@@ -309,6 +311,20 @@ class Store:
 
     def clear_chunks(self, kind, ref):
         self.exec("DELETE FROM intake WHERE kind = ? AND ref = ?", (kind, str(ref)))
+
+    # ---- the creators' posts read through xflux (the creator spotlight picks from here, no search needed) ----
+    def add_creator_posts(self, handle, posts, now=None):
+        n = 0
+        for t in posts:
+            n += 1 if self.exec("INSERT INTO creator_posts (handle, tid, text, likes, created, url, fetched) VALUES (?, ?, ?, ?, ?, ?, ?) "
+                                "ON CONFLICT(handle, tid) DO UPDATE SET likes = excluded.likes, fetched = excluded.fetched",
+                                (handle, t["id"], t["text"][:600], int(t.get("likes") or 0), t.get("created_at") or "", t.get("url") or "", now_iso(now))) is not None else 0
+        return n
+
+    def creator_posts(self, days=7, limit=40, now=None):
+        """The best-liked recent posts of the listed creators, most liked first (a post's date comes from X; undated posts count as recent)."""
+        since = ((now or datetime.datetime.utcnow()) - datetime.timedelta(days=days)).strftime("%Y-%m-%d")
+        return self.all("SELECT * FROM creator_posts WHERE (created = '' OR substr(created, 1, 10) >= ?) ORDER BY likes DESC, tid DESC LIMIT ?", (since, int(limit)))
 
     # ---- feed items already seen ----
     def seen(self, source, key):

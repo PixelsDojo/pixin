@@ -1,5 +1,6 @@
 """Fake Telegram, xflux and Pixels Post feed for the night-engine tests and the gate (no network)."""
 import json
+import re
 import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -146,6 +147,17 @@ def fake_xflux(port=0, tweets=None):
                 return self._json({"error": "boom"}, state["fail"])
             if self.headers.get("Authorization") != "Bearer " + XFLUX_KEY:
                 return self._json({"error": "bad key"}, 401)
+            CREATORS = {"pixels_online": "55", "farmqueen": "77", "builderbob": "78", "quietcat": "79"}
+            m_user = re.match(r"^/api/v1/users/([A-Za-z0-9_]+)$", u.path)
+            if m_user and m_user.group(1).lower() in CREATORS:                                      # a user lookup: the numeric id
+                return self._json({"data": {"id": CREATORS[m_user.group(1).lower()], "username": m_user.group(1), "name": m_user.group(1)}})
+            m_tl = re.match(r"^/api/v1/users/(55|77|78|79)/tweets$", u.path)                          # timelines BY ID (the live search is broken: HTTP 502)
+            if m_tl and m_tl.group(1) != "55":
+                who = {"77": "FarmQueen", "78": "BuilderBob", "79": "QuietCat"}[m_tl.group(1)]
+                likes = {"77": 321, "78": 150, "79": 5}[m_tl.group(1)]
+                return self._json({"data": [{"id": m_tl.group(1) + "001", "text": "Look at my amazing farm layout in Pixels, 30 hours of work! @pixels_online", "author_id": m_tl.group(1), "created_at": "2026-11-16T09:00:00Z",
+                                             "public_metrics": {"like_count": likes}}, {"id": m_tl.group(1) + "002", "text": "RT @someone: nice", "author_id": m_tl.group(1), "public_metrics": {"like_count": 999}}],
+                                   "includes": {"users": [{"id": m_tl.group(1), "username": who}]}})
             if u.path == "/api/v1/users/pixelsdojo":
                 return self._json({"data": {"id": "4242", "username": "pixelsdojo", "name": "Pixels Dojo", "followers_count": 1234}})
             if u.path == "/api/v1/users/pixelsdojo/tweets":               # like the live API: the timeline BY HANDLE is empty for @pixelsdojo
@@ -154,7 +166,7 @@ def fake_xflux(port=0, tweets=None):
                 page2 = q.get("cursor") == ["p2"]
                 chunk = mine[6:] if page2 else mine[:6]
                 return self._json({"data": {"tweets": [dict(t, user={"username": "pixelsdojo"}) for t in chunk]}, "next_cursor": None if page2 else "p2"})
-            if u.path == "/api/v1/users/pixels_online/tweets":                       # the X-API-v2 shape: data + includes.users + meta.next_token
+            if u.path in ("/api/v1/users/pixels_online/tweets", "/api/v1/users/55/tweets"):          # the X-API-v2 shape: data + includes.users + meta.next_token
                 return self._json({"data": [{"id": "9101", "text": "Official: the Neon Zone update is live on Pixels today with new quests and a new area to explore.", "author_id": "55",
                                              "created_at": "2026-11-16T07:00:00Z", "public_metrics": {"like_count": 480, "retweet_count": 90}},
                                             {"id": "9102", "text": "Farming Festival starts Friday: prizes for the top farmers and new limited items in the shop.", "author_id": "55",

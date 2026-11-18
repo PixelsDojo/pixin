@@ -124,6 +124,27 @@ def job_ama_content(eng, day):
     return 0
 
 
+def job_creators_check(eng, day):
+    """Reads the creator timelines now (the same as the night does, a few at a time) and shows what came back; shows the best post for the spotlight."""
+    from night import creator_feed, creators
+    if not eng.xf.key:
+        out("XFLUX_API_KEY is not set on this service.")
+        return 1
+    handles = creators.get(eng.store)
+    out("creators on the list: %d (%s)" % (len(handles), ", ".join("@" + h for h in handles[:12]) or "none: add them in /admin, Pixin tab"))
+    out("xflux calls used today before this: %d of %d; official account: @%s" % (eng.xf.used_today(), xflux.DAILY_CAP, creator_feed.OFFICIAL))
+    try:
+        tweets, used, note = creator_feed.read_timeline(eng.xf, eng.store, creator_feed.OFFICIAL, with_handle_fallback=True)
+        out("@%s timeline: %d posts (%d calls) %s" % (creator_feed.OFFICIAL, len(tweets), used, note))
+    except Exception as err:
+        out("@%s timeline failed: %s" % (creator_feed.OFFICIAL, err))
+    stats = creator_feed.refresh(eng.store, eng.xf, handles, out)
+    for r in eng.store.creator_posts(days=8, limit=5):
+        out("  best so far: @%s | likes %d | %s" % (r["handle"], r["likes"], r["text"][:80].replace("\n", " ")))
+    out("calls used today: %d of %d" % (eng.xf.used_today(), xflux.DAILY_CAP))
+    return 0 if not stats["errors"] else 1
+
+
 def job_ama_check(eng, day):
     """Can this server read the Pixels YouTube channel feed, which videos look like AMAs, and what is waiting for a transcript?"""
     from night import ama
@@ -212,7 +233,7 @@ def job_ready_check(eng, day):
     return 0
 
 
-JOBS = {"ama_content": job_ama_content, "ama_check": job_ama_check, "ready_check": job_ready_check, "night_now": job_night_now, "xflux_test": job_xflux_test, "tracker": job_tracker, "queue": job_queue, "voice_guide": job_voice_guide, "telegram_test": job_telegram_test}
+JOBS = {"creators_check": job_creators_check, "ama_content": job_ama_content, "ama_check": job_ama_check, "ready_check": job_ready_check, "night_now": job_night_now, "xflux_test": job_xflux_test, "tracker": job_tracker, "queue": job_queue, "voice_guide": job_voice_guide, "telegram_test": job_telegram_test}
 
 
 def main(argv=None):

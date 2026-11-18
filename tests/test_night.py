@@ -472,7 +472,7 @@ class FirstNightFixesTests(Env):
         self.assertIn("not on today's list", ap.handle("yes 1"))
         self.assertNotIn("approved", ap.handle("yes all"))
 
-    def test_a_502_from_xflux_search_is_retried_once_later_in_the_night_and_logged_clearly(self):
+    def test_a_502_from_xflux_is_retried_once_later_in_the_night_and_logged_clearly(self):
         eng = self.engine()
         self.xsrv["fail"] = 502
         buf = io.StringIO()
@@ -484,9 +484,9 @@ class FirstNightFixesTests(Env):
         out = buf.getvalue()
         self.assertIn("on THEIR side", out)
         self.assertIn("RETRY FAILED too", out)
-        searches = [c for c in self.xsrv["calls"] if "/tweets/search" in c]
-        self.assertEqual(len(searches), 2)
-        self.assertEqual(self.store.used(self.DAY, "xflux"), 2)
+        lookups = [c for c in self.xsrv["calls"] if c.startswith("/api/v1/users/pixels_online")]
+        self.assertEqual(len(lookups), 2)                                                        # the night and ONE retry
+        self.assertLessEqual(self.store.used(self.DAY, "xflux"), 4)                              # (a search fallback only after the retry, once)
 
     def test_a_4xx_from_xflux_is_not_retried(self):
         eng = self.engine()
@@ -494,14 +494,40 @@ class FirstNightFixesTests(Env):
         with contextlib.redirect_stdout(io.StringIO()):
             eng.step_x_research(self.DAY)
             eng.step_x_research_retry(self.DAY)
-        self.assertEqual(len([c for c in self.xsrv["calls"] if "/tweets/search" in c]), 1)
+        self.assertEqual(len([c for c in self.xsrv["calls"] if c.startswith("/api/v1/users/pixels_online")]), 1)
 
-    def test_the_retry_step_does_nothing_when_the_first_search_worked(self):
+    def test_the_retry_step_does_nothing_when_the_first_read_worked(self):
         eng = self.engine()
         with contextlib.redirect_stdout(io.StringIO()):
             eng.step_x_research(self.DAY)
+            n = len(self.xsrv["calls"])
             eng.step_x_research_retry(self.DAY)
-        self.assertEqual(len([c for c in self.xsrv["calls"] if "/tweets/search" in c]), 1)
+        self.assertEqual(len(self.xsrv["calls"]), n)
+
+    def test_the_official_news_comes_from_the_timeline_not_from_search(self):
+        eng = self.engine()
+        eng.prepare(self.DAY)
+        with contextlib.redirect_stdout(io.StringIO()):
+            eng.step_x_research(self.DAY)
+        self.assertEqual([c for c in self.xsrv["calls"] if "/tweets/search" in c], [])
+        self.assertTrue(any(f["key"] == "x:9101" for f in eng.feed))
+
+    def test_search_is_only_a_fallback_and_not_tried_again_for_three_days_after_it_failed(self):
+        eng = self.engine()
+        eng.xf.timeline = lambda key, cursor=None: ([], None, {})                                # the timeline works but is empty
+        self.xsrv["fail"] = 0
+        orig = eng.xf.search
+        eng.xf.search = lambda q, cursor=None: (_ for _ in ()).throw(xflux.XfluxError("xflux answered HTTP 502", "http", 502))
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            eng.step_x_research(self.DAY)
+        self.assertIn("search fallback failed", buf.getvalue())
+        self.assertEqual(self.store.get("x_search_failed"), self.DAY)
+        eng.xf.search = lambda q, cursor=None: (_ for _ in ()).throw(AssertionError("search tried again the next day"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            eng.step_x_research("2026-11-17")                                                    # next day: still inside the 3 days
+        eng.xf.search = orig
+        from night import creator_feed
+        self.assertTrue(creator_feed.search_allowed(self.store, "2026-11-19"))                   # 3 days later it may be tried again
 
 
 class FactsTests(Env):
@@ -537,19 +563,49 @@ class FactsTests(Env):
         self.assertTrue(w["ok"] and "Farming Festival" in w["facts"])
         self.assertFalse(self.facts(feed=[]).week_ahead()["ok"])
 
-    def test_creator_spotlight_picks_the_top_non_retweet_and_names_the_creator(self):
-        s = self.facts().creator_spotlight()
+    def test_creator_spotlight_picks_the_best_post_from_the_listed_creators_timelines_without_any_search(self):
+        from night import creator_feed, creators
+        creators.save(self.store, ["FarmQueen", "BuilderBob", "QuietCat"])
+        f = self.facts()
+        with contextlib.redirect_stdout(io.StringIO()):
+            stats = creator_feed.refresh(self.store, f.xf, creators.get(self.store))
+        self.assertEqual((stats["read"], stats["calls"]), (["FarmQueen", "BuilderBob", "QuietCat"], 6))        # 3 id lookups + 3 timelines
+        s = f.creator_spotlight()
         self.assertTrue(s["ok"])
-        self.assertEqual(s["creator"], "farmqueen")
-        self.assertIn("@farmqueen", s["instruction"])
-        self.assertIn("twitter.com/farmqueen/status/7001", s["facts"])
+        self.assertEqual(s["creator"], "FarmQueen")                                                       # 321 likes; the retweet (999) is never a candidate
+        self.assertIn("@FarmQueen", s["instruction"])
+        self.assertIn("twitter.com/FarmQueen/status/77001", s["facts"])
         self.assertIn("Dojo Picks", s["note"])
-        self.assertEqual(self.facts().xf.used_today(), 1)
+        self.assertEqual([c for c in self.xsrv["calls"] if "/tweets/search" in c], [])
+        self.assertEqual(f.xf.used_today(), 6)                                                            # the spotlight itself costs no call
+
+    def test_the_creators_are_read_in_turn_inside_the_nightly_call_budget_and_the_ids_are_remembered(self):
+        from night import creator_feed, creators
+        creators.save(self.store, ["FarmQueen", "BuilderBob", "QuietCat"])
+        xf = self.xf()
+        with contextlib.redirect_stdout(io.StringIO()):
+            s1 = creator_feed.refresh(self.store, xf, creators.get(self.store), max_calls=4)
+            s2 = creator_feed.refresh(self.store, xf, creators.get(self.store), max_calls=4)
+        self.assertEqual((s1["read"], s1["calls"]), (["FarmQueen", "BuilderBob"], 4))
+        self.assertEqual(s2["read"][0], "QuietCat")                                                        # the next night starts where the last one stopped
+        self.assertEqual(self.store.get("x_uid:farmqueen"), "77")
+        with contextlib.redirect_stdout(io.StringIO()):
+            s3 = creator_feed.refresh(self.store, xf, ["FarmQueen"], max_calls=4)
+        self.assertEqual(s3["calls"], 1)                                                                   # the id is known: one call
+        with contextlib.redirect_stdout(io.StringIO()):
+            s4 = creator_feed.refresh(self.store, xf, creators.get(self.store), max_calls=50, reserve=xf.remaining())
+        self.assertEqual(s4["calls"], 0)                                                                   # the reserve of the daily cap is never spent
+
+    def test_creator_spotlight_asks_when_the_list_is_empty_or_nobody_has_a_post(self):
+        s = self.facts().creator_spotlight()
+        self.assertIn("creator list is empty", s["ask"])
+        from night import creators
+        creators.save(self.store, ["FarmQueen"])
+        self.assertIn("None of the 1 creators", self.facts().creator_spotlight()["ask"])
 
     def test_creator_spotlight_asks_when_xflux_is_missing_or_down(self):
         f = facts_mod.Facts(self.store, self.door, self.xf(key=""), [], "2026-11-16")
         self.assertIn("reply note", f.creator_spotlight()["ask"])
-        self.xsrv["fail"] = 500
         self.assertFalse(self.facts().creator_spotlight()["ok"])
 
     def test_a_wiki_article_needs_enough_real_facts_otherwise_it_is_a_question(self):
@@ -764,7 +820,7 @@ class EngineTests(Env):
         self.assertEqual(len(guides), 1)
         self.assertIn("Voice guide", guides[0]["text"])
         self.assertEqual(self.store.get("voice_guide_drafted"), "yes")
-        timeline_calls = [c for c in self.xsrv["calls"] if "/tweets" in c and "/users/" in c]
+        timeline_calls = [c for c in self.xsrv["calls"] if c.startswith("/api/v1/users/4242/tweets")]
         self.assertEqual(len(timeline_calls), 2)                                              # two pages: 12 posts, then the cursor ended
         eng3 = self.engine()
         self.store.exec("DELETE FROM runs")

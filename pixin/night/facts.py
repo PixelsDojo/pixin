@@ -130,26 +130,26 @@ class Facts:
                 "instruction": "Write ONE 'week ahead' post: what is coming up and what is new. Only use the items listed."}
 
     def creator_spotlight(self):
+        """The best-liked recent post of the creators the owner listed (their timelines were read at night; no search needed)."""
+        from . import creator_feed, creators as creators_mod
+        ask_tail = "Which creator post was the best this week? reply note N: <handle and link>"
         if not self.xf or not self.xf.key:
-            return {"ok": False, "topic": "creator spotlight", "ask": "I cannot read X (no XFLUX_API_KEY). Which creator post was the best this week? reply note N: <handle and link>"}
-        try:
-            tweets, _, _ = self.xf.search(os.environ.get("PIXIN_SPOTLIGHT_QUERY", "@pixels_online -from:pixels_online"))
-        except Exception as err:
-            return {"ok": False, "topic": "creator spotlight", "ask": "xflux did not answer (%s). Which creator post was the best this week? reply note N: <handle and link>" % str(err)[:80]}
+            return {"ok": False, "topic": "creator spotlight", "ask": "I cannot read X (no XFLUX_API_KEY). " + ask_tail}
+        if not creators_mod.get(self.store):
+            return {"ok": False, "topic": "creator spotlight", "ask": "My creator list is empty. Add creators (X handles) in the site's /admin, Pixin tab, then I read their timelines. " + ask_tail}
         best = None
-        for t in sorted(tweets, key=lambda t: -int(t.get("likes") or 0)):
-            m = re.search(r"twitter\.com/([A-Za-z0-9_]+)/status", t.get("url") or "")
-            if not m or t["text"].startswith("RT @") or self.store.covered("creator spotlight " + t["id"]):
+        for r in self.store.creator_posts(days=8):
+            if r["text"].startswith("@") or self.store.covered("creator spotlight " + r["tid"]):
                 continue
-            best = (t, m.group(1))
+            best = r
             break
         if not best:
-            return {"ok": False, "topic": "creator spotlight", "ask": "I found no creator post to spotlight. Which one was best this week? reply note N: <handle and link>"}
-        t, handle = best
-        return {"ok": True, "topic": "creator spotlight " + t["id"], "link": SITE, "creator": handle,
-                "facts": "Creator: @%s\nTheir post (%s): %s\nLikes: %s" % (handle, t["url"], t["text"][:400], t.get("likes", 0)),
+            return {"ok": False, "topic": "creator spotlight", "ask": "None of the %d creators on my list has a new post I can spotlight yet (their timelines are read a few each night). " % len(creators_mod.get(self.store)) + ask_tail}
+        handle, url = best["handle"], best["url"] or ("https://twitter.com/%s/status/%s" % (best["handle"], best["tid"]))
+        return {"ok": True, "topic": "creator spotlight " + best["tid"], "link": SITE, "creator": handle,
+                "facts": "Creator: @%s\nTheir post (%s): %s\nLikes: %s" % (handle, url, best["text"][:400], best["likes"]),
                 "instruction": "Write ONE post spotlighting this creator's post. Tag the creator (@%s) in the first tweet and say what is good about their post." % handle,
-                "note": "Add this post to Dojo Picks by hand: %s" % t["url"]}
+                "note": "Add this post to Dojo Picks by hand: %s" % url}
 
     def hints(self):
         return self.tip()

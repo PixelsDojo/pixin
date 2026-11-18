@@ -627,7 +627,7 @@ echo "-- a value that is not a job runs nothing"
 docker rm -f "$CTN" >/dev/null 2>&1
 start_container "${ALL_KEYS[@]}" "${RO_VARS[@]}" -e PIXIN_RUN_ONCE=format_disk
 wait_health >/dev/null
-check "an unknown PIXIN_RUN_ONCE value is explained in the log and nothing is run" "$(wait_log 'is not a job. Use one of: ama_check, ama_content, chain, coverage, night_now, probe, queue, ready_check, telegram_test, tracker, transcript_test, voice_check, voice_check_all, voice_guide, xflux_test' 120)"
+check "an unknown PIXIN_RUN_ONCE value is explained in the log and nothing is run" "$(wait_log 'is not a job. Use one of: ama_check, ama_content, chain, coverage, creators_check, night_now, probe, queue, ready_check, telegram_test, tracker, transcript_test, voice_check, voice_check_all, voice_guide, xflux_test' 120)"
 check "...no START line for it" "$(docker logs $CTN 2>&1 | grep -c 'START format_disk' | grep -qx 0 && echo yes || echo no)"
 
 echo "== 18. a tokens-per-minute 429 on the primary model: Hermes falls back to the next model instead of failing the reply"
@@ -846,7 +846,7 @@ FAKE_PIDS="$FAKE_PIDS $!"
 sleep 1
 TGB=http://127.0.0.1:8120
 NIGHT_ENV=(-e PIXIN_TELEGRAM_API=$TGB -e PIXIN_TELEGRAM_BOT_TOKEN=123456:TEST-token-abcdef -e PIXIN_TELEGRAM_CHAT_ID=4242
-    -e XFLUX_API_KEY=xflux_test_key_0123456789 -e XFLUX_BASE_URL=http://127.0.0.1:8121/api/v1 -e XFLUX_DAILY_CAP=6
+    -e XFLUX_API_KEY=xflux_test_key_0123456789 -e XFLUX_BASE_URL=http://127.0.0.1:8121/api/v1 -e XFLUX_DAILY_CAP=8
     -e PIXIN_NEWS_FEED_URL=http://127.0.0.1:8122/feed -e PIXIN_YT_FEED_URL=http://127.0.0.1:8122/yt -e PIXIN_AMA_SINCE=2020-01-01 -e PIXIN_RUN_ONCE=night_now)
 docker rm -f "$CTN" >/dev/null 2>&1
 start_container "${ALL_KEYS[@]}" "${RO_VARS[@]}" "${NIGHT_ENV[@]}"
@@ -913,11 +913,11 @@ print("\n".join(m["text"] for m in st["sent"]))')
 echo "  INFO  AMA item in the list: $(echo "$AMAL" | grep -A3 'AMA recap with the team' | head -4 | tr '\n' '/' | cut -c1-300)"
 check "the next list has the AMA thread (hosts + @pixels_online ending tweet 1, link to the AMA list in the last tweet) and says approving saves the wiki draft" "$(echo "$AMAL" | grep -q '@heidichristne @AlrickChewy @pixels_online' && echo "$AMAL" | grep -q 'https://www.pixelsdojo.xyz/amas' && echo "$AMAL" | grep -q 'Wiki article' && echo "$AMAL" | grep -q 'wiki recap DRAFT' && echo yes || echo no)"
 XS=$(curl -s http://127.0.0.1:8121/_state)
-check "xflux was only read (GET) and the hard cap of 6 calls was not passed" "$(echo "$XS" | python3 -c '
+check "xflux was only read (GET) and the hard cap of 8 calls was not passed" "$(echo "$XS" | python3 -c '
 import json, sys
 st = json.load(sys.stdin)
-print("yes" if len(st["calls"]) <= 6 and set(st["methods"]) <= {"GET"} else "no")')"
-check "the chain report shows the xflux counter" "$(docker exec $CTN /opt/hermes/.venv/bin/python /opt/pixin/chain_report.py 2>&1 | grep -q 'xflux (X research, read-only): [0-9]* of 6 calls' && echo yes || echo no)"
+print("yes" if len(st["calls"]) <= 8 and set(st["methods"]) <= {"GET"} else "no")')"
+check "the chain report shows the xflux counter" "$(docker exec $CTN /opt/hermes/.venv/bin/python /opt/pixin/chain_report.py 2>&1 | grep -q 'xflux (X research, read-only): [0-9]* of 8 calls' && echo yes || echo no)"
 check "no Hermes TELEGRAM_* variable is set in the container (the night bot has its own PIXIN_TELEGRAM_* ones)" "$(docker exec $CTN sh -c 'env | grep -q "^TELEGRAM_" && echo no || echo yes')"
 check "no Telegram token or xflux key in the log" "$(docker logs $CTN 2>&1 | grep -qE 'TEST-token-abcdef|xflux_test_key_0123456789' && echo no || echo yes)"
 
