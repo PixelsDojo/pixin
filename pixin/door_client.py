@@ -151,6 +151,20 @@ class DoorClient:
     def inbox_pending(self):
         return self._request("GET", "/inbox/pending")
 
+    def upload_image(self, data, mime):
+        """One picture for an article draft -> {"url": "/images/pages/pixin-....png"}. The site checks the bytes and names the file."""
+        if not self.token:
+            raise DoorError("The wiki door is not set up: PIXIN_WIKI_TOKEN is missing in this service.", kind="not_configured")
+        req = urllib.request.Request(self.base + "/api/pixin/images", data=data, method="POST",
+                                     headers={"Authorization": "Bearer " + self.token, "Content-Type": mime, "Accept": "application/json", "User-Agent": USER_AGENT})
+        try:
+            with self._open(req, timeout=max(self.timeout, 60)) as resp:
+                return self._parse(resp.status, resp.read())
+        except urllib.error.HTTPError as err:
+            return self._parse(err.code, err.read(), err.headers)
+        except (urllib.error.URLError, OSError, TimeoutError) as err:
+            raise DoorError("The wiki door could not be reached for the picture (%s)." % _scrub(str(getattr(err, "reason", err)), self.token), kind="unreachable")
+
     def inbox_file(self, file_id, max_bytes=20 * 1024 * 1024):
         """The bytes of a file that came with an inbox item (a Word article, a picture)."""
         if not self.token:

@@ -232,7 +232,7 @@ class Engine:
         self.store.exec("UPDATE articles SET images = ? WHERE id = ?", (json.dumps(images), aid))
         words = len(text.split())
         return ("Article received ✅ (%d words%s). I am editing it now: the draft link and the X share post follow." % (words, (", %d picture%s stored" % (len(images), "" if len(images) == 1 else "s")) if images else "")
-                + (" The pictures are kept safe and placed once the picture upload is switched on." if images else ""))
+                + (" I place them in the draft." if images else ""))
 
     def next_list_day(self):
         """The day of the next 04:30 list: today if it has not been sent yet, else tomorrow."""
@@ -269,9 +269,10 @@ class Engine:
             cats = []
         related, _ = self.related_and_outline([l for l in art["source"].split("\n") if l.strip()][:12])
         try:
-            made = article_content.make_article(art["title_hint"], art["source"], cats, related, log, blocks_from_text)
+            made = article_content.make_article(art["title_hint"], art["source"], cats, related, log, blocks_from_text, picture_names=[i.get("name") or i["file"] for i in art["images"]])
         except (writer.Dropped, llm.LLMUnavailable) as err:
             return fail(str(err)) or True
+        placed, picture_note = self.place_pictures(art, made["article"])
         try:
             res = self.door.create_draft(dict(made["article"], idempotency_key="pixin-article-%d" % art["id"]))
         except Exception as err:
@@ -285,8 +286,8 @@ class Engine:
         msg = "Draft ready ✅ \"%s\"\nOpen it: %s\n(Not public. Check it, then press publish in /admin.)" % (made["article"]["title"], edit_url)
         if made["flags"]:
             msg += "\n⚠ " + "; ".join(made["flags"])
-        if art["images"]:
-            msg += "\n%d picture(s) are stored; they are placed once the picture upload is on." % len(art["images"])
+        if picture_note:
+            msg += "\n" + picture_note
         share_note = "The X share post comes in the next list."
         try:
             post = article_content.make_share_post(made["article"], public, log)
@@ -299,6 +300,39 @@ class Engine:
         say(msg + "\n" + share_note)
         log("article %d done: draft %s, share post queued" % (art["id"], res.get("slug")))
         return True
+
+    def place_pictures(self, art, article):
+        """Uploads the owner's pictures to the site through the door and turns the picture markers into img blocks (in place). -> (how many placed, a line for Telegram)."""
+        want = [b for b in article["blocks"] if b["type"] == "img"]
+        if not want:
+            return 0, ("%d picture(s) are stored but could not be placed." % len(art["images"])) if art["images"] else ""
+        folder = os.path.join(os.environ.get("PIXIN_DATA_DIR", os.path.join(os.environ.get("HERMES_HOME", "/opt/data"), "pixin")), "article-images", str(art["id"]))
+        keep, placed, failed = [], 0, []
+        for b in article["blocks"]:
+            if b["type"] != "img":
+                keep.append(b)
+                continue
+            img = art["images"][b["n"] - 1]
+            try:
+                with open(os.path.join(folder, img["file"]), "rb") as fh:
+                    data = fh.read()
+                url = self.door.upload_image(data, img.get("mime") or "image/png")["url"]
+            except Exception as err:
+                failed.append("%s (%s)" % (img.get("name") or img["file"], str(err)[:60]))
+                continue
+            alt = (b.get("caption") or "").strip()
+            if len(alt) < 3:
+                alt = ("Screenshot %d: %s" % (b["n"], article["title"]))[:160]
+            block = {"type": "img", "src": url, "alt": alt[:160]}
+            if (b.get("caption") or "").strip():
+                block["caption"] = b["caption"].strip()[:200]
+            keep.append(block)
+            placed += 1
+        article["blocks"] = keep
+        note = "%d picture%s placed in the draft." % (placed, "" if placed == 1 else "s")
+        if failed:
+            note += " NOT placed (they stay stored): " + "; ".join(failed[:3]) + "."
+        return placed, note
 
     def process_articles_throttled(self, every=30):
         now = time.time()

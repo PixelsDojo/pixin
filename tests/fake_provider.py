@@ -50,6 +50,11 @@ def night_reply(prompt):
         if "ARTINVENT" in prompt:
             return ("TITLE: Farming guide\nSUMMARY: How the owner farms in Pixels: slots, boots and the best crops for steady progress every day.\nCATEGORY: Farming\nDIFFICULTY: Intermediate\n"
                     "KEYWORDS: farming, pixels, crops\nTLDR: You get 99 slots.\n## Slots\nYou get 99 slots.\n## Boots\nBoots help.\n## FAQ\n### A?\nYes.\n### B?\nYes.\n### C?\nYes.")
+        if "PICTURES:" in prompt:                                                   # the owner sent pictures: place picture 1 (and not the others: the code places the rest)
+            return ("TITLE: Pixels farming guide: slots and boots\nSUMMARY: How the owner farms in Pixels: slots, boots and the best crops for steady progress every single day.\n"
+                    "CATEGORY: Farming\nDIFFICULTY: Intermediate\nKEYWORDS: farming, pixels, crops, boots\nTLDR: A farm has 12 slots and speed boots cost 450 coins.\n"
+                    "## How many slots a farm has\nA farm has 12 slots.\n[[IMG 1: The farm with all 12 slots planted]]\n- Plant every slot\n## Speed boots\nSpeed boots cost 450 coins.\n"
+                    "## FAQ\n### How many slots does a farm have?\nA farm has 12 slots.\n### How much are speed boots?\nThey cost 450 coins.\n### Should I plant every slot?\nYes, plant every slot.")
         return ("TITLE: Pixels farming guide: slots and boots\nSUMMARY: How the owner farms in Pixels: slots, boots and the best crops for steady progress every single day.\n"
                 "CATEGORY: Farming\nDIFFICULTY: Intermediate\nKEYWORDS: farming, pixels, crops, boots\nTLDR: A farm has 12 slots and speed boots cost 450 coins.\n"
                 "## How many slots a farm has\nA farm has 12 slots. See [farming basics](/pages/farming-basics).\n- Plant every slot\n## Speed boots\nSpeed boots cost 450 coins.\n"

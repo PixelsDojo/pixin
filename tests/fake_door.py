@@ -15,7 +15,7 @@ def make(pages=None):
          "updated_at": "2026-01-01 10:00:00", "text": "Plant seeds in soil. " * 40, "words": 160, "keywords": "farming"},
         {"slug": "tiny", "title": "Tiny page", "summary": "", "category": "Crafting", "difficulty": "Beginner",
          "updated_at": "2020-01-01 10:00:00", "text": "Short.", "words": 1, "keywords": ""}],
-        "drafts": [], "calls": [], "lookup_found": True, "token_seen": [], "inbox": [], "amas": None, "acked": [], "states": {}, "files": {}}
+        "drafts": [], "calls": [], "lookup_found": True, "token_seen": [], "inbox": [], "amas": None, "acked": [], "states": {}, "files": {}, "images": [], "image_fail": False}
 
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -80,7 +80,16 @@ def make(pages=None):
         def do_POST(self):
             u = urlparse(self.path)
             n = int(self.headers.get("Content-Length") or 0)
-            body = json.loads(self.rfile.read(n) or b"{}")
+            raw = self.rfile.read(n)
+            if u.path == "/api/pixin/images":
+                state["calls"].append(("POST", u.path, len(raw)))
+                if not self._auth():
+                    return self._send(401, {"error": "unauthorized"})
+                if state["image_fail"] or not self.headers.get("Content-Type", "").startswith("image/"):
+                    return self._send(400, {"error": "the file is not a picture"})
+                state["images"].append((self.headers.get("Content-Type"), raw))
+                return self._send(201, {"ok": True, "url": "/images/pages/pixin-%016x.png" % len(state["images"]), "bytes": len(raw)})
+            body = json.loads(raw or b"{}")
             state["calls"].append(("POST", u.path, body))
             if not self._auth():
                 return self._send(401, {"error": "unauthorized"})
@@ -99,7 +108,7 @@ def make(pages=None):
             bad = [k for k in body if k in ("status", "author", "author_id", "is_admin", "published", "content", "html")]
             if bad:
                 return self._send(400, {"error": "invalid draft", "problems": ['"%s" is not accepted: Pixin can only create drafts' % bad[0]]})
-            d = {"id": len(state["drafts"]) + 1, "slug": "draft-%d" % (len(state["drafts"]) + 1), "title": body.get("title"), "status": "draft"}
+            d = {"id": len(state["drafts"]) + 1, "slug": "draft-%d" % (len(state["drafts"]) + 1), "title": body.get("title"), "status": "draft", "blocks": body.get("blocks")}
             state["drafts"].append(d)
             return self._send(201, {"ok": True, "id": d["id"], "slug": d["slug"], "status": "draft", "admin_edit_path": "/admin/pages/%d/edit" % d["id"]})
 

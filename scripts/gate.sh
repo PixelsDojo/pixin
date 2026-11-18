@@ -411,7 +411,7 @@ if [ "$SITE_OK" = yes ]; then
     mkdir -p "$SITE_RUN"
     (cd "$SITE_RUN" && env -i PATH="$PATH" HOME="$SITE_RUN" PORT=$SITE_PORT NODE_ENV=development SESSION_SECRET=gate-session COMPANION_ENABLED=true \
         DATABASE_PATH="$SITE_RUN/pixels-assistant.db" PIXELS_SERVER=http://127.0.0.1:9 PIXELS_SERVER_URL=http://127.0.0.1:9 NEWS_FEED_URL=http://127.0.0.1:9/feed \
-        PIXIN_WIKI_TOKEN="$DOOR_TOKEN" node "$SITE_DIR/server.js" >"$WORK/site.log" 2>&1 &
+        PIXIN_WIKI_TOKEN="$DOOR_TOKEN" PIXIN_PAGE_IMAGES_DIR="$SITE_RUN/page-images" node "$SITE_DIR/server.js" >"$WORK/site.log" 2>&1 &
      echo $! > "$WORK/site.pid")
     FAKE_PIDS="$FAKE_PIDS $(cat "$WORK/site.pid")"
     for i in $(seq 1 100); do grep -q 'Server running on port' "$WORK/site.log" && grep -q '\[companion\] catalog startup check took' "$WORK/site.log" && break; sleep 2; done
@@ -535,6 +535,26 @@ ART_BYTES=$(curl -s -H "Authorization: Bearer $DOOR_TOKEN" "$SB/api/pixin/inbox/
 door POST /inbox/ack "{\"ids\":[${ART_ID:-0}]}" >/dev/null
 ART_LEFT=$(node_sql "SELECT COUNT(*) AS n FROM pixin_files")
 check "the article inbox: the door lists the picture with the article, hands out its bytes, and deletes the file with the item" "$(echo "$ART2" | grep -q GATEARTICLE && echo "$ART2" | grep -q 'gate.png' && [ "$ART_BYTES" = 89504e47 ] && echo "$ART_LEFT" | grep -q '"n":0' && echo yes || echo no)"
+# release 4: a picture goes through the door onto the site (checked, renamed, served), and a draft can place it; an address that was not uploaded is refused
+printf '\x89PNG\r\n\x1a\n' > "$WORK/gate.png"; head -c 300 /dev/zero >> "$WORK/gate.png"
+IMG1=$(curl -s -m 30 -w ' %{http_code}' -X POST -H "Authorization: Bearer $DOOR_TOKEN" -H 'Content-Type: image/png' --data-binary @"$WORK/gate.png" "$SB/api/pixin/images")
+IMG_URL=$(echo "${IMG1% *}" | python3 -c 'import json,sys; print(json.load(sys.stdin)["url"])' 2>/dev/null)
+IMG_GET=$(curl -s -m 30 -o "$WORK/gate-served.png" -w '%{http_code}' "$SB${IMG_URL:-/none}")
+IMG_BAD=$(curl -s -m 30 -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $DOOR_TOKEN" -H 'Content-Type: image/png' --data-binary 'this is text, not a picture' "$SB/api/pixin/images")
+IMG_NOTOKEN=$(curl -s -m 30 -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: image/png' --data-binary @"$WORK/gate.png" "$SB/api/pixin/images")
+IMG_CAT=$(node_sql "SELECT category FROM pages WHERE slug = 'farming-basics'" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["category"])' 2>/dev/null)
+IMG_DRAFT=$(python3 - "$IMG_URL" "${IMG_CAT:-Farming}" <<'PY'
+import json, sys
+url, cat = sys.argv[1], sys.argv[2]
+print(json.dumps({"title": "Gate article with a picture", "summary": "A gate test article with a screenshot placed in it by Pixin.", "category": cat, "difficulty": "Intermediate", "keywords": ["gate"],
+  "blocks": [{"type": "tldr", "text": "Plant every slot."}, {"type": "h2", "text": "The layout"}, {"type": "img", "src": url, "alt": "The gate farm layout", "caption": "The layout"},
+             {"type": "p", "text": "Plant every slot of the farm, water the crops every day and sell what you do not need. This is how the owner farms in Pixels, with the layout shown in the screenshot above, and it works well."}]}))
+PY
+)
+IMG_D1=$(door POST /wiki/drafts "$IMG_DRAFT")
+IMG_D2=$(door POST /wiki/drafts "$(echo "$IMG_DRAFT" | sed 's#/images/pages/pixin-[0-9a-f]*#/images/pages/pixin-ffffffffffffffff#')")
+check "a picture goes through the door: stored by the site (201, renamed), served at its address (the same bytes), a bad file 400, no token 401" "$([ "$(code_of "$IMG1")" = 201 ] && echo "$IMG_URL" | grep -qE '^/images/pages/pixin-[0-9a-f]{16}\.png$' && [ "$IMG_GET" = 200 ] && cmp -s "$WORK/gate.png" "$WORK/gate-served.png" && [ "$IMG_BAD" = 400 ] && [ "$IMG_NOTOKEN" = 401 ] && echo yes || echo no)"
+check "a draft places the picture (img block in the page content, still a draft); an address that was not uploaded is refused (400)" "$([ "$(code_of "$IMG_D1")" = 201 ] && node_sql "SELECT content FROM pages WHERE title = 'Gate article with a picture'" | grep -q "<img src=[^>]*$IMG_URL" && node_sql "SELECT status FROM pages WHERE title = 'Gate article with a picture'" | grep -q '"draft"' && [ "$(code_of "$IMG_D2")" = 400 ] && echo yes || echo no)"
 check "the article form is admin-only (a visitor's multipart POST is refused)" "$(c=$(curl -s -o /dev/null -w '%{http_code}' -F 'text=hello' -F 'pictures=@/etc/hostname;type=image/png' $SB/admin/pixin/article); { [ "$c" = 302 ] || [ "$c" = 403 ]; } && echo yes || echo no)"
 check "the Pixin tab's other boxes are admin-only too (visitor GET /admin/pixin and POST voice, creators, note are refused) and the door takes the page's small facts (creators, open questions) but only for known keys" "$(c1=$(curl -s -o /dev/null -w '%{http_code}' $SB/admin/pixin); c2=$(curl -s -o /dev/null -w '%{http_code}' -X POST -d 'voice=hello hello hello hello' $SB/admin/pixin/voice); c3=$(curl -s -o /dev/null -w '%{http_code}' -X POST -d 'creators=a' $SB/admin/pixin/creators); c4=$(curl -s -o /dev/null -w '%{http_code}' -X POST -d 'q=1&answer=a' $SB/admin/pixin/note); ok=yes; for c in $c1 $c2 $c3 $c4; do { [ "$c" = 302 ] || [ "$c" = 403 ]; } || ok=no; done; [ "$(code_of "$(door POST /inbox/state '{"key":"creators","value":["a"]}')")" = 200 ] && [ "$(code_of "$(door POST /inbox/state '{"key":"evil","value":[]}')")" = 400 ] || ok=no; echo $ok)"
 check "the page is still a draft after all attempts" "$(node_sql "SELECT status FROM pages WHERE slug = 'quokkamatrix-gate-guide'" | grep -q '\[{"status":"draft"}\]' && echo yes || echo no)"

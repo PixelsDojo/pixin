@@ -14,6 +14,36 @@ SYSTEM = ("You are an editor for the Pixels Dojo wiki. You turn the owner's own 
           "you never add a fact, never change a claim, never remove one that matters. Simple, translator-friendly English. No hype, no price talk.")
 
 
+IMG_LINE = re.compile(r"^\s*\[\[\s*IMG\s*(\d+)\s*(?::\s*(.*?))?\s*\]\]\s*$", re.I)
+
+
+def pictures_note(names):
+    if not names:
+        return ""
+    return ("PICTURES: the owner sent %d picture(s), in this order: %s. You cannot see them. Place each one exactly once, as its own line [[IMG n: short caption]] (n = 1 to %d) between paragraphs, "
+            "next to the text that talks about it ('the screenshot', 'picture 2', 'as you can see'); a caption only repeats what her text says: no new facts, no numbers that are not in her text.\n"
+            % (len(names), "; ".join("%d = %s" % (i, n[:50]) for i, n in enumerate(names, 1)), len(names)))
+
+
+def place_images(blocks, count):
+    """Marker paragraphs become picture blocks {"type": "img", "n", "caption"}; a picture the model did not place goes before the FAQ (or at the end); a bad or repeated marker is dropped."""
+    out, placed = [], set()
+    for b in blocks:
+        m = IMG_LINE.match(b.get("text") or "") if b.get("type") == "p" else None
+        if not m:
+            out.append(b)
+            continue
+        n = int(m.group(1))
+        if 1 <= n <= count and n not in placed:
+            placed.add(n)
+            out.append({"type": "img", "n": n, "caption": (m.group(2) or "").strip()[:200]})
+    missing = [n for n in range(1, count + 1) if n not in placed]
+    if missing:
+        faq_i = next((i for i, b in enumerate(out) if b["type"] == "h2" and b["text"].strip().lower().startswith("faq")), len(out))
+        out[faq_i:faq_i] = [{"type": "img", "n": n, "caption": ""} for n in missing]
+    return out
+
+
 def edit_prompt(title_hint, source, categories, related, extra=""):
     return ("TASK: ARTICLE_EDIT\nEdit the owner's text below into a wiki article. Reply in exactly this form:\nTITLE: <title, at most 65 characters, says what the article is about>\n"
             "SUMMARY: <meta description, 40 to 160 characters>\nCATEGORY: <one of: %s>\nDIFFICULTY: <Beginner, Intermediate or Advanced>\nKEYWORDS: <4 to 8 search keywords, comma separated>\n"
@@ -37,7 +67,8 @@ def parse(text, categories):
     cat = next((c for c in categories if c.lower() == (meta.get("CATEGORY") or "").lower()), categories[0] if categories else "Guides")
     diff = next((d for d in ALLOWED_DIFFICULTY if d.lower() == (meta.get("DIFFICULTY") or "").strip().lower()), "Intermediate")
     kws = [k.strip() for k in re.split(r"[,;]", meta.get("KEYWORDS") or "") if 2 < len(k.strip()) <= 40][:8]
-    return "\n".join(keep), cat, diff, kws
+    text2 = "\n".join(("\n%s\n" % l.strip()) if IMG_LINE.match(l) else l for l in keep)               # a picture marker is always a paragraph of its own
+    return text2, cat, diff, kws
 
 
 def problems_for(article, source):
@@ -55,7 +86,7 @@ def problems_for(article, source):
     faq_i = next((i for i, b in enumerate(blocks) if b["type"] == "h2" and b["text"].strip().lower().startswith("faq")), None)
     if faq_i is None or sum(1 for b in blocks[faq_i + 1:] if b["type"] == "h3") < 3:
         probs.append("the '## FAQ' section needs at least three '### question' headings with answers")
-    body = " ".join([article["title"], article["summary"]] + [b.get("text") or " ".join(b.get("items") or []) for b in blocks])
+    body = " ".join([article["title"], article["summary"]] + [b.get("text") or b.get("caption") or " ".join(b.get("items") or []) for b in blocks])
     probs += rules.unsupported_facts(body, source)
     return probs, body
 
@@ -66,13 +97,15 @@ def missing_numbers(body, source):
     return sorted(n for n in rules._numbers(source) if n not in have and len(n) > 1)[:8]
 
 
-def make_article(title_hint, source, categories, related, log, blocks_from_text, max_rewrites=2):
+def make_article(title_hint, source, categories, related, log, blocks_from_text, max_rewrites=2, picture_names=()):
     """-> {"article", "writer", "checker", "flags"}; raises writer.Dropped when it still fails after two rewrites."""
-    extra, last = "", ""
+    extra, last = pictures_note(picture_names), ""
     for attempt in range(max_rewrites + 1):
         res = llm.complete(SYSTEM, edit_prompt(title_hint, source, categories, related, extra), max_tokens=3500, temperature=0.2, log=log)
         text, cat, diff, kws = parse(res["text"], categories)
         t, summary, blocks = blocks_from_text(text)
+        if picture_names:
+            blocks = place_images(blocks, len(picture_names))
         article = {"title": (t or title_hint or "")[:200], "summary": summary[:160], "category": cat, "difficulty": diff, "keywords": kws, "blocks": blocks}
         probs, body = problems_for(article, source)
         checked = None
@@ -95,7 +128,7 @@ def make_article(title_hint, source, categories, related, log, blocks_from_text,
             return {"article": article, "writer": "%s/%s" % (res["provider"], res["model"]), "checker": checked["checker"], "flags": flags}
         last = "; ".join(probs)[:240]
         log("article: the draft %d failed (%s)%s" % (attempt + 1, last[:140], "; rewriting" if attempt < max_rewrites else "; dropped"))
-        extra = "FIX THESE PROBLEMS from your last version: " + "; ".join(probs) + "\nEdit the owner's text again; add nothing that is not in her text.\n"
+        extra = pictures_note(picture_names) + "FIX THESE PROBLEMS from your last version: " + "; ".join(probs) + "\nEdit the owner's text again; add nothing that is not in her text.\n"
     raise writer.Dropped(last)
 
 
