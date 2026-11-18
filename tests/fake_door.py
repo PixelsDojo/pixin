@@ -108,9 +108,10 @@ def make(pages=None):
             bad = [k for k in body if k in ("status", "author", "author_id", "is_admin", "published", "content", "html")]
             if bad:
                 return self._send(400, {"error": "invalid draft", "problems": ['"%s" is not accepted: Pixin can only create drafts' % bad[0]]})
+            state.setdefault("idem", []).append(body.get("idempotency_key"))
             d = {"id": len(state["drafts"]) + 1, "slug": "draft-%d" % (len(state["drafts"]) + 1), "title": body.get("title"), "status": "draft", "blocks": body.get("blocks")}
             state["drafts"].append(d)
-            return self._send(201, {"ok": True, "id": d["id"], "slug": d["slug"], "status": "draft", "admin_edit_path": "/admin/pages/%d/edit" % d["id"]})
+            return self._send(201, {"ok": True, "id": d["id"], "slug": d["slug"], "status": "draft", "admin_edit_path": "/admin?edit=%d" % d["id"], "preview_path": "/pages/%s" % d["slug"]})
 
         def do_PUT(self):
             self._send(405, {"error": "drafts are create-only"})

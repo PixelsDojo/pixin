@@ -25,23 +25,111 @@ def pictures_note(names):
             % (len(names), "; ".join("%d = %s" % (i, n[:50]) for i, n in enumerate(names, 1)), len(names)))
 
 
-def place_images(blocks, count):
-    """Marker paragraphs become picture blocks {"type": "img", "n", "caption"}; a picture the model did not place goes before the FAQ (or at the end); a bad or repeated marker is dropped."""
-    out, placed = [], set()
+GENERIC_WORDS = {"screenshot", "screen", "shot", "screenshots", "image", "images", "img", "photo", "photos", "pic", "pics", "picture", "pictures", "capture", "snip", "untitled", "copy",
+                 "download", "whatsapp", "at", "am", "pm", "final", "new", "unnamed", "file", "scan", "jpeg", "jpg", "png"}
+STOP = {"a", "an", "the", "of", "in", "on", "at", "to", "for", "and", "or", "is", "are", "with", "by", "from", "this", "that", "it", "its", "my", "your", "paragraph", "paragraphs",
+        "starts", "start", "starting", "section", "heading", "text", "under", "below", "after", "before", "next", "near", "beside", "inside", "about", "where", "line"}
+WHERE_RE = re.compile(r"^\s*(under|below|after|beneath|inside|in|next to|near|beside|at)\s*[:\-]?\s*(.+)$", re.I)
+
+
+def label_of(filename):
+    """'Floating backpack.png' / 'floating_backpack-2.PNG' -> 'Floating backpack'. A camera or screenshot name ('Screenshot 2026-11-18 at 10.15.22', 'IMG_1234') has no label: ''."""
+    base = re.sub(r"\.[A-Za-z0-9]{2,5}$", "", (filename or "").strip())
+    base = re.sub(r"[_\-\.]+", " ", base)
+    base = re.sub(r"\s*\(\d+\)\s*$", "", base)                                  # "image (3)"
+    base = re.sub(r"\s+", " ", base).strip()
+    words = [w for w in re.findall(r"[A-Za-z]+", base)]
+    if not words or all(w.lower() in GENERIC_WORDS for w in words):
+        return ""
+    base = re.sub(r"\s*\b\d{1,4}\s*$", "", base).strip()                        # a trailing counter ("Floating backpack 2")
+    return (base[:1].upper() + base[1:]) if base else ""
+
+
+def _tokens(text):
+    out = set()
+    for w in re.findall(r"[a-z0-9]+", str(text).lower()):
+        if len(w) > 3 and w.endswith("s") and not w.endswith("ss"):
+            w = w[:-1]
+        if w not in STOP and len(w) > 1:
+            out.add(w)
+    return out
+
+
+def _block_text(b):
+    return b.get("text") or " ".join(b.get("items") or [])
+
+
+def find_target(blocks, phrase):
+    """The block a picture belongs to: (index, 'heading'|'paragraph', score) or None. Only the body (before the FAQ) is searched; a heading wins a tie."""
+    want = _tokens(phrase)
+    if not want:
+        return None
+    faq_i = next((i for i, b in enumerate(blocks) if b["type"] == "h2" and b["text"].strip().lower().startswith("faq")), len(blocks))
+    best = None
+    for i, b in enumerate(blocks[:faq_i]):
+        if b["type"] not in ("h2", "h3", "p", "ul", "ol"):
+            continue
+        have = _tokens(_block_text(b))
+        hit = len(want & have)
+        score = hit / float(len(want))
+        heading = b["type"] in ("h2", "h3")
+        if score < 0.6 or (not heading and hit < 2 and len(want) > 1):
+            continue
+        key = (round(score, 3), 1 if heading else 0, -i)
+        if best is None or key > best[0]:
+            best = (key, i, "heading" if heading else "paragraph", score)
+    return (best[1], best[2], best[3]) if best else None
+
+
+def strip_markers(blocks):
+    """The model's picture markers out of the text: -> (blocks without them, {n: position in those blocks}, {n: the model's caption}). Bad or repeated markers are dropped."""
+    out, pos, caps = [], {}, {}
     for b in blocks:
         m = IMG_LINE.match(b.get("text") or "") if b.get("type") == "p" else None
         if not m:
             out.append(b)
             continue
         n = int(m.group(1))
-        if 1 <= n <= count and n not in placed:
-            placed.add(n)
-            out.append({"type": "img", "n": n, "caption": (m.group(2) or "").strip()[:200]})
-    missing = [n for n in range(1, count + 1) if n not in placed]
-    if missing:
-        faq_i = next((i for i, b in enumerate(out) if b["type"] == "h2" and b["text"].strip().lower().startswith("faq")), len(out))
-        out[faq_i:faq_i] = [{"type": "img", "n": n, "caption": ""} for n in missing]
-    return out
+        if n not in pos:
+            pos[n] = len(out)
+            caps[n] = (m.group(2) or "").strip()[:200]
+    return out, pos, caps
+
+
+def place_images(blocks, images, model_pos=None, model_caps=None):
+    """Puts the pictures into the article: -> (blocks with {"type": "img", "n", "caption"} blocks, {n: how}).
+    1. the owner's "where" (e.g. 'under: The new floating backpack') wins; 2. else the picture's LABEL (its file name) is matched to a heading, or a paragraph, with the same words:
+    directly under the heading / after the paragraph; 3. else where the model put it; 4. else just before the FAQ. The caption is what the owner wrote, else the label, else the model's."""
+    model_pos, model_caps = model_pos or {}, model_caps or {}
+    faq_i = next((i for i, b in enumerate(blocks) if b["type"] == "h2" and b["text"].strip().lower().startswith("faq")), len(blocks))
+    plan, how = [], {}
+    for n, img in enumerate(images, 1):
+        label = label_of(img.get("name") or img.get("file") or "")
+        where = (img.get("where") or "").strip()
+        m = WHERE_RE.match(where) if where else None
+        phrase = (m.group(2) if m else where).strip(" \"'")
+        target, kind = None, ""
+        if phrase:
+            t = find_target(blocks, phrase)
+            if t:
+                target, kind = t, "where"
+        if target is None and label:
+            t = find_target(blocks, label)
+            if t:
+                target, kind = t, "label"
+        if target is not None:
+            index = target[0] + 1                                               # directly under the heading / after the paragraph
+        elif n in model_pos and model_pos[n] <= len(blocks):
+            index, kind = model_pos[n], "model"
+        else:
+            index, kind = faq_i, "fallback"
+        caption = (img.get("caption") or "").strip() or label or model_caps.get(n, "")
+        plan.append((index, n, {"type": "img", "n": n, "caption": caption[:200]}))
+        how[n] = kind
+    out = list(blocks)
+    for index, n, blk in sorted(plan, key=lambda p: (-p[0], -p[1])):             # from the back, so earlier indexes stay valid; same spot: picture 1 first
+        out.insert(index, blk)
+    return out, how
 
 
 def edit_prompt(title_hint, source, categories, related, extra=""):
@@ -97,15 +185,15 @@ def missing_numbers(body, source):
     return sorted(n for n in rules._numbers(source) if n not in have and len(n) > 1)[:8]
 
 
-def make_article(title_hint, source, categories, related, log, blocks_from_text, max_rewrites=2, picture_names=()):
+def make_article(title_hint, source, categories, related, log, blocks_from_text, max_rewrites=2, images=()):
     """-> {"article", "writer", "checker", "flags"}; raises writer.Dropped when it still fails after two rewrites."""
+    picture_names = [i.get("name") or i.get("file") or "" for i in images]
     extra, last = pictures_note(picture_names), ""
     for attempt in range(max_rewrites + 1):
         res = llm.complete(SYSTEM, edit_prompt(title_hint, source, categories, related, extra), max_tokens=3500, temperature=0.2, log=log)
         text, cat, diff, kws = parse(res["text"], categories)
         t, summary, blocks = blocks_from_text(text)
-        if picture_names:
-            blocks = place_images(blocks, len(picture_names))
+        blocks, model_pos, model_caps = strip_markers(blocks)                       # the checks see the TEXT only; the pictures are placed after they pass
         article = {"title": (t or title_hint or "")[:200], "summary": summary[:160], "category": cat, "difficulty": diff, "keywords": kws, "blocks": blocks}
         probs, body = problems_for(article, source)
         checked = None
@@ -125,7 +213,10 @@ def make_article(title_hint, source, categories, related, log, blocks_from_text,
             miss = missing_numbers(body, source)
             if miss:
                 flags.append("numbers from your text that are not in the article: %s" % ", ".join(miss))
-            return {"article": article, "writer": "%s/%s" % (res["provider"], res["model"]), "checker": checked["checker"], "flags": flags}
+            base = dict(article, blocks=list(blocks))
+            placed_blocks, how = place_images(blocks, list(images), model_pos, model_caps) if images else (list(blocks), {})
+            return {"article": dict(article, blocks=placed_blocks), "base": base, "model": {"pos": {str(k): v for k, v in model_pos.items()}, "caps": {str(k): v for k, v in model_caps.items()}},
+                    "how": how, "writer": "%s/%s" % (res["provider"], res["model"]), "checker": checked["checker"], "flags": flags}
         last = "; ".join(probs)[:240]
         log("article: the draft %d failed (%s)%s" % (attempt + 1, last[:140], "; rewriting" if attempt < max_rewrites else "; dropped"))
         extra = pictures_note(picture_names) + "FIX THESE PROBLEMS from your last version: " + "; ".join(probs) + "\nEdit the owner's text again; add nothing that is not in her text.\n"

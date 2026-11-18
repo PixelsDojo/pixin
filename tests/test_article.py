@@ -78,7 +78,9 @@ class ArticleTests(T.Env):
         self.assertEqual(self.door_state["drafts"][0]["title"], "Pixels farming guide: slots and boots")
         msgs = [s for s in self.sent() if s.startswith("Draft ready ✅")]
         self.assertEqual(len(msgs), 1)
-        self.assertIn("https://www.pixelsdojo.xyz/admin/pages/1/edit", msgs[0])
+        self.assertIn("https://www.pixelsdojo.xyz/admin?edit=1", msgs[0])                       # opens the editor, where the Publish button is
+        self.assertIn("Publish button", msgs[0])
+        self.assertIn("https://www.pixelsdojo.xyz/pages/draft-1", msgs[0])                      # the preview
         self.assertIn("Not public", msgs[0])
         share = [i for i in self.store.items_for("2026-11-19") if i["slot"] == "article_share_1"]                      # 10:00: the next list is tomorrow's
         self.assertEqual(len(share), 1)
@@ -100,14 +102,16 @@ class ArticleTests(T.Env):
         imgs = [b for b in blocks if b["type"] == "img"]
         self.assertEqual(len(imgs), 2)
         self.assertTrue(all(b["src"].startswith("/images/pages/pixin-") for b in imgs))
-        self.assertEqual(imgs[0]["alt"], "The farm with all 12 slots planted")                             # picture 1 where the model placed it
-        self.assertEqual(blocks.index(imgs[0]), [i for i, b in enumerate(blocks) if b["type"] == "p" and "12 slots" in b["text"]][0] + 1)
-        self.assertTrue(imgs[1]["alt"].startswith("Screenshot 2:"))                                         # picture 2 was not placed by the model: before the FAQ, with a plain alt text
-        faq_i = [i for i, b in enumerate(blocks) if b["type"] == "h2" and b["text"].startswith("FAQ")][0]
-        self.assertEqual(blocks.index(imgs[1]), faq_i - 1)
         self.assertTrue(all("n" not in b for b in imgs))
+        head = [i for i, b in enumerate(blocks) if b["type"] == "h2" and "farm has" in b["text"]][0]
+        self.assertEqual(blocks.index(imgs[0]), head + 1)                                                    # "farm.png": directly under the heading with the same word
+        self.assertEqual((imgs[0]["alt"], imgs[0]["caption"]), ("Farm", "Farm"))                             # the file name is the caption and the alt text
+        faq_i = [i for i, b in enumerate(blocks) if b["type"] == "h2" and b["text"].startswith("FAQ")][0]
+        self.assertEqual(blocks.index(imgs[1]), faq_i - 1)                                                   # "second.png": no match anywhere, just before the FAQ
+        self.assertEqual(imgs[1]["alt"], "Second")
         msg = [s for s in self.sent() if s.startswith("Draft ready ✅")][0]
         self.assertIn("2 pictures placed in the draft.", msg)
+        self.assertIn("Pictures: 1 farm.png: by its file name; 2 second.png: before the FAQ (no match).", msg)
 
     def test_a_picture_the_site_refuses_leaves_the_draft_without_it_and_says_so(self):
         self.door_state["files"][5] = PNG
@@ -119,14 +123,95 @@ class ArticleTests(T.Env):
         msg = [s for s in self.sent() if s.startswith("Draft ready ✅")][0]
         self.assertIn("0 pictures placed in the draft. NOT placed (they stay stored): farm.png", msg)
 
-    def test_picture_markers_are_handled_in_code(self):
-        blocks = [{"type": "h2", "text": "A"}, {"type": "p", "text": "x"}, {"type": "p", "text": "[[IMG 2: two]]"}, {"type": "p", "text": "[[IMG 2: again]]"}, {"type": "p", "text": "[[IMG 9]]"},
-                  {"type": "h2", "text": "FAQ"}, {"type": "h3", "text": "q?"}]
-        out = article_content.place_images(blocks, 3)
-        self.assertEqual([(b["type"], b.get("n")) for b in out if b["type"] == "img"], [("img", 2), ("img", 1), ("img", 3)])
-        faq_i = [i for i, b in enumerate(out) if b["type"] == "h2" and b["text"] == "FAQ"][0]
-        self.assertEqual([b.get("n") for b in out[faq_i - 2:faq_i]], [1, 3])                                 # the unplaced ones sit right before the FAQ
-        self.assertEqual(article_content.parse("a\n[[IMG 1: x]]\nb", ["Farming"])[0], "a\n\n[[IMG 1: x]]\n\nb")
+    def test_a_label_is_cleaned_from_the_file_name_and_camera_names_have_none(self):
+        L = article_content.label_of
+        self.assertEqual(L("Floating backpack.png"), "Floating backpack")
+        self.assertEqual(L("floating_backpack-2.PNG"), "Floating backpack")
+        self.assertEqual(L("speed boots (3).jpg"), "Speed boots")
+        for generic in ("Screenshot 2026-11-18 at 10.15.22.png", "IMG_1234.jpg", "image (3).png", "WhatsApp Image 2026-11-18.jpeg", "photo.webp", "1.png", ""):
+            self.assertEqual(L(generic), "", generic)
+
+    def test_pictures_go_where_the_owner_says_then_where_the_label_matches_then_where_the_model_put_them_then_before_the_faq(self):
+        B = [{"type": "tldr", "text": "x"}, {"type": "h2", "text": "The floating backpack"}, {"type": "p", "text": "The backpack holds 40 items."}, {"type": "h2", "text": "Speed boots"},
+             {"type": "p", "text": "Speed boots cost 450 coins in the shop."}, {"type": "p", "text": "Boots help every farmer."}, {"type": "h2", "text": "FAQ"},
+             {"type": "h3", "text": "Where do I get the floating backpack?"}, {"type": "p", "text": "In the shop."}]
+        place = article_content.place_images
+        idx = lambda blocks, key: [i for i, b in enumerate(blocks) if b.get("n") == key][0]
+        # 1. the label (file name): directly under the heading with the same words, NOT under the FAQ question that repeats them
+        out, how = place(B, [{"name": "Floating backpack.png"}])
+        self.assertEqual((idx(out, 1), how[1]), (2, "label"))
+        self.assertEqual(out[1]["text"], "The floating backpack")                                          # the heading, then the picture, then its paragraph
+        # a label that matches a paragraph: after that paragraph
+        out, how = place(B, [{"name": "Speed boots cost 450 coins.png"}])
+        self.assertEqual(out[idx(out, 1) - 1]["text"], "Speed boots cost 450 coins in the shop.")
+        # 2. "where" wins over the label, with or without the keyword, spaces and quotes tolerated
+        out, how = place(B, [{"name": "Floating backpack.png", "where": "under:  Speed   boots"}])
+        self.assertEqual((out[idx(out, 1) - 1]["text"], how[1]), ("Speed boots", "where"))
+        out, how = place(B, [{"name": "IMG_1.png", "where": "\"Speed boots\""}])
+        self.assertEqual((out[idx(out, 1) - 1]["text"], how[1]), ("Speed boots", "where"))
+        out, how = place(B, [{"name": "IMG_1.png", "where": "after: Boots help every farmer"}])
+        self.assertEqual(out[idx(out, 1) - 1]["text"], "Boots help every farmer.")
+        # a "where" that matches nothing falls back to the label
+        out, how = place(B, [{"name": "Floating backpack.png", "where": "under: Nothing like this"}])
+        self.assertEqual((idx(out, 1), how[1]), (2, "label"))
+        # 3. no label, no where: where the model put it; 4. else before the FAQ
+        out, how = place(B, [{"name": "IMG_1.png"}], model_pos={1: 5})
+        self.assertEqual((idx(out, 1), how[1]), (5, "model"))
+        out, how = place(B, [{"name": "IMG_1.png"}])
+        self.assertEqual((out[idx(out, 1) + 1]["text"], how[1]), ("FAQ", "fallback"))
+        # two pictures for the same heading keep their order; the others stay in order too
+        out, how = place(B, [{"name": "Speed boots.png"}, {"name": "IMG_2.png", "where": "under: Speed boots"}, {"name": "Floating backpack.png"}])
+        self.assertEqual([b["n"] for b in out if b["type"] == "img"], [3, 1, 2])
+        self.assertLess(idx(out, 1), idx(out, 2))
+        # captions: what the owner wrote, else the label, else the model's, else none (the runner then gives the alt text "Screenshot n: title")
+        out, how = place(B, [{"name": "Floating backpack.png", "caption": "My backpack"}, {"name": "Speed boots.png"}, {"name": "IMG_3.png"}], model_caps={3: "From the model"})
+        caps = {b["n"]: b["caption"] for b in out if b["type"] == "img"}
+        self.assertEqual(caps, {1: "My backpack", 2: "Speed boots", 3: "From the model"})
+        self.assertEqual(out[0], B[0])                                                                        # the text blocks are untouched
+
+    def test_a_where_from_the_site_form_places_the_picture_and_its_caption_wins(self):
+        self.door_state["files"][5] = PNG
+        self.receive(text=TEXT, files=[{"id": 5, "name": "IMG_8841.png", "mime": "image/png", "size": 10, "where": "under: Speed boots", "caption": "My boots in the shop"}])
+        self.work()
+        blocks = self.door_state["drafts"][0]["blocks"]
+        img = [b for b in blocks if b["type"] == "img"][0]
+        self.assertEqual(blocks[blocks.index(img) - 1]["text"], "Speed boots")
+        self.assertEqual((img["caption"], img["alt"]), ("My boots in the shop", "My boots in the shop"))
+        self.assertIn("by your 'where'", [s for s in self.sent() if s.startswith("Draft ready ✅")][0])
+
+    def test_article_redo_places_the_pictures_again_with_the_new_rules_without_editing_the_text_again(self):
+        self.door_state["files"][5] = PNG
+        self.receive(text=TEXT, files=[{"id": 5, "name": "IMG_1.png", "mime": "image/png", "size": 10}])
+        self.work()
+        first = self.door_state["drafts"][0]["blocks"]
+        edits_before = len([c for p in ("p1", "p2") for c in self.calls(p) if c["last_user"].startswith("TASK: ARTICLE_EDIT")])
+        self.assertGreaterEqual(edits_before, 1)
+        boots0 = [i for i, b in enumerate(first) if b["type"] == "h2" and b["text"] == "Speed boots"][0]
+        self.assertNotEqual(first[boots0 + 1]["type"], "img")                                                 # first time: where the model put it, not under "Speed boots"
+        # the owner writes a "where" later; redo: the same text, the picture in the new place, a NEW draft (its own idempotency key)
+        imgs = self.store.article(1)["images"]
+        imgs[0]["where"] = "under: Speed boots"
+        self.store.exec("UPDATE articles SET images = ? WHERE id = 1", (__import__("json").dumps(imgs),))
+        it = runner.intake_mod.Intake(self.store, None, now_fn=lambda: 1.0)
+        msg = {"update_id": 1, "chat": nf.TG_CHAT, "text": "article redo 1", "caption": "", "document": None, "photos": []}
+        self.assertIn("pictures are placed again", it.handle(msg))
+        self.work()
+        self.assertEqual(len(self.door_state["drafts"]), 2)
+        second = self.door_state["drafts"][1]["blocks"]
+        boots = [i for i, b in enumerate(second) if b["type"] == "h2" and b["text"] == "Speed boots"][0]
+        self.assertEqual(second[boots + 1]["type"], "img")
+        self.assertEqual([b for b in second if b["type"] != "img"], [b for b in first if b["type"] != "img"])      # the text did not change
+        self.assertEqual(self.door_state["idem"], ["pixin-article-1-r0", "pixin-article-1-r1"])
+        edits_after = len([c for p in ("p1", "p2") for c in self.calls(p) if c["last_user"].startswith("TASK: ARTICLE_EDIT")])
+        self.assertEqual(edits_after, edits_before)                                                           # no model call for the text
+        msgs = [s for s in self.sent() if s.startswith("Draft ready ✅")]
+        self.assertIn("(version 2)", msgs[1])
+        self.assertIn("earlier draft stays", msgs[1])
+        shares = [i for d in ("2026-11-18", "2026-11-19") for i in self.store.items_for(d) if i["slot"] == "article_share_1" and i["status"] == "pending"]
+        self.assertEqual(len(shares), 1)                                                                      # the redo replaced the undecided share post
+        # "article redo 1 full" edits the text again
+        self.assertIn("from scratch", it.handle(dict(msg, text="article redo 1 full")))
+        self.assertIsNone(self.store.article(1)["edited"])
 
     def test_an_article_that_invents_a_number_is_rewritten_then_dropped_with_a_reason_and_the_text_is_kept(self):
         self.receive(text=TEXT + " ARTINVENT")

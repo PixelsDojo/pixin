@@ -228,7 +228,7 @@ class Engine:
             name = "%02d-%s" % (n, re.sub(r"[^A-Za-z0-9._-]", "_", f.get("name") or "picture")[:60])
             with open(os.path.join(folder, name), "wb") as fh:
                 fh.write(data)
-            images.append({"file": name, "name": f.get("name") or name, "mime": f.get("mime")})
+            images.append({"file": name, "name": f.get("name") or name, "mime": f.get("mime"), "where": (f.get("where") or "").strip(), "caption": (f.get("caption") or "").strip()})
         self.store.exec("UPDATE articles SET images = ? WHERE id = ?", (json.dumps(images), aid))
         words = len(text.split())
         return ("Article received ✅ (%d words%s). I am editing it now: the draft link and the X share post follow." % (words, (", %d picture%s stored" % (len(images), "" if len(images) == 1 else "s")) if images else "")
@@ -268,30 +268,46 @@ class Engine:
         except Exception:
             cats = []
         related, _ = self.related_and_outline([l for l in art["source"].split("\n") if l.strip()][:12])
+        images = art["images"]
+        cached = art.get("edited")
         try:
-            made = article_content.make_article(art["title_hint"], art["source"], cats, related, log, blocks_from_text, picture_names=[i.get("name") or i["file"] for i in art["images"]])
+            if cached and art["rev"] > 0:
+                # "article redo N": the text stays as it was edited; only the pictures are placed again (with the current rules)
+                model = cached.get("model") or {}
+                blocks, how = article_content.place_images(cached["base"]["blocks"], images, {int(k): v for k, v in (model.get("pos") or {}).items()}, {int(k): v for k, v in (model.get("caps") or {}).items()})
+                made = {"article": dict(cached["base"], blocks=blocks), "how": how, "flags": list(cached.get("flags") or []), "writer": cached.get("writer", ""), "checker": cached.get("checker", "")}
+            else:
+                made = article_content.make_article(art["title_hint"], art["source"], cats, related, log, blocks_from_text, images=images)
+                self.store.set_article_edited(art["id"], {"base": made["base"], "model": made["model"], "writer": made["writer"], "checker": made["checker"], "flags": made["flags"]})
         except (writer.Dropped, llm.LLMUnavailable) as err:
             return fail(str(err)) or True
         placed, picture_note = self.place_pictures(art, made["article"])
         try:
-            res = self.door.create_draft(dict(made["article"], idempotency_key="pixin-article-%d" % art["id"]))
+            res = self.door.create_draft(dict(made["article"], idempotency_key="pixin-article-%d-r%d" % (art["id"], art["rev"])))
         except Exception as err:
             probs = getattr(err, "problems", None) or []
             return fail("the wiki refused the draft: %s %s" % (str(err)[:100], "; ".join(probs[:3]))) or True
         site = facts_mod.SITE
         edit_url = site + (res.get("admin_edit_path") or "/admin")
+        preview_url = site + (res.get("preview_path") or ("/pages/%s" % res.get("slug")))
         public = "%s/pages/%s" % (site, res.get("slug"))
         result = {"slug": res.get("slug"), "id": res.get("id"), "edit_url": edit_url, "public_url": public, "title": made["article"]["title"], "flags": made["flags"]}
         self.store.set_article(art["id"], "done", result=result)
-        msg = "Draft ready ✅ \"%s\"\nOpen it: %s\n(Not public. Check it, then press publish in /admin.)" % (made["article"]["title"], edit_url)
+        msg = "Draft ready ✅%s \"%s\"\nOpen it in the editor (the Publish button is there): %s\nPreview (you only, while logged in): %s\n(Not public yet.)" % (
+            (" (version %d)" % (art["rev"] + 1)) if art["rev"] else "", made["article"]["title"], edit_url, preview_url)
+        if art["rev"]:
+            msg += "\nThe earlier draft stays in /admin: delete it there if you do not need it."
         if made["flags"]:
             msg += "\n⚠ " + "; ".join(made["flags"])
         if picture_note:
             msg += "\n" + picture_note
+            if made.get("how"):
+                msg += "\n" + self.placement_summary(art["images"], made["how"])
         share_note = "The X share post comes in the next list."
         try:
             post = article_content.make_share_post(made["article"], public, log)
             day = self.next_list_day()
+            self.store.exec("DELETE FROM items WHERE slot = ? AND status = 'pending'", ("article_share_%d" % art["id"],))          # a redo replaces the share post that was not decided yet
             self.store.add_item(day, "article_share_%d" % art["id"], "post", "X", "share article " + made["article"]["title"], post["text"], link=public, writer=post["writer"], checker=post["checker"],
                                 flags=list(post["flags"]) + ["post this only AFTER you publish the article: %s" % public],
                                 payload={"facts": article_content.share_facts(made["article"], public)[:3500]})
@@ -300,6 +316,14 @@ class Engine:
         say(msg + "\n" + share_note)
         log("article %d done: draft %s, share post queued" % (art["id"], res.get("slug")))
         return True
+
+    def placement_summary(self, images, how):
+        """One line for Telegram: where each picture went and why (so a wrong place can be fixed with a 'where' or a better file name)."""
+        words = {"where": "by your 'where'", "label": "by its file name", "model": "where it seemed to fit", "fallback": "before the FAQ (no match)"}
+        parts = []
+        for n, img in enumerate(images, 1):
+            parts.append("%d %s: %s" % (n, (img.get("name") or img.get("file") or "")[:30], words.get(how.get(n), "?")))
+        return "Pictures: " + "; ".join(parts) + "."
 
     def place_pictures(self, art, article):
         """Uploads the owner's pictures to the site through the door and turns the picture markers into img blocks (in place). -> (how many placed, a line for Telegram)."""

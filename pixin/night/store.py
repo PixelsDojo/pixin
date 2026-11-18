@@ -85,6 +85,11 @@ class Store:
         with _lock:
             con = self._con()
             con.executescript(SCHEMA)
+            for col in ("ALTER TABLE articles ADD COLUMN rev INTEGER NOT NULL DEFAULT 0", "ALTER TABLE articles ADD COLUMN edited TEXT"):     # additive migrations
+                try:
+                    con.execute(col)
+                except sqlite3.OperationalError:
+                    pass                                                                                                           # the column is already there
             con.commit()
             con.close()
 
@@ -323,7 +328,15 @@ class Store:
         if r:
             r["images"] = json.loads(r.get("images") or "[]")
             r["result"] = json.loads(r.get("result") or "null")
+            r["edited"] = json.loads(r.get("edited") or "null")
         return r
+
+    def set_article_edited(self, aid, edited):
+        """The edited article BEFORE the pictures were placed (kept so 'article redo' can re-place the pictures without editing the text again)."""
+        self.exec("UPDATE articles SET edited = ? WHERE id = ?", (json.dumps(edited), int(aid)))
+
+    def bump_article(self, aid):
+        self.exec("UPDATE articles SET rev = rev + 1, status = 'new' WHERE id = ?", (int(aid),))
 
     def next_article(self):
         r = self.one("SELECT id FROM articles WHERE status = 'new' ORDER BY id LIMIT 1")

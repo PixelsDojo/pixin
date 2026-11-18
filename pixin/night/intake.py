@@ -120,13 +120,16 @@ class Intake:
         m = re.match(r"^ama\s+(done|skip)\s+(\d+(?:[\s,]+\d+)*)\s*$", low)
         if m:
             return self.close_amas(m.group(1), [int(n) for n in re.findall(r"\d+", m.group(2))])
-        m = re.match(r"^article\s+redo\s+(\d+)\s*$", low)
+        m = re.match(r"^article\s+redo\s+(\d+)(\s+full)?\s*$", low)
         if m:
             a = self.store.article(m.group(1))
             if not a:
                 return "I have no article number %s." % m.group(1)
-            self.store.set_article(a["id"], "new")
-            return "OK, I am editing article %s again now." % m.group(1)
+            if m.group(2) or not a.get("edited"):
+                self.store.exec("UPDATE articles SET edited = NULL WHERE id = ?", (a["id"],))                    # edit the text again from scratch
+            self.store.bump_article(a["id"])
+            return ("OK, I am making a new draft of article %s now: the text stays as it was edited and the pictures are placed again with the current rules (say 'article redo %s full' to edit the text again too)."
+                    % (m.group(1), m.group(1))) if a.get("edited") and not m.group(2) else "OK, I am editing article %s again from scratch now." % m.group(1)
         m = re.match(r"^handles?\s+(\w+)\s+@?(\w{2,15})\s*$", text, re.I)
         if m:
             from . import ama_content
