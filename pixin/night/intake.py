@@ -120,6 +120,13 @@ class Intake:
         m = re.match(r"^ama\s+(done|skip)\s+(\d+(?:[\s,]+\d+)*)\s*$", low)
         if m:
             return self.close_amas(m.group(1), [int(n) for n in re.findall(r"\d+", m.group(2))])
+        m = re.match(r"^article\s+redo\s+(\d+)\s*$", low)
+        if m:
+            a = self.store.article(m.group(1))
+            if not a:
+                return "I have no article number %s." % m.group(1)
+            self.store.set_article(a["id"], "new")
+            return "OK, I am editing article %s again now." % m.group(1)
         m = re.match(r"^handles?\s+(\w+)\s+@?(\w{2,15})\s*$", text, re.I)
         if m:
             from . import ama_content

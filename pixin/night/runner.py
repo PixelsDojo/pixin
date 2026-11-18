@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 
-from . import ama as ama_mod, ama_content, approvals, creator_feed, creators as creators_mod, calendar, intake as intake_mod, facts as facts_mod, llm, ready, rules, sources, store as store_mod, telegram, voice, writer, xflux as xflux_mod
+from . import ama as ama_mod, ama_content, approvals, article_content, docx as docx_mod, creator_feed, creators as creators_mod, calendar, intake as intake_mod, facts as facts_mod, llm, ready, rules, sources, store as store_mod, telegram, voice, writer, xflux as xflux_mod
 from .calendar import SAST
 
 LOG_PREFIX = "[pixin-night] "
@@ -192,6 +192,8 @@ class Engine:
             else:
                 line += "."
             return line, 1
+        if kind == "article":
+            return self.receive_article(it), 1
         if kind == "creators":
             handles, bad = creators_mod.parse_list(text)
             creators_mod.save(self.store, handles)
@@ -203,6 +205,110 @@ class Engine:
             self.store.put("inbox_sig_open_questions", "")
             return ("Answer noted ✅ for question %d." % n) if res.startswith("Thanks") else res, 1
         return "Something arrived from the site that I do not understand (%s); it was discarded." % str(kind)[:30], 0
+
+    def receive_article(self, it):
+        """An article from the site's Pixin tab: its text (typed or from the Word file) and its pictures are stored; the editing follows (process_articles)."""
+        files = it.get("files") or []
+        text = (it.get("text") or "").strip()
+        for f in files:
+            if str(f.get("mime", "")).endswith("wordprocessingml.document"):
+                try:
+                    doc = docx_mod.to_text(self.door.inbox_file(f["id"]))
+                except ValueError as err:
+                    return "Article NOT received: I could not read the Word file (%s). Save it again as .docx, or paste the text." % str(err)[:80]
+                text = (doc + ("\n\n" + text if text else "")).strip()
+        if len(text) < 200:
+            return "Article NOT received: there is too little text (%d characters)." % len(text)
+        aid = self.store.add_article(it.get("title") or "", text, [])
+        folder = os.path.join(os.environ.get("PIXIN_DATA_DIR", os.path.join(os.environ.get("HERMES_HOME", "/opt/data"), "pixin")), "article-images", str(aid))
+        images = []
+        for n, f in enumerate([f for f in files if str(f.get("mime", "")).startswith("image/")], 1):
+            data = self.door.inbox_file(f["id"])                                   # a failure here stops before the ack: it is tried again
+            os.makedirs(folder, exist_ok=True)
+            name = "%02d-%s" % (n, re.sub(r"[^A-Za-z0-9._-]", "_", f.get("name") or "picture")[:60])
+            with open(os.path.join(folder, name), "wb") as fh:
+                fh.write(data)
+            images.append({"file": name, "name": f.get("name") or name, "mime": f.get("mime")})
+        self.store.exec("UPDATE articles SET images = ? WHERE id = ?", (json.dumps(images), aid))
+        words = len(text.split())
+        return ("Article received ✅ (%d words%s). I am editing it now: the draft link and the X share post follow." % (words, (", %d picture%s stored" % (len(images), "" if len(images) == 1 else "s")) if images else "")
+                + (" The pictures are kept safe and placed once the picture upload is switched on." if images else ""))
+
+    def next_list_day(self):
+        """The day of the next 04:30 list: today if it has not been sent yet, else tomorrow."""
+        now = calendar.now_sast(clock())
+        d = calendar.day_str(now)
+        if (now.hour, now.minute) >= LIST_AT or self.store.step_done(d, "list_sent"):
+            return calendar.day_str(now + datetime.timedelta(days=1))
+        return d
+
+    def process_articles(self):
+        """Edits ONE waiting article, creates the wiki DRAFT, tells the owner the link on Telegram, and puts the X share post in the next list."""
+        art = self.store.next_article()
+        if not art:
+            return False
+        self.store.set_article(art["id"], "working")
+        say = lambda m: self.bot.send(m) if self.bot else None
+
+        def fail(why):
+            self.store.set_article(art["id"], "failed", error=why)
+            log("article %d failed: %s" % (art["id"], why))
+            try:
+                say("Article %d: I could not make a clean wiki article (%s). Your text is kept. Say: article redo %d to try again." % (art["id"], why[:200], art["id"]))
+            except telegram.TelegramError:
+                pass
+        if len(art["source"]) > article_content.SOURCE_MAX:
+            return fail("it is %d characters; I can edit up to %d in one go, please send it in two parts" % (len(art["source"]), article_content.SOURCE_MAX)) or True
+        if not self.door:
+            return fail("the wiki door is not set up") or True
+        if not self.facts:
+            self.prepare(calendar.day_str(calendar.now_sast(clock())))
+        try:
+            cats = self.facts.categories()
+        except Exception:
+            cats = []
+        related, _ = self.related_and_outline([l for l in art["source"].split("\n") if l.strip()][:12])
+        try:
+            made = article_content.make_article(art["title_hint"], art["source"], cats, related, log, blocks_from_text)
+        except (writer.Dropped, llm.LLMUnavailable) as err:
+            return fail(str(err)) or True
+        try:
+            res = self.door.create_draft(dict(made["article"], idempotency_key="pixin-article-%d" % art["id"]))
+        except Exception as err:
+            probs = getattr(err, "problems", None) or []
+            return fail("the wiki refused the draft: %s %s" % (str(err)[:100], "; ".join(probs[:3]))) or True
+        site = facts_mod.SITE
+        edit_url = site + (res.get("admin_edit_path") or "/admin")
+        public = "%s/pages/%s" % (site, res.get("slug"))
+        result = {"slug": res.get("slug"), "id": res.get("id"), "edit_url": edit_url, "public_url": public, "title": made["article"]["title"], "flags": made["flags"]}
+        self.store.set_article(art["id"], "done", result=result)
+        msg = "Draft ready ✅ \"%s\"\nOpen it: %s\n(Not public. Check it, then press publish in /admin.)" % (made["article"]["title"], edit_url)
+        if made["flags"]:
+            msg += "\n⚠ " + "; ".join(made["flags"])
+        if art["images"]:
+            msg += "\n%d picture(s) are stored; they are placed once the picture upload is on." % len(art["images"])
+        share_note = "The X share post comes in the next list."
+        try:
+            post = article_content.make_share_post(made["article"], public, log)
+            day = self.next_list_day()
+            self.store.add_item(day, "article_share_%d" % art["id"], "post", "X", "share article " + made["article"]["title"], post["text"], link=public, writer=post["writer"], checker=post["checker"],
+                                flags=list(post["flags"]) + ["post this only AFTER you publish the article: %s" % public],
+                                payload={"facts": article_content.share_facts(made["article"], public)[:3500]})
+        except (writer.Dropped, writer.TooBasic, llm.LLMUnavailable) as err:
+            share_note = "The X share post could not be made (%s); say 'article redo %d' later or write it yourself." % (str(err)[:100], art["id"])
+        say(msg + "\n" + share_note)
+        log("article %d done: draft %s, share post queued" % (art["id"], res.get("slug")))
+        return True
+
+    def process_articles_throttled(self, every=30):
+        now = time.time()
+        if now - getattr(self, "_art_at", 0) < every:
+            return
+        self._art_at = now
+        try:
+            self.process_articles()
+        except Exception as err:
+            log("article: %s %s" % (type(err).__name__, str(err)[:160]))
 
     def sync_inbox_throttled(self, every=60):
         now = time.time()
@@ -567,6 +673,7 @@ class Engine:
             except Exception as err:
                 log("ama_remind failed: %s %s" % (type(err).__name__, str(err)[:120]))
         self.sync_inbox_throttled()
+        self.process_articles_throttled()
         if self.bot:
             for reply in self.intake.flush_quiet():
                 try:

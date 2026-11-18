@@ -15,7 +15,7 @@ def make(pages=None):
          "updated_at": "2026-01-01 10:00:00", "text": "Plant seeds in soil. " * 40, "words": 160, "keywords": "farming"},
         {"slug": "tiny", "title": "Tiny page", "summary": "", "category": "Crafting", "difficulty": "Beginner",
          "updated_at": "2020-01-01 10:00:00", "text": "Short.", "words": 1, "keywords": ""}],
-        "drafts": [], "calls": [], "lookup_found": True, "token_seen": [], "inbox": [], "amas": None, "acked": [], "states": {}}
+        "drafts": [], "calls": [], "lookup_found": True, "token_seen": [], "inbox": [], "amas": None, "acked": [], "states": {}, "files": {}}
 
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -62,6 +62,15 @@ def make(pages=None):
                 if state.get("llm_probe_error"):
                     return self._send(state["llm_probe_error"], {"error": "unavailable"})
                 return self._send(200, state.get("llm_probe") or {"available": False, "reason": "the site language-model probe is not running on this server", "providers": []})
+            if u.path.startswith("/api/pixin/inbox/file/"):
+                data = state["files"].get(int(u.path.rsplit("/", 1)[-1]))
+                if data is None:
+                    return self._send(404, {"error": "not found"})
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                return self.wfile.write(data)
             if u.path == "/api/pixin/inbox/pending":
                 return self._send(200, {"ok": True, "items": list(state["inbox"][:3])})
             if u.path == "/api/pixin/wiki/drafts":

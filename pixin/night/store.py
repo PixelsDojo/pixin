@@ -47,6 +47,8 @@ CREATE TABLE IF NOT EXISTS intake (
   id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, ref TEXT NOT NULL, text TEXT NOT NULL, via TEXT, ts REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS creator_posts (
   handle TEXT NOT NULL, tid TEXT NOT NULL, text TEXT NOT NULL, likes INTEGER NOT NULL DEFAULT 0, created TEXT, url TEXT, fetched TEXT NOT NULL, PRIMARY KEY (handle, tid));
+CREATE TABLE IF NOT EXISTS articles (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, title_hint TEXT, source TEXT NOT NULL, images TEXT, status TEXT NOT NULL DEFAULT 'new', result TEXT, error TEXT, created TEXT NOT NULL, done TEXT);
 CREATE TABLE IF NOT EXISTS seen (source TEXT NOT NULL, key TEXT NOT NULL, first_seen TEXT NOT NULL, PRIMARY KEY (source, key));
 """
 
@@ -311,6 +313,24 @@ class Store:
 
     def clear_chunks(self, kind, ref):
         self.exec("DELETE FROM intake WHERE kind = ? AND ref = ?", (kind, str(ref)))
+
+    # ---- the owner's own articles (sent from the site's Pixin tab) ----
+    def add_article(self, title_hint, source, images, now=None):
+        return self.exec("INSERT INTO articles (title_hint, source, images, created) VALUES (?, ?, ?, ?)", ((title_hint or "")[:120], source, json.dumps(images or []), now_iso(now)))
+
+    def article(self, aid):
+        r = self.one("SELECT * FROM articles WHERE id = ?", (int(aid),))
+        if r:
+            r["images"] = json.loads(r.get("images") or "[]")
+            r["result"] = json.loads(r.get("result") or "null")
+        return r
+
+    def next_article(self):
+        r = self.one("SELECT id FROM articles WHERE status = 'new' ORDER BY id LIMIT 1")
+        return self.article(r["id"]) if r else None
+
+    def set_article(self, aid, status, result=None, error="", now=None):
+        self.exec("UPDATE articles SET status = ?, result = ?, error = ?, done = ? WHERE id = ?", (status, json.dumps(result) if result is not None else None, error[:300], now_iso(now) if status in ("done", "failed") else None, int(aid)))
 
     # ---- the creators' posts read through xflux (the creator spotlight picks from here, no search needed) ----
     def add_creator_posts(self, handle, posts, now=None):

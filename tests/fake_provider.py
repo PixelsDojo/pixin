@@ -44,6 +44,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 def night_reply(prompt):
     """The night engine's tasks (TASK: WRITE / CHECK / EDIT / VOICE_GUIDE / ARTICLE). FORCE-BAD in the facts makes the FIRST draft break the rules (so the rewrite can be
     tested), PRICEWILLPUMP makes the checker object, UNREADABLE makes the checker answer in prose."""
+    if "TASK: ARTICLE_EDIT" in prompt:
+        if "ARTBAD" in prompt and "FIX THESE PROBLEMS" not in prompt:
+            return "TITLE: x\nSUMMARY: short\nCATEGORY: Farming\nTLDR: x\n## One\nText."
+        if "ARTINVENT" in prompt:
+            return ("TITLE: Farming guide\nSUMMARY: How the owner farms in Pixels: slots, boots and the best crops for steady progress every day.\nCATEGORY: Farming\nDIFFICULTY: Intermediate\n"
+                    "KEYWORDS: farming, pixels, crops\nTLDR: You get 99 slots.\n## Slots\nYou get 99 slots.\n## Boots\nBoots help.\n## FAQ\n### A?\nYes.\n### B?\nYes.\n### C?\nYes.")
+        return ("TITLE: Pixels farming guide: slots and boots\nSUMMARY: How the owner farms in Pixels: slots, boots and the best crops for steady progress every single day.\n"
+                "CATEGORY: Farming\nDIFFICULTY: Intermediate\nKEYWORDS: farming, pixels, crops, boots\nTLDR: A farm has 12 slots and speed boots cost 450 coins.\n"
+                "## How many slots a farm has\nA farm has 12 slots. See [farming basics](/pages/farming-basics).\n- Plant every slot\n## Speed boots\nSpeed boots cost 450 coins.\n"
+                "## FAQ\n### How many slots does a farm have?\nA farm has 12 slots.\n### How much are speed boots?\nThey cost 450 coins.\n### Should I plant every slot?\nYes, plant every slot.")
     if "TASK: AMA_NOTES" in prompt:
         mark = "".join("\n- %s was said 12 times | CONFIRMED" % m for m in ("AMATHREADBAD", "AMAARTBAD") if m in prompt)
         return mark + ("- The team confirmed the Neon Zone update is live with 12 new quests | CONFIRMED\n- Q: Will land rental change? A: Not decided yet, maybe next year | UNCONFIRMED\n"

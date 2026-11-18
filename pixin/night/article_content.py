@@ -1,0 +1,111 @@
+"""P3a-2c: the owner's own article (typed, pasted, a Word .docx / .txt / .md file) -> a Google-friendly wiki article. The owner's FACTS AND MEANING are kept:
+the model may restructure and tighten, never add or change a fact. Code checks that no number or @handle appears that is not in her text, reports numbers of hers
+that went missing, and the strict fact-checker (another provider) compares the result with her text. Pictures are stored for now (placed once the site's picture
+upload is on). The result is a wiki DRAFT (never public); the share post comes through the normal post checks."""
+import json
+import os
+import re
+
+from . import llm, rules, writer, ama_content
+
+SOURCE_MAX = 30000
+ALLOWED_DIFFICULTY = ("Beginner", "Intermediate", "Advanced")
+SYSTEM = ("You are an editor for the Pixels Dojo wiki. You turn the owner's own text into a clear, Google-friendly article. You keep every fact, number, name and the meaning EXACTLY; "
+          "you never add a fact, never change a claim, never remove one that matters. Simple, translator-friendly English. No hype, no price talk.")
+
+
+def edit_prompt(title_hint, source, categories, related, extra=""):
+    return ("TASK: ARTICLE_EDIT\nEdit the owner's text below into a wiki article. Reply in exactly this form:\nTITLE: <title, at most 65 characters, says what the article is about>\n"
+            "SUMMARY: <meta description, 40 to 160 characters>\nCATEGORY: <one of: %s>\nDIFFICULTY: <Beginner, Intermediate or Advanced>\nKEYWORDS: <4 to 8 search keywords, comma separated>\n"
+            "TLDR: <one sentence>\n## <heading>\n<short paragraphs>\n- <short list items>\n"
+            "Rules: at least two '## ' sections whose headings are what players would search for; then a final section '## FAQ' with at least three '### <question>' headings, each followed by a short "
+            "answer taken ONLY from the owner's text (if the text cannot answer a question do not ask it); keep her facts, numbers, names and meaning EXACTLY; add nothing that is not in her text; "
+            "internal links only as [text](/pages/slug) and only to pages listed under RELATED PAGES.\n%s\nWorking title from the owner: %s\nRELATED PAGES you may link: %s\n\nOWNER'S TEXT:\n%s"
+            % (", ".join(categories) or "Guides", extra, title_hint or "(none)", related or "(none)", source))
+
+
+def parse(text, categories):
+    """The model's answer -> (article dict without blocks' parse, fields). Lines TITLE/SUMMARY/TLDR are read by blocks_from_text; CATEGORY, DIFFICULTY and KEYWORDS here."""
+    meta = {}
+    keep = []
+    for line in text.splitlines():
+        m = re.match(r"^\s*(CATEGORY|DIFFICULTY|KEYWORDS)\s*:\s*(.+?)\s*$", line, re.I)
+        if m:
+            meta[m.group(1).upper()] = m.group(2)
+        else:
+            keep.append(line)
+    cat = next((c for c in categories if c.lower() == (meta.get("CATEGORY") or "").lower()), categories[0] if categories else "Guides")
+    diff = next((d for d in ALLOWED_DIFFICULTY if d.lower() == (meta.get("DIFFICULTY") or "").strip().lower()), "Intermediate")
+    kws = [k.strip() for k in re.split(r"[,;]", meta.get("KEYWORDS") or "") if 2 < len(k.strip()) <= 40][:8]
+    return "\n".join(keep), cat, diff, kws
+
+
+def problems_for(article, source):
+    probs = []
+    blocks = article["blocks"]
+    h2 = [b["text"] for b in blocks if b["type"] == "h2"]
+    if not (40 <= len(article["summary"]) <= 160):
+        probs.append("the SUMMARY is %d characters (needs 40 to 160)" % len(article["summary"]))
+    if not article["title"] or len(article["title"]) > 65:
+        probs.append("the TITLE must be 1 to 65 characters (it is %d)" % len(article["title"]))
+    if not any(b["type"] == "tldr" for b in blocks):
+        probs.append("there is no TLDR line")
+    if len(h2) < 2:
+        probs.append("fewer than two '## ' sections")
+    faq_i = next((i for i, b in enumerate(blocks) if b["type"] == "h2" and b["text"].strip().lower().startswith("faq")), None)
+    if faq_i is None or sum(1 for b in blocks[faq_i + 1:] if b["type"] == "h3") < 3:
+        probs.append("the '## FAQ' section needs at least three '### question' headings with answers")
+    body = " ".join([article["title"], article["summary"]] + [b.get("text") or " ".join(b.get("items") or []) for b in blocks])
+    probs += rules.unsupported_facts(body, source)
+    return probs, body
+
+
+def missing_numbers(body, source):
+    """Numbers of the owner's text that are not in the article (reported, not a failure: she may have meant to cut them)."""
+    have = rules._numbers(body)
+    return sorted(n for n in rules._numbers(source) if n not in have and len(n) > 1)[:8]
+
+
+def make_article(title_hint, source, categories, related, log, blocks_from_text, max_rewrites=2):
+    """-> {"article", "writer", "checker", "flags"}; raises writer.Dropped when it still fails after two rewrites."""
+    extra, last = "", ""
+    for attempt in range(max_rewrites + 1):
+        res = llm.complete(SYSTEM, edit_prompt(title_hint, source, categories, related, extra), max_tokens=3500, temperature=0.2, log=log)
+        text, cat, diff, kws = parse(res["text"], categories)
+        t, summary, blocks = blocks_from_text(text)
+        article = {"title": (t or title_hint or "")[:200], "summary": summary[:160], "category": cat, "difficulty": diff, "keywords": kws, "blocks": blocks}
+        probs, body = problems_for(article, source)
+        checked = None
+        if not probs:
+            try:
+                checked = writer.ai_check(json.dumps(article)[:12000], source, res["provider"], limit=SOURCE_MAX + 2000)
+            except llm.LLMUnavailable as err:
+                raise writer.Dropped("no other provider could fact-check the article (%s)" % str(err)[:100])
+            if checked.get("basic"):
+                checked = dict(checked, ok=True, problems=[])                       # her own article is never "too basic" for the daily-post rule
+            if not checked["readable"]:
+                raise writer.Dropped("the fact-checker's answer could not be read")
+            if not checked["ok"]:
+                probs = ["fact-checker: " + p for p in checked["problems"]] or ["fact-checker: failed without saying why"]
+        if not probs:
+            flags = []
+            miss = missing_numbers(body, source)
+            if miss:
+                flags.append("numbers from your text that are not in the article: %s" % ", ".join(miss))
+            return {"article": article, "writer": "%s/%s" % (res["provider"], res["model"]), "checker": checked["checker"], "flags": flags}
+        last = "; ".join(probs)[:240]
+        log("article: the draft %d failed (%s)%s" % (attempt + 1, last[:140], "; rewriting" if attempt < max_rewrites else "; dropped"))
+        extra = "FIX THESE PROBLEMS from your last version: " + "; ".join(probs) + "\nEdit the owner's text again; add nothing that is not in her text.\n"
+    raise writer.Dropped(last)
+
+
+def share_facts(article, url):
+    heads = [b["text"] for b in article["blocks"] if b["type"] == "h2" and not b["text"].lower().startswith("faq")][:6]
+    tldr = next((b["text"] for b in article["blocks"] if b["type"] == "tldr"), "")
+    return "New Pixels Dojo wiki article: %s\nWhat it is about: %s\nIn short: %s\nSections: %s\nThe article address (the one link): %s" % (article["title"], article["summary"], tldr, "; ".join(heads), url)
+
+
+def make_share_post(article, url, log, basic_terms=None):
+    instruction = ("Write ONE X post sharing this new wiki article for mid to advanced players: say what players will learn. The one link is %s ; the article goes live when the owner publishes it, so "
+                   "do not say it is already live in a way that is wrong: say 'new on the Dojo wiki'. Only things in FACTS." % url)
+    return writer.make("article_share", instruction, share_facts(article, url), needs_tag=True, log=log, basic_terms=None, allow_basic=True)

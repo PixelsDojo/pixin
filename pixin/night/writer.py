@@ -55,7 +55,7 @@ def parse_check(text):
     return {"ok": False, "problems": ["the checker's answer could not be read"], "readable": False, "basic": False}
 
 
-def ai_check(text, facts, writer_provider):
+def ai_check(text, facts, writer_provider, limit=None):
     """The strict fact-checker (always a DIFFERENT provider than the writer; if none is available this raises LLMUnavailable)."""
     prompt = ("TASK: CHECK\nYou are a strict fact-checker ('Vimes'). You check a draft post before it reaches the owner. Go through the DRAFT and list every number, name, date, "
               "item, place and claim in it. EACH must appear with the SAME value in FACTS (the source article, game data or wiki text below). Anything that is not in FACTS, or is "
@@ -63,7 +63,7 @@ def ai_check(text, facts, writer_provider):
               "price, gives buy/sell advice, treats a rumour as news, explains an exploit, or breaks the voice (hype, filler). Do NOT judge length or links: code checks those. "
               'Reply with JSON only: {"ok": true or false, "basic": true or false, "problems": ["..."]}. basic is true (and ok is false) if the draft is beginner material every '
               "player already knows (where to get Clayum, starter resources, first-day tasks, basic controls) instead of strategy, efficiency, hidden mechanics, "
-              "numbers from the game data, or what is new or changed: the audience is mid to advanced players.\n\nFACTS:\n%s\n\nDRAFT:\n%s" % (facts[:CHECK_FACTS], text))
+              "numbers from the game data, or what is new or changed: the audience is mid to advanced players.\n\nFACTS:\n%s\n\nDRAFT:\n%s" % (facts[:(limit or CHECK_FACTS)], text))
     res = llm.complete(rules.RULES, prompt, avoid=writer_provider, max_tokens=500, temperature=0.0, strict=True)
     out = parse_check(res["text"])
     out["checker"] = "%s/%s" % (res["provider"], res["model"])
@@ -75,7 +75,7 @@ CHECK_FACTS = 6000          # the checker sees AT LEAST everything the writer sa
 MAX_REWRITES = 2
 
 
-def make(slot, instruction, facts, needs_tag=True, platform="X", log=None, basic_terms=None, tags=()):
+def make(slot, instruction, facts, needs_tag=True, platform="X", log=None, basic_terms=None, tags=(), allow_basic=False):
     """-> {"text", "writer", "checker", "flags": [..]}. Writes, fixes the mechanical things in code (links, thread split, the @ rule), then checks with code rules, the
     number/handle check against the facts, and the strict fact-checker on ANOTHER provider. Any problem: rewrite (at most 2 rewrites). Still failing:
     raise Dropped(reason). Beginner material raises TooBasic."""
@@ -99,6 +99,8 @@ def make(slot, instruction, facts, needs_tag=True, platform="X", log=None, basic
                     checked = ai_check(text, facts, writer)                              # an unreadable answer: ask once more
             except llm.LLMUnavailable as err:
                 raise Dropped("no other provider could fact-check it (%s)" % str(err)[:120])
+            if checked.get("basic") and allow_basic:
+                checked = dict(checked, ok=True, problems=[], basic=False)              # the owner's own article: the daily-post audience rule does not apply
             if checked.get("basic"):
                 raise TooBasic("; ".join(checked["problems"])[:200])
             if not checked["readable"]:

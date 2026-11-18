@@ -151,6 +151,23 @@ class DoorClient:
     def inbox_pending(self):
         return self._request("GET", "/inbox/pending")
 
+    def inbox_file(self, file_id, max_bytes=20 * 1024 * 1024):
+        """The bytes of a file that came with an inbox item (a Word article, a picture)."""
+        if not self.token:
+            raise DoorError("The wiki door is not set up: PIXIN_WIKI_TOKEN is missing in this service.", kind="not_configured")
+        req = urllib.request.Request(self.base + "/api/pixin/inbox/file/" + str(int(file_id)), method="GET",
+                                     headers={"Authorization": "Bearer " + self.token, "User-Agent": USER_AGENT})
+        try:
+            with self._open(req, timeout=max(self.timeout, 60)) as resp:
+                data = resp.read(max_bytes + 1)
+        except urllib.error.HTTPError as err:
+            raise DoorError("The wiki door could not give the file (%d)." % err.code, err.code, kind="refused" if err.code in (400, 404) else "error")
+        except (urllib.error.URLError, OSError, TimeoutError) as err:
+            raise DoorError("The wiki door could not be reached for the file (%s)." % _scrub(str(getattr(err, "reason", err)), self.token), kind="unreachable")
+        if len(data) > max_bytes:
+            raise DoorError("The file is larger than %d MB." % (max_bytes // (1024 * 1024)), kind="refused")
+        return data
+
     def inbox_ack(self, ids):
         return self._request("POST", "/inbox/ack", body={"ids": ids})
 
