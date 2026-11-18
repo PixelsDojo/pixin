@@ -188,7 +188,7 @@ def make_thread(facts, tags, log=print, basic_terms=None):
     instruction = ("Write an X THREAD of 4 to 7 tweets recapping this Pixels AMA for mid to advanced players: the confirmed announcements first, then the most useful answers. "
                    "Tweet 1 is the hook and says it is the AMA recap. Do NOT write @handles yourself (code adds the hosts and the account). Only things listed in FACTS; every number "
                    "exactly as in FACTS. The only link is %s and it goes in the LAST tweet. Separate tweets with a line containing ---." % NEWS_PAGE_AMAS)
-    return writer.make("ama_thread", instruction, facts, needs_tag=True, log=log, basic_terms=basic_terms, tags=tags)
+    return writer.make("ama_thread", instruction, facts, needs_tag=True, log=log, tags=tags, audience="any")
 
 
 # ---- the wiki recap draft ----
@@ -240,7 +240,7 @@ def make_article(title, facts, related, outline, categories, log=print, blocks_f
         checked = None
         if not probs:
             try:
-                checked = writer.ai_check(json.dumps(article)[:6000], facts, res["provider"])
+                checked = writer.ai_check(json.dumps(article)[:6000], facts, res["provider"], audience="any")
             except llm.LLMUnavailable as err:
                 raise writer.Dropped("no other provider could fact-check the article (%s)" % str(err)[:100])
             if checked.get("basic"):

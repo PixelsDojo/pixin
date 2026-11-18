@@ -40,9 +40,14 @@ def facebook_instruction(url):
             "points from FACTS. 3 to 5 hashtags near the end. The article address is %s ; it goes LAST (code puts it on the final line). Only things in FACTS; every number exactly as in FACTS." % url)
 
 
+def audience_for(art):
+    """Her own article is always shared: a beginner article gets beginner wording, any other level has no audience rule at all."""
+    return "beginner" if (art.get("level") or "").lower() == "beginner" else "any"
+
+
 def make_thread(art, url, log, basic_terms=None):
-    return writer.make("article_thread", thread_instruction(url), facts_for(art, url), needs_tag=True, log=log, allow_basic=True, tweets=(4, 6))
+    return writer.make("article_thread", thread_instruction(url), facts_for(art, url), needs_tag=True, log=log, audience=audience_for(art), tweets=(4, 6))
 
 
 def make_facebook(art, url, log, basic_terms=None):
-    return writer.make("article_fb", facebook_instruction(url), facts_for(art, url), needs_tag=False, platform="Facebook", log=log, allow_basic=True, link=url)
+    return writer.make("article_fb", facebook_instruction(url), facts_for(art, url), needs_tag=False, platform="Facebook", log=log, audience=audience_for(art), link=url)

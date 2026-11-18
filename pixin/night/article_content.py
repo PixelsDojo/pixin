@@ -10,6 +10,7 @@ from . import llm, rules, writer, ama_content
 
 SOURCE_MAX = 30000
 ALLOWED_DIFFICULTY = ("Beginner", "Intermediate", "Advanced")
+LEVELS = ALLOWED_DIFFICULTY                                                   # the "Level" of a "My article": the owner chooses it, an article is never refused for its level
 SYSTEM = ("You are an editor for the Pixels Dojo wiki. You turn the owner's own text into a clear, Google-friendly article. You keep every fact, number, name and the meaning EXACTLY; "
           "you never add a fact, never change a claim, never remove one that matters. Simple, translator-friendly English. No hype, no price talk.")
 
@@ -185,7 +186,7 @@ def missing_numbers(body, source):
     return sorted(n for n in rules._numbers(source) if n not in have and len(n) > 1)[:8]
 
 
-def make_article(title_hint, source, categories, related, log, blocks_from_text, max_rewrites=2, images=()):
+def make_article(title_hint, source, categories, related, log, blocks_from_text, max_rewrites=2, images=(), level=""):
     """-> {"article", "writer", "checker", "flags"}; raises writer.Dropped when it still fails after two rewrites."""
     picture_names = [i.get("name") or i.get("file") or "" for i in images]
     extra, last = pictures_note(picture_names), ""
@@ -194,12 +195,12 @@ def make_article(title_hint, source, categories, related, log, blocks_from_text,
         text, cat, diff, kws = parse(res["text"], categories)
         t, summary, blocks = blocks_from_text(text)
         blocks, model_pos, model_caps = strip_markers(blocks)                       # the checks see the TEXT only; the pictures are placed after they pass
-        article = {"title": (t or title_hint or "")[:200], "summary": summary[:160], "category": cat, "difficulty": diff, "keywords": kws, "blocks": blocks}
+        article = {"title": (t or title_hint or "")[:200], "summary": summary[:160], "category": cat, "difficulty": level or diff, "keywords": kws, "blocks": blocks}
         probs, body = problems_for(article, source)
         checked = None
         if not probs:
             try:
-                checked = writer.ai_check(json.dumps(article)[:12000], source, res["provider"], limit=SOURCE_MAX + 2000)
+                checked = writer.ai_check(json.dumps(article)[:12000], source, res["provider"], limit=SOURCE_MAX + 2000, audience="any")
             except llm.LLMUnavailable as err:
                 raise writer.Dropped("no other provider could fact-check the article (%s)" % str(err)[:100])
             if checked.get("basic"):

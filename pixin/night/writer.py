@@ -30,8 +30,8 @@ def voice():
     return rules.BASELINE_VOICE
 
 
-def system_prompt(platform="X"):
-    return voice() + "\n\n" + (rules.RULES_FB if platform == "Facebook" else rules.RULES)
+def system_prompt(platform="X", audience="advanced"):
+    return voice() + "\n\n" + (rules.RULES_FB if platform == "Facebook" else rules.rules_for(audience))
 
 
 def write_prompt(slot, instruction, facts, extra="", platform="X"):
@@ -56,7 +56,7 @@ def parse_check(text):
     return {"ok": False, "problems": ["the checker's answer could not be read"], "readable": False, "basic": False}
 
 
-def ai_check(text, facts, writer_provider, limit=None):
+def ai_check(text, facts, writer_provider, limit=None, audience="advanced"):
     """The strict fact-checker (always a DIFFERENT provider than the writer; if none is available this raises LLMUnavailable)."""
     prompt = ("TASK: CHECK\nYou are a strict fact-checker ('Vimes'). You check a draft post before it reaches the owner. Go through the DRAFT and list every number, name, date, "
               "item, place and claim in it. EACH must appear with the SAME value in FACTS (the source article, game data or wiki text below). Anything that is not in FACTS, or is "
@@ -65,7 +65,9 @@ def ai_check(text, facts, writer_provider, limit=None):
               'Reply with JSON only: {"ok": true or false, "basic": true or false, "problems": ["..."]}. basic is true (and ok is false) if the draft is beginner material every '
               "player already knows (where to get Clayum, starter resources, first-day tasks, basic controls) instead of strategy, efficiency, hidden mechanics, "
               "numbers from the game data, or what is new or changed: the audience is mid to advanced players.\n\nFACTS:\n%s\n\nDRAFT:\n%s" % (facts[:(limit or CHECK_FACTS)], text))
-    res = llm.complete(rules.RULES, prompt, avoid=writer_provider, max_tokens=500, temperature=0.0, strict=True)
+    if audience != "advanced":                                                    # the owner's own content, news, anything she asked for: it is never "too basic"
+        prompt = prompt.replace(' basic is true (and ok is false) if the draft is beginner material every player already knows (where to get Clayum, starter resources, first-day tasks, basic controls) instead of strategy, efficiency, hidden mechanics, numbers from the game data, or what is new or changed: the audience is mid to advanced players.', ' basic is always false (any level of player is fine).')
+    res = llm.complete(rules.rules_for(audience), prompt, avoid=writer_provider, max_tokens=500, temperature=0.0, strict=True)
     out = parse_check(res["text"])
     out["checker"] = "%s/%s" % (res["provider"], res["model"])
     out["same_provider"] = False
@@ -76,16 +78,20 @@ CHECK_FACTS = 6000          # the checker sees AT LEAST everything the writer sa
 MAX_REWRITES = 2
 
 
-def make(slot, instruction, facts, needs_tag=True, platform="X", log=None, basic_terms=None, tags=(), allow_basic=False, link="", tweets=None):
+def make(slot, instruction, facts, needs_tag=True, platform="X", log=None, basic_terms=None, tags=(), allow_basic=False, link="", tweets=None, audience="advanced"):
     """-> {"text", "writer", "checker", "flags": [..]}. Writes, fixes the mechanical things in code (links, thread split, the @ rule), then checks with code rules, the
     number/handle check against the facts, and the strict fact-checker on ANOTHER provider. Any problem: rewrite (at most 2 rewrites). Still failing:
     raise Dropped(reason). Beginner material raises TooBasic."""
     log = log or (lambda m: None)
-    system = system_prompt(platform)
+    advanced = audience == "advanced" and not allow_basic                          # the "mid to advanced" rule is only for topics Pixin picks himself
+    audience = audience if advanced or audience != "advanced" else "any"
+    system = system_prompt(platform, audience)
+    if not advanced:
+        basic_terms = None                                                          # the too-basic list (Clayum ...) blocks Pixin's own picks only
     res = llm.complete(system, write_prompt(slot, instruction, facts, platform=platform), max_tokens=900 if platform == "Facebook" else 500, log=log)
     last = ""
     for attempt in range(MAX_REWRITES + 1):
-        if rules.TOO_BASIC_REPLY.match(res["text"] or ""):
+        if rules.TOO_BASIC_REPLY.match(res["text"] or "") and advanced:
             raise TooBasic("the writer says the facts are only beginner basics")
         if platform == "Facebook":
             text = rules.fb_normalize(rules.clean(res["text"]), link)
@@ -102,13 +108,13 @@ def make(slot, instruction, facts, needs_tag=True, platform="X", log=None, basic
         checked = None
         if not problems:
             try:
-                checked = ai_check(text, facts, writer)
+                checked = ai_check(text, facts, writer, audience=audience)
                 if not checked["readable"]:
-                    checked = ai_check(text, facts, writer)                              # an unreadable answer: ask once more
+                    checked = ai_check(text, facts, writer, audience=audience)                              # an unreadable answer: ask once more
             except llm.LLMUnavailable as err:
                 raise Dropped("no other provider could fact-check it (%s)" % str(err)[:120])
-            if checked.get("basic") and allow_basic:
-                checked = dict(checked, ok=True, problems=[], basic=False)              # the owner's own article: the daily-post audience rule does not apply
+            if checked.get("basic") and not advanced:
+                checked = dict(checked, ok=True, problems=[], basic=False)              # not Pixin's own pick: the daily-post audience rule does not apply
             if checked.get("basic"):
                 raise TooBasic("; ".join(checked["problems"])[:200])
             if not checked["readable"]:
@@ -131,7 +137,7 @@ def edit(original, instruction, facts="", log=None, basic_terms=None):
     prompt = "TASK: EDIT\nRewrite the draft below as the owner asks: %s\nKeep every fact and keep the rules. Reply with the post text only; separate tweets of a thread with a line containing ---.\n\nDRAFT:\n%s" % (instruction, original)
     if facts:
         prompt += "\n\nFACTS:\n" + facts[:2500]
-    res = llm.complete(system_prompt(), prompt, max_tokens=500, log=log)
+    res = llm.complete(system_prompt(audience="any"), prompt, max_tokens=500, log=log)               # she asked for this edit: no audience rule
     text = rules.normalize(rules.clean(res["text"]))
-    flags = rules.rule_check(text, basic_terms=basic_terms) + (rules.unsupported_facts(text, facts) if facts else []) + rules.human_flags(text)
+    flags = rules.rule_check(text) + (rules.unsupported_facts(text, facts) if facts else []) + rules.human_flags(text)
     return {"text": text, "writer": "%s/%s" % (res["provider"], res["model"]), "flags": flags}

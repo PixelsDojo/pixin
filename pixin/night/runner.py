@@ -219,7 +219,8 @@ class Engine:
                 text = (doc + ("\n\n" + text if text else "")).strip()
         if len(text) < 200:
             return "Article NOT received: there is too little text (%d characters)." % len(text)
-        aid = self.store.add_article(it.get("title") or "", text, [])
+        level = next((l for l in article_content.LEVELS if l.lower() == str(it.get("ref") or "").strip().lower()), "")            # the Level chosen on the site's form
+        aid = self.store.add_article(it.get("title") or "", text, [], level=level)
         folder = os.path.join(os.environ.get("PIXIN_DATA_DIR", os.path.join(os.environ.get("HERMES_HOME", "/opt/data"), "pixin")), "article-images", str(aid))
         images = []
         for n, f in enumerate([f for f in files if str(f.get("mime", "")).startswith("image/")], 1):
@@ -231,7 +232,7 @@ class Engine:
             images.append({"file": name, "name": f.get("name") or name, "mime": f.get("mime"), "where": (f.get("where") or "").strip(), "caption": (f.get("caption") or "").strip()})
         self.store.exec("UPDATE articles SET images = ? WHERE id = ?", (json.dumps(images), aid))
         words = len(text.split())
-        return ("Article received ✅ (%d words%s). I am editing it now: the draft link and the X share post follow." % (words, (", %d picture%s stored" % (len(images), "" if len(images) == 1 else "s")) if images else "")
+        return ("Article received ✅ (%d words%s%s). I am editing it now: the draft link follows." % (words, (", level %s" % level) if level else "", (", %d picture%s stored" % (len(images), "" if len(images) == 1 else "s")) if images else "")
                 + (" I place them in the draft." if images else ""))
 
     def next_list_day(self):
@@ -277,7 +278,7 @@ class Engine:
                 blocks, how = article_content.place_images(cached["base"]["blocks"], images, {int(k): v for k, v in (model.get("pos") or {}).items()}, {int(k): v for k, v in (model.get("caps") or {}).items()})
                 made = {"article": dict(cached["base"], blocks=blocks), "how": how, "flags": list(cached.get("flags") or []), "writer": cached.get("writer", ""), "checker": cached.get("checker", "")}
             else:
-                made = article_content.make_article(art["title_hint"], art["source"], cats, related, log, blocks_from_text, images=images)
+                made = article_content.make_article(art["title_hint"], art["source"], cats, related, log, blocks_from_text, images=images, level=art.get("level") or "")
                 self.store.set_article_edited(art["id"], {"base": made["base"], "model": made["model"], "writer": made["writer"], "checker": made["checker"], "flags": made["flags"]})
         except (writer.Dropped, llm.LLMUnavailable) as err:
             return fail(str(err)) or True
@@ -645,7 +646,9 @@ class Engine:
         log("voice_guide: drafted from %d xflux posts + %d pasted examples (%d xflux calls)" % (len(posts), len(pasted), calls))
 
     def make_post(self, day, slot, spec, kind="post", needs_tag=True):
-        draft = writer.make(slot, spec["instruction"], spec["facts"], needs_tag=needs_tag, log=log, basic_terms=self.store.too_basic_terms())
+        audience = spec.get("audience", "advanced")                                  # the "mid to advanced" rule is only for what Pixin picks himself
+        draft = writer.make(slot, spec["instruction"], spec["facts"], needs_tag=needs_tag, log=log, audience=audience,
+                            basic_terms=self.store.too_basic_terms() if audience == "advanced" else None)
         payload = {"facts": spec["facts"][:3500]}
         if spec.get("note"):
             payload["note"] = spec["note"]
@@ -690,7 +693,7 @@ class Engine:
                     continue
                 if slot.startswith("wiki_article"):
                     article, res, problems = self.build_article(spec)
-                    ck = writer.ai_check(json.dumps(article)[:2500], spec["facts"], res["provider"])
+                    ck = writer.ai_check(json.dumps(article)[:2500], spec["facts"], res["provider"], audience=spec.get("audience", "advanced"))
                     item_id, draft = self.make_post(day, slot, dict(spec, instruction="Write ONE post sharing the new wiki article '%s'. Say what players will learn. The article address is not known yet, so do not write a link." % article["title"], link=""),
                                                     kind="wiki_article")
                     flags = problems + ([] if ck["ok"] else ["article check: " + p for p in ck["problems"]])
@@ -727,7 +730,7 @@ class Engine:
                 break
             if it["is_ama"]:
                 continue                                   # AMA threads come with P3a-2 (transcripts)
-            spec = {"topic": it["title"], "link": facts_mod.NEWS_PAGE, "instruction": "Write ONE short news post. Say it is from the Pixels Post. The one link is " + facts_mod.NEWS_PAGE,
+            spec = {"audience": "any", "topic": it["title"], "link": facts_mod.NEWS_PAGE, "instruction": "Write ONE short news post. Say it is from the Pixels Post. The one link is " + facts_mod.NEWS_PAGE,
                     "facts": "From the Pixels Post (official, confirmed). The news page is %s\nTitle: %s\n%s" % (facts_mod.NEWS_PAGE, it["title"], it["text"][:1800])}
             try:
                 self.make_post(day, "news", spec, kind="news")

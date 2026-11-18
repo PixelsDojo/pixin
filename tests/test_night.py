@@ -165,6 +165,18 @@ class CalendarTests(Env):
             slots = calendar.slots_for(day)
             self.assertEqual([s["slot"] for s in slots], ["daily", themed], day)
             self.assertEqual(slots[0]["weekday"], calendar.DAYS[i])
+        # the weekly Beginner tip: every other Saturday it takes the place of the hints / board round-up (ISO weeks 48, 50 ...); the other Saturdays keep the round-up
+        self.assertEqual([s["slot"] for s in calendar.slots_for("2026-11-21")], ["daily", "hints_or_board"])             # ISO week 47
+        self.assertEqual([s["slot"] for s in calendar.slots_for("2026-11-28")], ["daily", "beginner_tip"])              # ISO week 48
+        self.assertEqual([s["slot"] for s in calendar.slots_for("2026-12-05")], ["daily", "hints_or_board"])
+        self.assertEqual([s["slot"] for s in calendar.slots_for("2026-12-12")], ["daily", "beginner_tip"])
+        self.assertNotIn("beginner_tip", [s["slot"] for d in range(16, 22) for s in calendar.slots_for("2026-11-%d" % d)])   # never on another day
+        old = calendar.BEGINNER_EVERY_WEEKS
+        calendar.BEGINNER_EVERY_WEEKS = 1
+        try:
+            self.assertEqual([s["slot"] for s in calendar.slots_for("2026-11-21")], ["daily", "beginner_tip"])           # PIXIN_BEGINNER_TIP_EVERY_WEEKS=1: every Saturday
+        finally:
+            calendar.BEGINNER_EVERY_WEEKS = old
         self.assertEqual(calendar.slots_for("2026-11-16")[1]["link"], "https://www.pixelsdojo.xyz/companion")
         self.assertEqual(calendar.slots_for("2026-11-19")[1]["link"], "https://www.pixelsdojo.xyz/merch")
 
@@ -1222,16 +1234,30 @@ class ReadyAndBasicTests(Env):
         self.assertFalse(facts_mod.Facts(self.store, self.door, None, [], self.DAY).tip()["ok"])
         self.assertNotIn("Clayum", " ".join(facts_mod.EXAMPLES))
 
-    def test_the_night_skips_a_too_basic_slot_with_a_question_not_a_post(self):
+    def test_the_night_skips_a_too_basic_pick_with_a_question_not_a_post_but_news_is_always_written(self):
+        # Pixin's OWN pick (a wiki tip): beginner material is skipped with a question, nothing is counted as posted
         self.store.seed()
         os.environ["PIXIN_TRACKER_DB"] = self.store.path
         os.environ["PIXIN_NIGHT_NOW"] = at(self.DAY, 2, 5).isoformat()
+        os.environ.update(PIXIN_WIKI_TOKEN=fake_door.TOKEN, PIXIN_WIKI_BASE_URL=self.door_url)
+        self.door_state["pages"].insert(0, {"slug": "hidden-mechanics", "title": "Hidden mechanics", "summary": "x", "category": "Guides", "difficulty": "Advanced",
+                                            "updated_at": "2026-11-01 10:00:00", "text": "TOOBASIC-ONLY " * 60, "words": 120, "keywords": ""})
         eng = runner.make_engine(self.DAY)
-        eng.feed = [{"key": "k1", "title": "TOOBASIC-ONLY news", "link": "https://pixelspost.substack.com/p/x", "published": "", "text": "TOOBASIC-ONLY " * 30,
-                     "is_event": False, "is_ama": False}]
+        eng.feed = []
         eng.prepare(self.DAY)
         eng.step_slots(self.DAY)
         daily = [i for i in self.store.items_for(self.DAY) if i["slot"] == "daily"][0]
         self.assertEqual(daily["kind"], "question")
         self.assertIn("beginner material", daily["text"])
-        self.assertIsNone(self.store.covered("TOOBASIC-ONLY news"))                          # nothing counted as posted
+        # Pixels NEWS is never refused for its level, even when the checker calls it basic
+        self.store.exec("DELETE FROM items")
+        import email.utils
+        import time as _t
+        eng2 = runner.make_engine(self.DAY)
+        eng2.feed = [{"key": "k2", "title": "HUD update", "link": "https://pixelspost.substack.com/p/x", "published": email.utils.formatdate(_t.time() - 3600, usegmt=True),
+                      "text": "BASICTEST the new HUD is live. " * 30, "is_event": False, "is_ama": False}]
+        eng2.prepare(self.DAY)
+        self.store.step(self.DAY, "slots", "pending")
+        eng2.step_slots(self.DAY)
+        news = [i for i in self.store.items_for(self.DAY) if i["slot"] == "daily"][0]
+        self.assertEqual((news["kind"], news["status"]), ("post", "pending"))

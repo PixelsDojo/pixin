@@ -1,6 +1,7 @@
 """The weekly content calendar (confirmed by the owner): about 2 posts a day, 7 days a week: one daily Pixels post (tip or news) plus one
 themed slot. Extras (AMA thread, news, events, the monthly giveaway reminder) come ON TOP and never replace a slot."""
 import datetime
+import os
 
 try:
     from zoneinfo import ZoneInfo
@@ -30,12 +31,23 @@ def day_str(d):
     return d.strftime("%Y-%m-%d")
 
 
+BEGINNER_EVERY_WEEKS = int(os.environ.get("PIXIN_BEGINNER_TIP_EVERY_WEEKS", "2") or 2)         # 1 = every Saturday, 2 = every other Saturday
+
+
+def beginner_week(date):
+    """Is this Saturday a beginner-tip Saturday? (every BEGINNER_EVERY_WEEKS weeks, by ISO week number)"""
+    return date.weekday() == 5 and date.isocalendar()[1] % max(1, BEGINNER_EVERY_WEEKS) == 0
+
+
 def slots_for(date):
-    """The two regular slots of a day. date: a datetime.date or a 'YYYY-MM-DD' string."""
+    """The two regular slots of a day. date: a datetime.date or a 'YYYY-MM-DD' string. On a beginner-tip Saturday the themed slot is the Beginner tip
+    (instead of the hints / community board round-up); everything else is for mid to advanced players."""
     if isinstance(date, str):
         date = datetime.date.fromisoformat(date)
     wd = date.weekday()
     name, label, link = THEMED[wd]
+    if beginner_week(date):
+        name, label, link = "beginner_tip", "Beginner tip (for players who are new; instead of the hints round-up)", None
     return [
         {"slot": "daily", "label": "Daily Pixels post (tip or news)", "link": None, "weekday": DAYS[wd]},
         {"slot": name, "label": label, "link": link, "weekday": DAYS[wd]},

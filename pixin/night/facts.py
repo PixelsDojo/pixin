@@ -77,8 +77,25 @@ class Facts:
             self.used_slugs.add(slug)
             return {"ok": True, "topic": "wiki tip " + p["title"], "link": "%s/pages/%s" % (SITE, slug), "slug": slug,
                     "facts": "Wiki page: %s\nAddress: %s/pages/%s\n%s" % (p["title"], SITE, slug, text[:1800]),
-                    "instruction": "Write ONE useful tip for Pixels players taken from this wiki page. End with the page address."}
+                    "instruction": "Write ONE useful tip for Pixels players taken from this wiki page. End with the page address.", "audience": "advanced"}
         return {"ok": False, "topic": "wiki tip", "ask": "I ran out of mid-to-advanced wiki pages I have not already used for tips (beginner pages are never used). Which advanced topic should the next tips cover? reply note N: <topic>"}
+
+    def beginner_tip(self):
+        """The weekly Beginner tip: a beginner-level wiki page (these are the ones the other slots never use). The too-basic list does not apply: basics are the point."""
+        for p in self.pages():
+            slug = p["slug"]
+            if slug in self.used_slugs or self.store.covered("beginner tip " + p["title"]):
+                continue
+            if str(p.get("difficulty") or "Beginner").lower() != "beginner":
+                continue
+            text = self.page_text(slug)
+            if len(text) < MIN_FACTS:
+                continue
+            self.used_slugs.add(slug)
+            return {"ok": True, "topic": "beginner tip " + p["title"], "link": "%s/pages/%s" % (SITE, slug), "slug": slug, "audience": "beginner",
+                    "facts": "Wiki page: %s\nAddress: %s/pages/%s\n%s" % (p["title"], SITE, slug, text[:1800]),
+                    "instruction": "Write ONE friendly, simple tip for players who are NEW to Pixels, taken from this wiki page. Plain words, one clear step or fact. End with the page address."}
+        return {"ok": False, "topic": "beginner tip", "ask": "I ran out of beginner wiki pages I have not already used for a Beginner tip. Which beginner topic should the next ones cover? reply note N: <topic>"}
 
     def daily(self):
         news = self.fresh_news()
@@ -87,7 +104,7 @@ class Facts:
             self.used_news.add(it["key"])
             return {"ok": True, "topic": it["title"], "link": NEWS_PAGE, "news_key": it["key"],
                     "facts": "From the Pixels Post (the game team's official newsletter, so this is confirmed news). The news page is %s\nTitle: %s\n%s" % (NEWS_PAGE, it["title"], it["text"][:1800]),
-                    "instruction": "Write ONE short post telling players this news. Say it is from the Pixels Post. The one link is %s" % NEWS_PAGE}
+                    "instruction": "Write ONE short post telling players this news. Say it is from the Pixels Post. The one link is %s" % NEWS_PAGE, "audience": "any"}
         return self.tip()
 
     def companion_promo(self):
@@ -108,14 +125,14 @@ class Facts:
             src = "; ".join("%s: %s" % (s.get("type"), s.get("title")) for s in (r.get("sources") or [])[:3])
             return {"ok": True, "topic": topic + " " + week, "link": SITE + "/companion",
                     "facts": "The Pixels Dojo Companion answers Pixels questions from the game's own data.\nExample question: %s\nIts answer: %s\nSources: %s\nAddress: %s/companion" % (q, r.get("answer", "")[:600], src, SITE),
-                    "instruction": "Write ONE post promoting the Companion, using this real example question and answer. End with the Companion address."}
+                    "instruction": "Write ONE post promoting the Companion, using this real example question and answer. End with the Companion address.", "audience": "any"}
         return {"ok": False, "topic": "Companion promo", "ask": "I could not get a fresh example answer from the Companion. Send me a question to show off: reply note N: <question>"}
 
     def nft_promo(self):
         week = "%s-W%02d" % calendar.datetime.date.fromisoformat(self.day).isocalendar()[:2]
         return {"ok": True, "topic": "NFT printing promo " + week, "link": SITE + "/merch",
                 "facts": "Pixels Dojo prints merch with your own Pixels NFTs on it. Start at the Merch page: %s/merch" % SITE,
-                "instruction": "Write ONE short post promoting NFT merch printing at Pixels Dojo. End with the Merch address. Do not name products or prices."}
+                "instruction": "Write ONE short post promoting NFT merch printing at Pixels Dojo. End with the Merch address. Do not name products or prices.", "audience": "any"}
 
     def week_ahead(self):
         now = datetime.datetime.now(datetime.timezone.utc)
@@ -127,7 +144,7 @@ class Facts:
             return {"ok": False, "topic": "week ahead", "ask": "I have no events or news for the week-ahead post. What is happening this week? reply note N: <events>"}
         return {"ok": True, "topic": "week ahead " + self.day, "link": SITE,
                 "facts": "Events and news from the Pixels Post and our own coverage (the news page is %s):\n" % NEWS_PAGE + "\n".join(lines),
-                "instruction": "Write ONE 'week ahead' post: what is coming up and what is new. Only use the items listed."}
+                "instruction": "Write ONE 'week ahead' post: what is coming up and what is new. Only use the items listed.", "audience": "any"}
 
     def creator_spotlight(self):
         """The best-liked recent post of the creators the owner listed (their timelines were read at night; no search needed)."""
@@ -149,7 +166,7 @@ class Facts:
         return {"ok": True, "topic": "creator spotlight " + best["tid"], "link": SITE, "creator": handle,
                 "facts": "Creator: @%s\nTheir post (%s): %s\nLikes: %s" % (handle, url, best["text"][:400], best["likes"]),
                 "instruction": "Write ONE post spotlighting this creator's post. Tag the creator (@%s) in the first tweet and say what is good about their post." % handle,
-                "note": "Add this post to Dojo Picks by hand: %s" % url}
+                "note": "Add this post to Dojo Picks by hand: %s" % url, "audience": "any"}
 
     def hints(self):
         return self.tip()
@@ -177,10 +194,10 @@ class Facts:
             body = "\n\n".join(facts)
             if len(body) < MIN_FACTS:
                 return {"ok": False, "topic": idea["text"], "idea_id": idea["id"], "ask": "For the '%s' article I have too few facts. Send what you know: reply note N: <facts>" % topic}
-            return {"ok": True, "topic": idea["text"], "idea_id": idea["id"], "facts": body, "link": "", "article_topic": topic}
+            return {"ok": True, "topic": idea["text"], "idea_id": idea["id"], "facts": body, "link": "", "article_topic": topic, "audience": "advanced"}
         return {"ok": False, "topic": "wiki article", "ask": "No wiki article idea is ready. Give me a topic: reply note N: <topic>"}
 
     def for_slot(self, slot):
         return {"daily": self.daily, "companion_promo": self.companion_promo, "nft_promo": self.nft_promo, "week_ahead": self.week_ahead,
-                "creator_spotlight": self.creator_spotlight, "hints_or_board": self.hints, "wiki_article_1": self.wiki_article,
+                "creator_spotlight": self.creator_spotlight, "hints_or_board": self.hints, "beginner_tip": self.beginner_tip, "wiki_article_1": self.wiki_article,
                 "wiki_article_2": self.wiki_article}[slot]()

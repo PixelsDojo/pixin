@@ -121,7 +121,7 @@ class Intake:
         m = re.match(r"^ama\s+(done|skip)\s+(\d+(?:[\s,]+\d+)*)\s*$", low)
         if m:
             return self.close_amas(m.group(1), [int(n) for n in re.findall(r"\d+", m.group(2))])
-        m = re.match(r"^share\s+(\d+)\s*$", low)
+        m = re.match(r"^share\s+(\d+)(?:\s+(?:redo|again))?\s*$", low)
         if m:
             return self.on_share(int(m.group(1))) if self.on_share else "Sharing is not available."
         m = re.match(r"^article\s+redo\s+(\d+)(\s+full)?\s*$", low)
