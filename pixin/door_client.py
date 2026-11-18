@@ -144,6 +144,10 @@ class DoorClient:
     def publish_amas(self, amas):
         return self._request("POST", "/inbox/amas", body={"amas": amas})
 
+    def publish_state(self, key, value):
+        """Small facts for the admin page: key is open_questions or creators; value a list."""
+        return self._request("POST", "/inbox/state", body={"key": key, "value": value})
+
     def inbox_pending(self):
         return self._request("GET", "/inbox/pending")
 

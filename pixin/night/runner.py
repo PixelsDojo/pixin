@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 
-from . import ama as ama_mod, ama_content, approvals, calendar, intake as intake_mod, facts as facts_mod, llm, ready, rules, sources, store as store_mod, telegram, voice, writer, xflux as xflux_mod
+from . import ama as ama_mod, ama_content, approvals, creators as creators_mod, calendar, intake as intake_mod, facts as facts_mod, llm, ready, rules, sources, store as store_mod, telegram, voice, writer, xflux as xflux_mod
 from .calendar import SAST
 
 LOG_PREFIX = "[pixin-night] "
@@ -120,30 +120,41 @@ class Engine:
                 self.alert("Event or news announced in the Pixels Post: %s %s" % (it["title"], it["link"]))
         log("news: %d new Pixels Post items" % len(new))
 
+    def _publish_once(self, key, value):
+        sig = json.dumps(value, sort_keys=True)
+        if self.store.get("inbox_sig_" + key) != sig:
+            if key == "amas_waiting":
+                self.door.publish_amas(value)
+            else:
+                self.door.publish_state(key, value)
+            self.store.put("inbox_sig_" + key, sig)
+
+    def open_questions(self):
+        """The list's open questions (what 'note N: ...' answers), for the site's Pixin tab."""
+        day = self.store.get("list_day")
+        if not day:
+            return []
+        return [{"n": it["number"], "topic": it["topic"][:80], "text": it["text"][:600]} for it in self.store.items_for(day, "pending") if it["kind"] == "question" and it["number"]]
+
     def sync_inbox(self):
-        """The site's /admin box: publish the AMAs waiting for a transcript (when the list changed), then collect the transcripts the owner pasted there.
-        Each one is stored like any transcript, confirmed on Telegram, and only then deleted from the site's inbox."""
+        """The site's /admin Pixin tab: publish what it shows (AMAs waiting, open questions, the creator list; each only when it changed), then collect what the
+        owner sent there: transcripts, voice examples, the creator list, answers to questions. Each is handled, confirmed on Telegram in one line, and only then
+        deleted from the site's inbox."""
         if not self.door:
             return 0
         rows = self.store.amas("waiting")
-        payload = [{"n": r["n"], "title": r["title"], "stream": ama_mod.sast(r["published"]), "link": r["link"] or ""} for r in rows]
-        sig = json.dumps(payload, sort_keys=True)
-        if self.store.get("inbox_amas_sig") != sig:
-            self.door.publish_amas(payload)
-            self.store.put("inbox_amas_sig", sig)
+        self._publish_once("amas_waiting", [{"n": r["n"], "title": r["title"], "stream": ama_mod.sast(r["published"]), "link": r["link"] or ""} for r in rows])
+        self._publish_once("open_questions", self.open_questions())
+        self._publish_once("creators", creators_mod.get(self.store))
         got = 0
         for it in (self.door.inbox_pending().get("items") or []):
+            kind = it.get("kind") or "transcript"
             try:
-                row = self.store.ama(int(it.get("ref")))
-            except (TypeError, ValueError):
-                row = None
-            if not row:
-                reply = "A transcript was sent from the site for an AMA I do not know any more (%s), so I did not use it." % str(it.get("title"))[:80]
-            else:
-                self.store.add_chunk("transcript", row["n"], it.get("text") or "", "site /admin", self.intake.now())
-                reply = self.intake.finish(row, "site /admin") + " (sent from the site)"
-                self.write_ama_file()
-                got += 1
+                reply, counted = self.handle_inbox_item(kind, it)
+            except Exception as err:
+                log("inbox: %s item failed: %s %s" % (kind, type(err).__name__, str(err)[:120]))
+                continue                                                 # not acknowledged: it is tried again next minute
+            got += counted
             self.door.inbox_ack([it["id"]])
             log("inbox: " + reply[:120])
             if self.bot:
@@ -152,6 +163,46 @@ class Engine:
                 except telegram.TelegramError as err:
                     log("could not send: %s" % err)
         return got
+
+    def handle_inbox_item(self, kind, it):
+        """-> (the one-line confirmation, 1 if it counted as received). Raises on a real failure so the item stays in the site's inbox."""
+        text = it.get("text") or ""
+        if kind == "transcript":
+            try:
+                row = self.store.ama(int(it.get("ref")))
+            except (TypeError, ValueError):
+                row = None
+            if not row:
+                return "A transcript was sent from the site for an AMA I do not know any more (%s), so I did not use it." % str(it.get("title"))[:80], 0
+            self.store.add_chunk("transcript", row["n"], text, "site /admin", self.intake.now())
+            reply = self.intake.finish(row, "site /admin") + " (sent from the site)"
+            self.write_ama_file()
+            return reply, 1
+        if kind == "voice":
+            posts = [p.strip() for p in re.split(r"\n\s*\n", text) if len(p.strip()) >= 10]
+            before = len(voice.examples(self.store))
+            for p in posts:
+                voice.add_example(self.store, p)
+            total = len(voice.examples(self.store))
+            line = "Voice examples received ✅: %d new post(s), %d saved in total" % (total - before, total)
+            if total < voice.MIN_EXAMPLES:
+                line += " (I need at least %d to write the voice guide)." % voice.MIN_EXAMPLES
+            elif not os.path.exists(writer.VOICE_FILE) and self.store.get("voice_guide_drafted") != "yes":
+                line += ". The voice guide is drafted tonight and comes in the 04:30 list."
+            else:
+                line += "."
+            return line, 1
+        if kind == "creators":
+            handles, bad = creators_mod.parse_list(text)
+            creators_mod.save(self.store, handles)
+            self.store.put("inbox_sig_creators", "")                       # publish the cleaned list back to the page
+            return "Creator list saved ✅ (%d creator%s)%s." % (len(handles), "" if len(handles) == 1 else "s", (", ignored: " + ", ".join(bad[:5])) if bad else ""), 1
+        if kind == "note":
+            n = int(it.get("ref"))
+            res = self.approvals._note(n, text)
+            self.store.put("inbox_sig_open_questions", "")
+            return ("Answer noted ✅ for question %d." % n) if res.startswith("Thanks") else res, 1
+        return "Something arrived from the site that I do not understand (%s); it was discarded." % str(kind)[:30], 0
 
     def sync_inbox_throttled(self, every=60):
         now = time.time()

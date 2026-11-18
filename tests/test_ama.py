@@ -137,6 +137,62 @@ class InboxSyncTests(T.Env):
         self.assertEqual(buf.getvalue().count("inbox: OSError down"), 1)
 
 
+class AdminTabInboxTests(T.Env):
+    """Voice examples, the creator list and answers to open questions sent from the site's Pixin tab."""
+    DAY = "2026-11-18"
+
+    def setUp(self):
+        super().setUp()
+        os.environ["PIXIN_AMA_FILE"] = os.path.join(self.tmp, "AMA waiting.md")
+        self.eng = self.engine()
+        self.eng.xf = None
+
+    def put(self, i, kind, text, ref=""):
+        self.door_state["inbox"].append({"id": i, "kind": kind, "ref": ref, "title": kind, "text": text})
+
+    def sent(self):
+        return [m["text"] for m in self.tg["sent"]]
+
+    def test_voice_examples_are_split_on_empty_lines_and_confirmed_in_one_line(self):
+        posts = ["gm farmers %d, water your crops and farm smart today @pixels_online" % i for i in range(5)]
+        self.put(1, "voice", "\n\n".join(posts))
+        self.eng.sync_inbox()
+        from night import voice
+        self.assertEqual(len(voice.examples(self.store)), 5)
+        self.assertTrue(any(s.startswith("Voice examples received ✅: 5 new post(s), 5 saved in total. The voice guide is drafted tonight") for s in self.sent()), self.sent())
+        self.assertEqual(self.door_state["acked"], [1])
+
+    def test_the_creator_list_is_cleaned_saved_and_published_back_to_the_page(self):
+        self.put(2, "creators", "@FarmQueen\nhttps://x.com/BuilderBob/status/1\nnot a handle!!\nfarmqueen\n  pixels_fan ")
+        self.eng.sync_inbox()
+        from night import creators
+        self.assertEqual(creators.get(self.store), ["FarmQueen", "BuilderBob", "pixels_fan"])
+        self.assertTrue(any(s.startswith("Creator list saved ✅ (3 creators), ignored: not a handle!!") for s in self.sent()), self.sent())
+        self.eng.sync_inbox()
+        self.assertEqual(self.door_state["states"]["creators"], ["FarmQueen", "BuilderBob", "pixels_fan"])
+
+    def test_open_questions_are_published_and_an_answer_from_the_page_is_noted(self):
+        self.store.add_item(self.DAY, "giveaway", "question", "—", "giveaway date", "When is this month's X giveaway?")
+        self.store.put("list_day", self.DAY)
+        self.store.number_items(self.DAY)
+        self.eng.sync_inbox()
+        q = self.door_state["states"]["open_questions"]
+        self.assertEqual((q[0]["n"], q[0]["topic"]), (1, "giveaway date"))
+        self.put(3, "note", "12 December", ref="1")
+        self.eng.sync_inbox()
+        self.assertEqual(self.store.get("note_%s_1" % self.DAY), "12 December")
+        self.assertTrue(any(s == "Answer noted ✅ for question 1." for s in self.sent()), self.sent())
+        self.eng.sync_inbox()
+        self.assertEqual(self.door_state["states"]["open_questions"], [])                 # answered: gone from the page
+
+    def test_an_item_that_fails_stays_in_the_inbox_and_an_unknown_kind_is_discarded(self):
+        self.put(4, "note", "hello", ref="x")                                             # ref is not a number: fails, not acknowledged
+        self.put(5, "weird", "x")
+        self.eng.sync_inbox()
+        self.assertEqual(self.door_state["acked"], [5])
+        self.assertTrue(any("do not understand" in s for s in self.sent()))
+
+
 class ReminderTests(T.Env):
     def test_the_reminder_comes_24_hours_after_the_stream_and_then_every_day_until_the_transcript_is_here(self):
         ama.detect(self.store, feed_fn=lambda: ama.parse_youtube_feed(YT_XML), now=NOW, log=lambda m: None)       # stream: 15 Nov 15:00 UTC

@@ -15,7 +15,7 @@ def make(pages=None):
          "updated_at": "2026-01-01 10:00:00", "text": "Plant seeds in soil. " * 40, "words": 160, "keywords": "farming"},
         {"slug": "tiny", "title": "Tiny page", "summary": "", "category": "Crafting", "difficulty": "Beginner",
          "updated_at": "2020-01-01 10:00:00", "text": "Short.", "words": 1, "keywords": ""}],
-        "drafts": [], "calls": [], "lookup_found": True, "token_seen": [], "inbox": [], "amas": None, "acked": []}
+        "drafts": [], "calls": [], "lookup_found": True, "token_seen": [], "inbox": [], "amas": None, "acked": [], "states": {}}
 
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -78,6 +78,9 @@ def make(pages=None):
             if u.path == "/api/pixin/inbox/amas":
                 state["amas"] = body.get("amas")
                 return self._send(200, {"ok": True, "count": len(body.get("amas") or [])})
+            if u.path == "/api/pixin/inbox/state":
+                state["states"][body.get("key")] = body.get("value")
+                return self._send(200, {"ok": True, "key": body.get("key")})
             if u.path == "/api/pixin/inbox/ack":
                 state["acked"] += body.get("ids") or []
                 state["inbox"] = [i for i in state["inbox"] if i["id"] not in (body.get("ids") or [])]
