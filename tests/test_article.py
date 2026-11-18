@@ -82,10 +82,8 @@ class ArticleTests(T.Env):
         self.assertIn("Publish button", msgs[0])
         self.assertIn("https://www.pixelsdojo.xyz/pages/draft-1", msgs[0])                      # the preview
         self.assertIn("Not public", msgs[0])
-        share = [i for i in self.store.items_for("2026-11-19") if i["slot"] == "article_share_1"]                      # 10:00: the next list is tomorrow's
-        self.assertEqual(len(share), 1)
-        self.assertEqual(share[0]["kind"], "post")
-        self.assertTrue(any("AFTER you publish" in f for f in share[0]["flags"]))
+        self.assertEqual([i for d in ("2026-11-18", "2026-11-19") for i in self.store.items_for(d) if i["slot"].startswith("article_")], [])         # no share posts yet: they come when she PUBLISHES
+        self.assertIn("When you publish it, I make an X thread and a Facebook post", msgs[0])
         self.assertEqual(a["result"]["public_url"], "https://www.pixelsdojo.xyz/pages/draft-1")
         self.assertFalse(self.work())                                                                                   # nothing more to do
 
@@ -207,8 +205,6 @@ class ArticleTests(T.Env):
         msgs = [s for s in self.sent() if s.startswith("Draft ready ✅")]
         self.assertIn("(version 2)", msgs[1])
         self.assertIn("earlier draft stays", msgs[1])
-        shares = [i for d in ("2026-11-18", "2026-11-19") for i in self.store.items_for(d) if i["slot"] == "article_share_1" and i["status"] == "pending"]
-        self.assertEqual(len(shares), 1)                                                                      # the redo replaced the undecided share post
         # "article redo 1 full" edits the text again
         self.assertIn("from scratch", it.handle(dict(msg, text="article redo 1 full")))
         self.assertIsNone(self.store.article(1)["edited"])

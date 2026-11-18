@@ -11,7 +11,7 @@ KIND = {"post": "Post", "news": "News post", "wiki_article": "Wiki article + sha
 HELP = ("Reply with:\n  yes 1 3  (approve those)   yes all\n  no 2  (reject)\n  edit 2: shorter  (I rewrite it and send it back)\n"
         "  show 2  (full text and checks)   list  (today's list again)\n  note 4: <your input>  (for a question)\n  giveaway 2026-12-12  (this month's giveaway date)\n  voice: <post text>  (an example of your voice, one post per message)\n"
         "  basic 2  (too basic: reject it and never use that topic again)   basic: clayum  (add a topic to the never-post list)\n"
-        "  handle luke @name  (an AMA host's X handle)   ama redo N  (make the thread + wiki draft again)\n  ama list   ama done 1 2  (already covered, stop reminding)   ama skip 3  (not needed)   transcript: <text> ... transcript done\n"
+        "  share N  (the X thread + Facebook post for your article N, made right away)   handle luke @name  (an AMA host's X handle)   ama redo N  (make the thread + wiki draft again)\n  ama list   ama done 1 2  (already covered, stop reminding)   ama skip 3  (not needed)   transcript: <text> ... transcript done\n"
         "Approved posts are collected in the WebUI file 'Ready to post'.")
 
 

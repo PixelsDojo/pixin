@@ -29,12 +29,13 @@ def clean_transcript(text):
 
 
 class Intake:
-    def __init__(self, store, bot=None, log=None, now_fn=None, on_transcript=None, on_article=None, day_fn=None, on_change=None):
+    def __init__(self, store, bot=None, log=None, now_fn=None, on_transcript=None, on_article=None, day_fn=None, on_change=None, on_share=None):
         self.store, self.bot = store, bot
         self.day_fn = day_fn or (lambda: time.strftime("%Y-%m-%d", time.gmtime(self.now())))
         self.log = log or (lambda m: None)
         self.now = now_fn or time.time
         self.on_transcript = on_transcript          # called with (ama row, transcript id) when a transcript is complete (P3a-2b makes the thread + wiki draft)
+        self.on_share = on_share                    # share N: the X thread + Facebook post for article N, made right away
         self.on_change = on_change or (lambda: None)         # the AMA list changed: the WebUI file 'AMA waiting.md' is rewritten
         self.on_article = on_article                # P3a-2c
 
@@ -120,6 +121,9 @@ class Intake:
         m = re.match(r"^ama\s+(done|skip)\s+(\d+(?:[\s,]+\d+)*)\s*$", low)
         if m:
             return self.close_amas(m.group(1), [int(n) for n in re.findall(r"\d+", m.group(2))])
+        m = re.match(r"^share\s+(\d+)\s*$", low)
+        if m:
+            return self.on_share(int(m.group(1))) if self.on_share else "Sharing is not available."
         m = re.match(r"^article\s+redo\s+(\d+)(\s+full)?\s*$", low)
         if m:
             a = self.store.article(m.group(1))

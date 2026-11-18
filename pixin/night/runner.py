@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 
-from . import ama as ama_mod, ama_content, approvals, article_content, docx as docx_mod, creator_feed, creators as creators_mod, calendar, intake as intake_mod, facts as facts_mod, llm, ready, rules, sources, store as store_mod, telegram, voice, writer, xflux as xflux_mod
+from . import ama as ama_mod, ama_content, approvals, article_content, article_share, docx as docx_mod, creator_feed, creators as creators_mod, calendar, intake as intake_mod, facts as facts_mod, llm, ready, rules, sources, store as store_mod, telegram, voice, writer, xflux as xflux_mod
 from .calendar import SAST
 
 LOG_PREFIX = "[pixin-night] "
@@ -77,7 +77,7 @@ class Engine:
         self.feed = []
         self.facts = None
         self.approvals = approvals.Approvals(store, door, day_fn=lambda: calendar.day_str(calendar.now_sast(clock())), log=log, facts_for=self._facts_for)
-        self.intake = intake_mod.Intake(store, bot, log=log, now_fn=lambda: clock().timestamp(), on_transcript=self.on_transcript, on_article=self.on_article, on_change=self.write_ama_file,
+        self.intake = intake_mod.Intake(store, bot, log=log, now_fn=lambda: clock().timestamp(), on_transcript=self.on_transcript, on_article=self.on_article, on_change=self.write_ama_file, on_share=self.share_now,
                                     day_fn=lambda: calendar.day_str(calendar.now_sast(clock())))
 
     def on_transcript(self, row, transcript_id):
@@ -303,18 +303,9 @@ class Engine:
             msg += "\n" + picture_note
             if made.get("how"):
                 msg += "\n" + self.placement_summary(art["images"], made["how"])
-        share_note = "The X share post comes in the next list."
-        try:
-            post = article_content.make_share_post(made["article"], public, log)
-            day = self.next_list_day()
-            self.store.exec("DELETE FROM items WHERE slot = ? AND status = 'pending'", ("article_share_%d" % art["id"],))          # a redo replaces the share post that was not decided yet
-            self.store.add_item(day, "article_share_%d" % art["id"], "post", "X", "share article " + made["article"]["title"], post["text"], link=public, writer=post["writer"], checker=post["checker"],
-                                flags=list(post["flags"]) + ["post this only AFTER you publish the article: %s" % public],
-                                payload={"facts": article_content.share_facts(made["article"], public)[:3500]})
-        except (writer.Dropped, writer.TooBasic, llm.LLMUnavailable) as err:
-            share_note = "The X share post could not be made (%s); say 'article redo %d' later or write it yourself." % (str(err)[:100], art["id"])
+        share_note = "When you publish it, I make an X thread and a Facebook post for the next list (or say: share %d to have them now)." % art["id"]
         say(msg + "\n" + share_note)
-        log("article %d done: draft %s, share post queued" % (art["id"], res.get("slug")))
+        log("article %d done: draft %s" % (art["id"], res.get("slug")))
         return True
 
     def placement_summary(self, images, how):
@@ -357,6 +348,100 @@ class Engine:
         if failed:
             note += " NOT placed (they stay stored): " + "; ".join(failed[:3]) + "."
         return placed, note
+
+    # ---- sharing a published article: an X thread + a Facebook post ----
+    def make_article_shares(self, art, day):
+        """The X thread and the Facebook post for a finished article, as list items of `day`. A part that cannot pass the checks becomes a one-line 'dropped' note. -> [new item ids]"""
+        result = art["result"]
+        url = result["public_url"]
+        title = result.get("title", "")
+        for slot in ("article_x_%d" % art["id"], "article_fb_%d" % art["id"], "article_share_%d" % art["id"]):
+            self.store.exec("DELETE FROM items WHERE slot = ? AND status IN ('pending', 'dropped')", (slot,))                         # a new round replaces what was not decided
+        ids = []
+        for slot, kind, platform, make, topic in (("article_x_%d" % art["id"], "thread", "X", article_share.make_thread, "article thread " + title),
+                                                   ("article_fb_%d" % art["id"], "post", "Facebook", article_share.make_facebook, "article facebook " + title)):
+            try:
+                draft = make(art, url, log)
+            except (writer.Dropped, writer.TooBasic) as err:
+                self.drop(day, slot, topic, "%s: %s" % (platform, err))
+                continue
+            except llm.LLMUnavailable as err:
+                self.drop(day, slot, topic, "%s: no model could write it (%s)" % (platform, str(err)[:100]))
+                continue
+            ids.append(self.store.add_item(day, slot, kind, platform, topic, draft["text"], link=url, writer=draft["writer"], checker=draft["checker"],
+                                           flags=list(draft["flags"]), payload={"facts": article_share.facts_for(art, url)[:3500]}))
+        return ids
+
+    def check_published_articles(self):
+        """Has the owner published one of her articles? (the door lists Pixin's pages with their status) Then its shares go into the next list."""
+        todo = []
+        for r in self.store.all("SELECT id FROM articles WHERE status = 'done'"):
+            a = self.store.article(r["id"])
+            if a and a["result"] and a["result"].get("id") and not a["result"].get("shared"):
+                todo.append(a)
+        if not todo or not self.door:
+            return 0
+        status = {d.get("id"): d.get("status") for d in (self.door.list_drafts().get("drafts") or [])}
+        made = 0
+        for a in todo:
+            if status.get(a["result"]["id"]) != "published":
+                continue
+            day = self.next_list_day()
+            ids = self.make_article_shares(a, day)
+            self.store.set_article(a["id"], "done", result=dict(a["result"], shared=True))
+            made += 1
+            log("article %d is published: %d share item(s) made for the %s list" % (a["id"], len(ids), day))
+            if self.bot:
+                try:
+                    self.bot.send("Article published ✅ \"%s\": the X thread and the Facebook post are in the next list. Say 'share %d' to have them now." % (a["result"].get("title", "")[:80], a["id"]))
+                except telegram.TelegramError as err:
+                    log("could not send: %s" % err)
+        return made
+
+    def check_published_throttled(self, every=600):
+        now = time.time()
+        if now - getattr(self, "_pub_at", 0) < every:
+            return
+        self._pub_at = now
+        try:
+            self.check_published_articles()
+        except Exception as err:
+            log("article publish check: %s %s" % (type(err).__name__, str(err)[:120]))
+
+    def share_now(self, n):
+        """Telegram 'share N': the X thread and the Facebook post for article N, right now, numbered so 'yes N' works at once. -> the reply text"""
+        art = self.store.article(n)
+        if not art:
+            return "I have no article number %d." % n
+        if art["status"] != "done" or not art["result"]:
+            return "Article %d has no draft yet (it is %s)." % (n, art["status"])
+        if self.bot:
+            try:
+                self.bot.send("Making the X thread and the Facebook post for \"%s\" now (about a minute)..." % art["result"].get("title", "")[:70])
+            except telegram.TelegramError:
+                pass
+        day = self.store.get("list_day") or calendar.day_str(calendar.now_sast(clock()))
+        self.store.put("list_day", day)
+        ids = self.make_article_shares(art, day)
+        self.store.set_article(art["id"], "done", result=dict(art["result"], shared=True))
+        numbers = self.store.append_numbers(day, ids)
+        self.write_ready()
+        published = True
+        try:
+            published = any(d.get("id") == art["result"]["id"] and d.get("status") == "published" for d in (self.door.list_drafts().get("drafts") or [])) if self.door else True
+        except Exception:
+            pass
+        parts = []
+        for iid in ids:
+            it = self.store.item(iid)
+            it["number"] = numbers[iid]
+            parts.append(approvals.render_item(it))
+        dropped = [i["text"] for i in self.store.items_for(day) if i["status"] == "dropped" and i["slot"] in ("article_x_%d" % art["id"], "article_fb_%d" % art["id"])]
+        if not parts and not dropped:
+            return "Nothing was made."
+        tail = "Reply: yes %s (approve; it goes to 'Ready to post')." % " / yes ".join(str(numbers[i]) for i in ids) if ids else ""
+        warn = "" if published else "\nThe article is still a DRAFT: post these only after you publish it."
+        return "\n\n".join(parts + dropped) + ("\n\n" + tail if tail else "") + warn
 
     def process_articles_throttled(self, every=30):
         now = time.time()
@@ -732,6 +817,7 @@ class Engine:
                 log("ama_remind failed: %s %s" % (type(err).__name__, str(err)[:120]))
         self.sync_inbox_throttled()
         self.process_articles_throttled()
+        self.check_published_throttled()
         if self.bot:
             for reply in self.intake.flush_quiet():
                 try:

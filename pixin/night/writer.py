@@ -30,13 +30,14 @@ def voice():
     return rules.BASELINE_VOICE
 
 
-def system_prompt():
-    return voice() + "\n\n" + rules.RULES
+def system_prompt(platform="X"):
+    return voice() + "\n\n" + (rules.RULES_FB if platform == "Facebook" else rules.RULES)
 
 
-def write_prompt(slot, instruction, facts, extra=""):
-    return ("TASK: WRITE\nSLOT: %s\nWhat to write: %s\n\nFACTS (use only these):\n%s\n\n%s"
-            "Reply with the post text only. For a thread put each tweet on its own and separate tweets with a line containing ---." % (slot, instruction, facts[:3500], extra))
+def write_prompt(slot, instruction, facts, extra="", platform="X"):
+    tail = ("Reply with the post text only: short paragraphs separated by a blank line; the hashtags near the end." if platform == "Facebook"
+            else "Reply with the post text only. For a thread put each tweet on its own and separate tweets with a line containing ---.")
+    return ("TASK: WRITE\nSLOT: %s\nWhat to write: %s\n\nFACTS (use only these):\n%s\n\n%s%s" % (slot, instruction, facts[:3500], extra, tail))
 
 
 def parse_check(text):
@@ -75,20 +76,27 @@ CHECK_FACTS = 6000          # the checker sees AT LEAST everything the writer sa
 MAX_REWRITES = 2
 
 
-def make(slot, instruction, facts, needs_tag=True, platform="X", log=None, basic_terms=None, tags=(), allow_basic=False):
+def make(slot, instruction, facts, needs_tag=True, platform="X", log=None, basic_terms=None, tags=(), allow_basic=False, link="", tweets=None):
     """-> {"text", "writer", "checker", "flags": [..]}. Writes, fixes the mechanical things in code (links, thread split, the @ rule), then checks with code rules, the
     number/handle check against the facts, and the strict fact-checker on ANOTHER provider. Any problem: rewrite (at most 2 rewrites). Still failing:
     raise Dropped(reason). Beginner material raises TooBasic."""
     log = log or (lambda m: None)
-    system = system_prompt()
-    res = llm.complete(system, write_prompt(slot, instruction, facts), max_tokens=500, log=log)
+    system = system_prompt(platform)
+    res = llm.complete(system, write_prompt(slot, instruction, facts, platform=platform), max_tokens=900 if platform == "Facebook" else 500, log=log)
     last = ""
     for attempt in range(MAX_REWRITES + 1):
         if rules.TOO_BASIC_REPLY.match(res["text"] or ""):
             raise TooBasic("the writer says the facts are only beginner basics")
-        text = rules.normalize(rules.clean(res["text"]), platform, needs_tag, tags)
+        if platform == "Facebook":
+            text = rules.fb_normalize(rules.clean(res["text"]), link)
+            problems = rules.fb_check(text, link)
+        else:
+            text = rules.normalize(rules.clean(res["text"]), platform, needs_tag, tags)
+            problems = rules.rule_check(text, platform, needs_tag, basic_terms)
+            if tweets and not (tweets[0] <= len(rules.split_thread(text)) <= tweets[1]):
+                problems.append("the thread must have %d to %d tweets (it has %d)" % (tweets[0], tweets[1], len(rules.split_thread(text))))
         wlabel, writer = "%s/%s" % (res["provider"], res["model"]), res["provider"]
-        problems = rules.rule_check(text, platform, needs_tag, basic_terms) + rules.unsupported_facts(text, facts)
+        problems = problems + rules.unsupported_facts(text, facts)
         if any(p.startswith("too basic") for p in problems):
             raise TooBasic(problems[0])
         checked = None
@@ -113,8 +121,8 @@ def make(slot, instruction, facts, needs_tag=True, platform="X", log=None, basic
         log("draft %d failed (%s)%s" % (attempt + 1, last[:160], "; rewriting" if attempt < MAX_REWRITES else "; dropped"))
         if attempt == MAX_REWRITES:
             break
-        fix = write_prompt(slot, instruction, facts, "FIX THESE PROBLEMS from your last draft: " + "; ".join(problems) + "\nWrite the post again using ONLY the facts. Your last draft was:\n" + text + "\n\n")
-        res = llm.complete(system, fix, max_tokens=500, log=log)
+        fix = write_prompt(slot, instruction, facts, "FIX THESE PROBLEMS from your last draft: " + "; ".join(problems) + "\nWrite the post again using ONLY the facts. Your last draft was:\n" + text + "\n\n", platform)
+        res = llm.complete(system, fix, max_tokens=900 if platform == "Facebook" else 500, log=log)
     raise Dropped(last)
 
 

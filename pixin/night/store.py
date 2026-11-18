@@ -248,6 +248,17 @@ class Store:
             self.exec("UPDATE items SET number = ? WHERE id = ?", (i, r["id"]))
         return self.items_for(day, "pending")
 
+    def append_numbers(self, day, item_ids):
+        """Gives these (new) items the next numbers of the day's list WITHOUT renumbering the ones the owner has already seen. -> {item id: number}"""
+        row = self.one("SELECT COALESCE(MAX(number), 0) AS m FROM items WHERE day = ?", (day,))
+        n = int((row or {}).get("m") or 0)
+        out = {}
+        for iid in item_ids:
+            n += 1
+            self.exec("UPDATE items SET number = ? WHERE id = ?", (n, iid))
+            out[iid] = n
+        return out
+
     def by_number(self, day, number):
         r = self.one("SELECT * FROM items WHERE day = ? AND number = ?", (day, number))
         return self._decode(r)

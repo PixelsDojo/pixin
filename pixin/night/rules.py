@@ -13,6 +13,13 @@ RULES = """Rules (all apply):
 - At most 2 hashtags. At most 3 emojis. Each tweet is at most 270 characters including the link; a longer post is written as a thread (tweets separated by a line with ---).
 - AUDIENCE: mid to advanced Pixels players. Never write basics every player already knows (where to get Clayum, starter resources, first-day tasks, how to move or plant). Give strategy, efficiency, hidden mechanics, numbers from the game data, or what is new or changed. If FACTS only hold beginner basics, reply with exactly: TOO BASIC"""
 
+RULES_FB = """Rules (all apply) for a FACEBOOK post:
+- Use ONLY the facts given in FACTS. Never invent numbers, items, dates or names. Every number exactly as in FACTS.
+- Longer and friendly: 400 to 1,200 characters, short paragraphs, plain warm words, at most 5 emojis. 3 to 5 hashtags near the end (like #Pixels #PixelsDojo). No hype or filler ("Don't miss out!").
+- ONE link, only the article address given, written LAST (the code puts it on the final line). Never write x.com. Never start with @.
+- No money talk: never predict the PIXEL price and never tell anyone to buy or sell. Only confirmed things; a rumour only if labelled "unconfirmed". No exploit or botting tips.
+- Audience: Pixels players who want to get better: say what the article helps them do."""
+
 TOO_BASIC_REPLY = re.compile(r"^\W*too basic\b", re.I)
 
 URL_RE = re.compile(r"https?://\S+", re.I)
@@ -209,3 +216,47 @@ def rule_check(text, platform="X", needs_tag=True, basic_terms=None):
 def human_flags(text):
     """Things that are allowed to be posted only after a person has looked: an exploit or botting wording."""
     return ["mentions an exploit/botting wording (%s): check it" % EXPLOIT.search(text).group(0)] if EXPLOIT.search(text) else []
+
+
+FB_MIN, FB_MAX, FB_TAGS_MIN, FB_TAGS_MAX, FB_EMOJI_MAX = 400, 1500, 3, 5, 6
+
+
+def fb_normalize(text, link=""):
+    """The mechanical fixes for a Facebook post: every link is taken out of the body (Substack ones too) and the article link goes on the LAST line, alone."""
+    body = URL_RE.sub("", text or "")
+    body = re.sub(r"[ \t]+\n", "\n", re.sub(r"[ \t]{2,}", " ", body))
+    body = re.sub(r"\n{3,}", "\n\n", body).strip(" \n-–—:")
+    return (body + ("\n\n" + link if link else "")).strip()
+
+
+def fb_check(text, link=""):
+    """The problems found by code in a Facebook post (empty list = nothing found)."""
+    problems = []
+    n = len(text or "")
+    if n < FB_MIN:
+        problems.append("the post is %d characters (a Facebook post is %d to %d)" % (n, FB_MIN, FB_MAX))
+    if n > FB_MAX:
+        problems.append("the post is %d characters (at most %d)" % (n, FB_MAX))
+    tags = set(h.lower() for h in re.findall(r"(?<!\w)#\w+", text or ""))
+    if not (FB_TAGS_MIN <= len(tags) <= FB_TAGS_MAX):
+        problems.append("%d different hashtags (use %d to %d)" % (len(tags), FB_TAGS_MIN, FB_TAGS_MAX))
+    urls = URL_RE.findall(text or "")
+    if len(urls) != 1:
+        problems.append("%d links (exactly one, the article address, at the end)" % len(urls))
+    elif link and ((text or "").strip().split("\n")[-1].strip() != link):
+        problems.append("the article link must be the last line")
+    for u in urls:
+        host = re.sub(r"^https?://", "", u, flags=re.I).split("/")[0].lower().rstrip(".,)")
+        if not re.fullmatch(r"(?:www\.)?pixelsdojo\.xyz", host):
+            problems.append("a link to %s (only pixelsdojo.xyz pages)" % host)
+    if (text or "").lstrip().startswith("@"):
+        problems.append("the post starts with @")
+    if len(EMOJI.findall(text or "")) > FB_EMOJI_MAX:
+        problems.append("too many emojis (at most %d)" % FB_EMOJI_MAX)
+    if HYPE.search(text or ""):
+        problems.append("hype or filler wording (%s)" % HYPE.search(text).group(0))
+    if MONEY.search(text or ""):
+        problems.append("money talk (%s)" % MONEY.search(text).group(0))
+    if RUMOUR.search(text or "") and not re.search(r"unconfirmed", text or "", re.I):
+        problems.append("a rumour or leak without the label 'unconfirmed'")
+    return problems

@@ -221,15 +221,3 @@ def make_article(title_hint, source, categories, related, log, blocks_from_text,
         log("article: the draft %d failed (%s)%s" % (attempt + 1, last[:140], "; rewriting" if attempt < max_rewrites else "; dropped"))
         extra = pictures_note(picture_names) + "FIX THESE PROBLEMS from your last version: " + "; ".join(probs) + "\nEdit the owner's text again; add nothing that is not in her text.\n"
     raise writer.Dropped(last)
-
-
-def share_facts(article, url):
-    heads = [b["text"] for b in article["blocks"] if b["type"] == "h2" and not b["text"].lower().startswith("faq")][:6]
-    tldr = next((b["text"] for b in article["blocks"] if b["type"] == "tldr"), "")
-    return "New Pixels Dojo wiki article: %s\nWhat it is about: %s\nIn short: %s\nSections: %s\nThe article address (the one link): %s" % (article["title"], article["summary"], tldr, "; ".join(heads), url)
-
-
-def make_share_post(article, url, log, basic_terms=None):
-    instruction = ("Write ONE X post sharing this new wiki article for mid to advanced players: say what players will learn. The one link is %s ; the article goes live when the owner publishes it, so "
-                   "do not say it is already live in a way that is wrong: say 'new on the Dojo wiki'. Only things in FACTS." % url)
-    return writer.make("article_share", instruction, share_facts(article, url), needs_tag=True, log=log, basic_terms=None, allow_basic=True)

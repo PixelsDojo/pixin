@@ -75,6 +75,22 @@ def night_reply(prompt):
                 "## FAQ\n### What is new in the Neon Zone?\nThe update is live with 12 new quests.\n### When does the Farming Festival start?\nIt starts on 20 Nov.\n"
                 "### How much are speed boots?\nThey cost 450 coins.")
     if "TASK: WRITE" in prompt:
+        if "SLOT: article_thread" in prompt:
+            if "THREADBAD" in prompt and "FIX THESE PROBLEMS" not in prompt:
+                return "New on the Dojo wiki: a farm has 12 slots.\n---\nRead it: https://www.pixelsdojo.xyz/pages/draft-1"
+            if "THREADALWAYSBAD" in prompt:
+                return "New on the Dojo wiki: 77 slots.\n---\nTwo."
+            return ("New on the Dojo wiki: how farming works in Pixels 🐰 A farm has 12 slots.\n---\nSpeed boots cost 450 coins in the shop.\n---\nPlant every slot of the farm and water the crops.\n---\n"
+                    "The guide also answers the questions farmers ask most.\n---\nRead the full guide: https://www.pixelsdojo.xyz/pages/draft-1")
+        if "SLOT: article_fb" in prompt:
+            if "FBALWAYSBAD" in prompt:
+                return "Short post #Pixels"
+            if "FBBAD" in prompt and "FIX THESE PROBLEMS" not in prompt:
+                return "Too short. #Pixels"
+            return ("Big news for Pixels farmers! 🌱 We just added a new guide to the Pixels Dojo wiki about how farming works.\n\nA farm has 12 slots, and the guide shows why it pays to plant every "
+                    "single slot and water the crops every day. It also covers the speed boots, which cost 450 coins in the shop, and answers the questions farmers ask us the most.\n\n"
+                    "Whether you are just getting your farm going or you want to tidy up your layout, it is worth a read. Let us know what you would add!\n\n"
+                    "#Pixels #PixelsDojo #Farming #PixelsGuide https://www.pixelsdojo.xyz/pages/draft-1")
         if "SLOT: ama_thread" in prompt:
             if "AMATHREADBAD" in prompt:
                 return "AMA recap: 77 things changed.\n---\nTwo.\n---\nThree."

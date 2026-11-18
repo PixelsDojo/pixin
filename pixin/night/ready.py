@@ -26,7 +26,13 @@ def render(store, limit=60):
         out.append("Nothing approved yet.\n")
     for it in items:
         tweets = rules.split_thread(it["text"])
-        out.append("## %s · %s" % (KIND.get(it["kind"], "Post"), calendar.pretty(it["day"])) + (" (%d tweets)" % len(tweets) if len(tweets) > 1 else ""))
+        fb = it.get("platform") == "Facebook"
+        out.append("## %s · %s" % ("Facebook post" if fb else KIND.get(it["kind"], "Post"), calendar.pretty(it["day"])) + (" (%d tweets)" % len(tweets) if len(tweets) > 1 and not fb else ""))
+        if fb:
+            out.append("_Paste this into Facebook (posted by hand for now). Post it after the article is published._")
+            out.append(fence(it["text"]))
+            out.append("")
+            continue
         if it["kind"] == "wiki_article":
             out.append("_Post this after you publish the wiki article in /admin._")
         if len(tweets) == 1:
