@@ -98,6 +98,13 @@ def night_reply(prompt):
                     "The Farming Festival starts on 20 Nov.\n---\nAll the AMAs: https://www.pixelsdojo.xyz/amas")
         if "TOOBASIC-ONLY" in prompt:
             return "TOO BASIC"
+        if "SLOT: giveaway_post" in prompt:
+            if "GIVEAWAYBAD" in prompt and "FIX THESE PROBLEMS" not in prompt:
+                return "Don't miss out! PIXEL will pump, buy now"
+            return ("Monthly giveaway time 🐰 Win a Pixels Land NFT! Runner-up prizes: 500 coins each for two players. To enter: like this post, tag a friend in a reply and follow @pixelsdojo. "
+                    "The winner and runner-ups are picked at random.")
+        if "SLOT: giveaway_winner" in prompt:
+            return "The monthly giveaway has been drawn 🐰 Congratulations to our winner and the runner-ups, and thank you to everyone who entered!"
         m = re.search(r"SLOT: (\w+)", prompt)
         if "FORCE-BAD" in prompt and "FIX THESE PROBLEMS" not in prompt:
             return "Don't miss out! PIXEL will pump, buy now https://x.com/a"

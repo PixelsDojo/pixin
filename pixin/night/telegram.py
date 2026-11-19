@@ -101,7 +101,7 @@ class Bot:
         return data
 
 
-COMMAND = re.compile(r"^\s*(yes|y|no|n|edit|show|note|basic|giveaway|voice|posted|list|status|help)\b\s*(.*)$", re.I | re.S)
+COMMAND = re.compile(r"^\s*(yes|y|no|n|edit|show|note|basic|giveaway|winner|runner-?ups?|voice|posted|list|status|help)\b\s*(.*)$", re.I | re.S)
 
 
 def parse_reply(text):
@@ -118,8 +118,34 @@ def parse_reply(text):
         post = re.sub(r"^[:\-]\s*", "", rest).strip()
         return ("voice", post) if post else ("unknown",)
     if cmd == "giveaway":
+        if not rest or re.match(r"(?i)^status\s*$", rest):
+            return ("giveaway_status",)
+        m2 = re.match(r"(?is)^prize\s*[:\-]?\s*(.+)$", rest)
+        if m2:
+            return ("giveaway_prize", m2.group(1).strip())
+        m2 = re.match(r"(?is)^runner[\s-]*ups?(?:\s+prizes?)?\s*[:\-]?\s*(.+)$", rest)
+        if m2:
+            return ("giveaway_runner", m2.group(1).strip())
+        m2 = re.match(r"(?i)^ends?\s*[:\-]?\s*(\d{4}-\d{2}-\d{2})\s*$", rest)
+        if m2:
+            return ("giveaway_end", m2.group(1))
+        if re.match(r"(?i)^post\s*$", rest):
+            return ("giveaway_post",)
+        if re.match(r"(?i)^winners\s*$", rest):
+            return ("giveaway_winners",)
         d = re.search(r"\d{4}-\d{2}-\d{2}", rest)
         return ("giveaway", d.group(0)) if d else ("unknown",)
+    if cmd in ("winner", "runnerup", "runnerups", "runner-up", "runner-ups"):
+        remove = re.match(r"(?i)^(?:remove|delete|undo)\b\s*(.*)$", rest)
+        toks = [t for t in re.split(r"[\s,]+", (remove.group(1) if remove else rest).strip()) if t]
+        if not toks or not all(re.fullmatch(r"@?[A-Za-z0-9_]{1,15}", t) for t in toks):
+            return ("unknown",)                                         # prose is not a handle list
+        if not all(t.startswith("@") for t in toks) and len(toks) > 1:
+            return ("unknown",)                                         # several names must each start with @ ("winner won big" is prose)
+        handles = [t.lstrip("@") for t in toks]
+        if remove:
+            return ("winner_remove", handles)
+        return ("winner" if cmd == "winner" else "runnerup", handles)
     if cmd == "basic":
         nums = re.fullmatch(r"\d+(?:[\s,]+\d+)*", rest)
         if nums:

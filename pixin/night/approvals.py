@@ -1,15 +1,16 @@
 """The numbered approval list and the owner's replies ("yes 1 3", "no 2", "edit 2: shorter"). Pure logic: the Telegram bot and the tests both call handle().
 Nothing is ever published here: an approved item is recorded in the tracker and its final text is sent back for the owner to post (or, for a wiki
 article, a wiki DRAFT is created through the wiki door, which cannot publish)."""
+import datetime
 import os
 import re
 
-from . import calendar, ready, rules, telegram, writer
+from . import calendar, giveaways, ready, rules, telegram, writer
 
 KIND = {"post": "Post", "news": "News post", "wiki_article": "Wiki article + share", "alert": "Alert", "voice_guide": "Voice guide", "question": "Question for you",
         "thread": "Thread", "giveaway": "Giveaway reminder", "dropped": "Dropped"}
 HELP = ("Reply with:\n  yes 1 3  (approve those)   yes all\n  no 2  (reject)\n  edit 2: shorter  (I rewrite it and send it back)\n"
-        "  show 2  (full text and checks)   list  (today's list again)\n  note 4: <your input>  (for a question)\n  giveaway 2026-12-12  (this month's giveaway date)\n  voice: <post text>  (an example of your voice, one post per message)\n"
+        "  show 2  (full text and checks)   list  (today's list again)\n  note 4: <your input>  (for a question)\n  giveaway 2026-12-12  (this month's giveaway date)   giveaway prize: <prize>   giveaway runnerups: <prizes>   giveaway ends 2026-12-19   giveaway   giveaway post  (draft the giveaway post now)\n  winner @handle   runnerup @handle   winner remove @handle   giveaway winners  (draft the winner post now)\n  voice: <post text>  (an example of your voice, one post per message)\n"
         "  basic 2  (too basic: reject it and never use that topic again)   basic: clayum  (add a topic to the never-post list)\n"
         "  posted 14  (you posted it: it leaves 'Ready to post')   posted all  (everything waiting)\n  share N  (the X thread + Facebook post for your article N, made right away; 'share N redo' makes them again)   handle luke @name  (an AMA host's X handle)   ama redo N  (make the thread + wiki draft again)\n  event list   event time 3 17:00  (start time in SAST; with a date: event time 3 2026-11-21 17:00)   event skip 3\n  ama list   ama done 1 2  (already covered, stop reminding)   ama skip 3  (not needed)   transcript: <text> ... transcript done\n"
         "Approved posts are collected in the WebUI file 'Ready to post'.")
@@ -57,6 +58,7 @@ class Approvals:
         self.ready_path = ready_path
         self.day_fn = day_fn or (lambda: calendar.day_str(calendar.now_sast()))
         self.facts_for = facts_for                  # item -> the facts text used when it was written (for edits), optional
+        self.on_giveaway = None                     # 'post' / 'winners': draft the giveaway post now (set by the engine)
 
     def list_day(self):
         return self.store.get("list_day") or self.day_fn()
@@ -87,7 +89,12 @@ class Approvals:
             return "List for %s: %s." % (calendar.pretty(day), ", ".join("%d %s" % (n, s) for s, n in sorted(c.items())) or "empty")
         if cmd[0] == "giveaway":
             self.store.put("giveaway_date", cmd[1])
-            return "Got it: the giveaway is on %s. I will remind you a week ahead." % cmd[1]
+            giveaways.sync_meta(self.store)
+            return "Got it: the giveaway is on %s. I will remind you a week ahead. Send the prize when you have it: giveaway prize: <the prize>  and  giveaway runnerups: <the runner-up prizes>  (optional: giveaway ends YYYY-MM-DD)." % cmd[1]
+        if cmd[0] in ("giveaway_prize", "giveaway_runner", "giveaway_end", "giveaway_status", "winner", "runnerup", "winner_remove"):
+            return giveaways.handle_command(self.store, cmd, datetime.date.fromisoformat(self.day_fn()))
+        if cmd[0] in ("giveaway_post", "giveaway_winners"):
+            return self.on_giveaway(cmd[0][len("giveaway_"):]) if self.on_giveaway else "Drafting the giveaway post is not available."
         if cmd[0] == "voice":
             from . import voice
             n = voice.add_example(self.store, cmd[1])

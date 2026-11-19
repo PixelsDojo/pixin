@@ -191,6 +191,27 @@ def job_events_check(eng, day):
     return 0
 
 
+def job_giveaway_check(eng, day):
+    """The monthly giveaway as Pixin sees it: the date, prize, runner-up prizes, the result the owner told him, the drafts made. Nothing is sent or called."""
+    import datetime
+    from night import giveaways
+    today = datetime.date.fromisoformat(day)
+    giveaways.sync_meta(eng.store)
+    rows = eng.store.giveaways()
+    out("giveaways in the tracker: %d (today %s SAST)" % (len(rows), day))
+    for g in rows:
+        d = eng.store.draw_for(g["n"], "manual")
+        out("  Giveaway %d: %s | ends %s | prize: %s | runner-up prizes: %s | reminder %s" % (g["n"], g["date"], g["ends"] or "-", g["prize"] or "not given", g["runner_prizes"] or "not given", "sent" if g["reminded"] else "not yet"))
+        out("     result: %s" % (", ".join("%s @%s" % ("winner" if w["place"] == 1 else "runner-up", w["handle"]) for w in d["winners"]) if d and d["winners"] else "not told yet"))
+        for it in eng.store.all("SELECT id, day, slot, status FROM items WHERE slot LIKE ? ORDER BY id", ("giveaway_%%_%d" % g["n"],)):
+            out("     draft: item %d (%s) %s [%s]" % (it["id"], it["day"], it["slot"], it["status"]))
+    cur = giveaways.current(eng.store, today)
+    out("the current giveaway: %s" % (("%d on %s" % (cur["n"], cur["date"])) if cur else "none (Pixin asks for the date on the 1st to 3rd of the month)"))
+    out("entry rules in the post: %s" % "; ".join(giveaways.RULES))
+    out("entries: %d, draws by Pixin: %d (both are for P5; the owner draws by hand now)" % (eng.store.one("SELECT COUNT(*) AS c FROM giveaway_entries")["c"], eng.store.one("SELECT COUNT(*) AS c FROM giveaway_draws WHERE method = 'auto'")["c"]))
+    return 0
+
+
 def job_telegram_test(eng, day):
     if not eng.bot:
         out("Telegram is not set up: add PIXIN_TELEGRAM_BOT_TOKEN and PIXIN_TELEGRAM_CHAT_ID to this service.")
@@ -259,7 +280,7 @@ def job_ready_check(eng, day):
     return 0
 
 
-JOBS = {"events_check": job_events_check, "creators_check": job_creators_check, "ama_content": job_ama_content, "ama_check": job_ama_check, "ready_check": job_ready_check, "night_now": job_night_now, "xflux_test": job_xflux_test, "tracker": job_tracker, "queue": job_queue, "voice_guide": job_voice_guide, "telegram_test": job_telegram_test}
+JOBS = {"giveaway_check": job_giveaway_check, "events_check": job_events_check, "creators_check": job_creators_check, "ama_content": job_ama_content, "ama_check": job_ama_check, "ready_check": job_ready_check, "night_now": job_night_now, "xflux_test": job_xflux_test, "tracker": job_tracker, "queue": job_queue, "voice_guide": job_voice_guide, "telegram_test": job_telegram_test}
 
 
 def main(argv=None):

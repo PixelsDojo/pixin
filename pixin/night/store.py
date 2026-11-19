@@ -52,6 +52,14 @@ CREATE TABLE IF NOT EXISTS articles (
 CREATE TABLE IF NOT EXISTS events (
   n INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL UNIQUE, title TEXT NOT NULL, link TEXT, day TEXT NOT NULL DEFAULT '', hm TEXT NOT NULL DEFAULT '',
   got TEXT, status TEXT NOT NULL DEFAULT 'open', alerted INTEGER NOT NULL DEFAULT 0, reminded INTEGER NOT NULL DEFAULT 0, detected TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS giveaways (
+  n INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL UNIQUE, ends TEXT, prize TEXT, runner_prizes TEXT, rules TEXT, reminded INTEGER NOT NULL DEFAULT 0, created TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS giveaway_entries (
+  giveaway_n INTEGER NOT NULL, handle TEXT NOT NULL, liked INTEGER NOT NULL DEFAULT 0, tagged INTEGER NOT NULL DEFAULT 0, follows INTEGER NOT NULL DEFAULT 0,
+  eligible INTEGER NOT NULL DEFAULT 0, source TEXT, added TEXT NOT NULL, PRIMARY KEY (giveaway_n, handle));
+CREATE TABLE IF NOT EXISTS giveaway_draws (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, giveaway_n INTEGER NOT NULL, method TEXT NOT NULL, seed TEXT, entrants INTEGER, winners TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'recorded', created TEXT NOT NULL, note TEXT);
 CREATE TABLE IF NOT EXISTS seen (source TEXT NOT NULL, key TEXT NOT NULL, first_seen TEXT NOT NULL, PRIMARY KEY (source, key));
 """
 
@@ -406,6 +414,38 @@ class Store:
     def set_event(self, n, **fields):
         for k, v in fields.items():
             self.exec("UPDATE events SET %s = ? WHERE n = ?" % k, (v, int(n)))
+
+    # ---- the monthly X giveaway (see giveaways.py for how the tables are used now and in P5) ----
+    def add_giveaway(self, date, now=None):
+        if self.one("SELECT n FROM giveaways WHERE date = ?", (date,)):
+            return None
+        return self.exec("INSERT INTO giveaways (date, rules, created) VALUES (?, ?, ?)", (date, json.dumps([]), now_iso(now)))
+
+    def giveaways(self):
+        return self.all("SELECT * FROM giveaways ORDER BY date, n")
+
+    def giveaway(self, n):
+        return self.one("SELECT * FROM giveaways WHERE n = ?", (int(n),))
+
+    def giveaway_by_date(self, date):
+        return self.one("SELECT * FROM giveaways WHERE date = ?", (date,))
+
+    def set_giveaway(self, n, **fields):
+        for k, v in fields.items():
+            self.exec("UPDATE giveaways SET %s = ? WHERE n = ?" % k, (v, int(n)))
+
+    def draw_for(self, giveaway_n, method, create=False, now=None):
+        """The draw of this method for the giveaway: {id, method, winners: [{place, handle}], status, ...}. create=True makes an empty one."""
+        r = self.one("SELECT * FROM giveaway_draws WHERE giveaway_n = ? AND method = ? ORDER BY id DESC LIMIT 1", (int(giveaway_n), method))
+        if not r and create:
+            did = self.exec("INSERT INTO giveaway_draws (giveaway_n, method, created) VALUES (?, ?, ?)", (int(giveaway_n), method, now_iso(now)))
+            r = self.one("SELECT * FROM giveaway_draws WHERE id = ?", (did,))
+        if r:
+            r["winners"] = json.loads(r.get("winners") or "[]")
+        return r
+
+    def set_draw_winners(self, draw_id, winners):
+        self.exec("UPDATE giveaway_draws SET winners = ? WHERE id = ?", (json.dumps(winners), int(draw_id)))
 
     # ---- feed items already seen ----
     def seen(self, source, key):

@@ -111,7 +111,17 @@ Extras, OVER AND ABOVE the 2 daily posts (never replace a slot):
 - AMA thread: from 24h after an AMA, look for the transcript (or ask Lizzy for it); recheck daily until found. Then X thread + wiki draft (Canva AMA template as image 1).
 - News: nightly check of the Pixels Post and X. New development → posts for all written channels for approval.
 - Events: tell Lizzy straight away when announced, remind her on the day at the start time. (Built, 19 Nov: sources = Pixels Post + @pixels_online timeline, within the xflux cap; date/time read by code, start time missing = Pixin asks on Telegram `event time N HH:MM`; all times SAST; no time = no day-of reminder, only the announcement alert.)
-- X giveaway once a month; remind Lizzy a week ahead to get prize details ready.
+- X giveaway once a month; remind Lizzy a week ahead to get prize details ready. (Built 19 Nov: see the Giveaways section.)
+
+## Giveaways (from Lizzy, 19 Nov 2026)
+Monthly X giveaway. The post shows the prize (usually an NFT) plus runner-up prizes. To enter: like the post, tag a friend in a reply, follow Pixels Dojo (@pixelsdojo). All eligible entrants go into a random wheel spin that picks the winner and the runner-ups.
+**NOW (P3a-2, built):**
+- Lizzy gives Pixin the date, the prize and the runner-up prizes in Telegram (`giveaway 2026-12-12`, `giveaway prize: ...`, `giveaway runnerups: ...`, optional `giveaway ends YYYY-MM-DD`; `giveaway` shows the state). A week ahead (or when the date is set later) Pixin reminds her to get the prize details ready.
+- With a prize, Pixin drafts the giveaway post with the three entry steps for her approval (writer + checker on another provider, same rules as every post; `giveaway post` drafts it right now). It never adds other conditions, odds or delivery details.
+- Lizzy checks the entries and spins the wheel herself, then tells Pixin: `winner @handle`, `runnerup @handle` (several at once allowed, `winner remove @handle` undoes). Pixin NEVER picks a winner. Pixin drafts the winner post for approval (the winners' handles are added by code; tonight, or right now with `giveaway winners`).
+- The giveaway date is the day it starts; the next month's date is asked on the 1st to 3rd once the last giveaway is over (25 days after its date).
+**P5 (later, NOT built; the data is ready):** Pixin collects the likers, the tag replies and a follow check, does a fair logged random spin (a wheel GIF/video is ideal), and sends Lizzy the list and the result to approve BEFORE anything is announced.
+Data for P5 (tracker tables): `giveaways` (date, ends, prize, runner-up prizes, rules), `giveaway_entries` (per giveaway and handle: liked, tagged, follows, eligible, source), `giveaway_draws` (per draw: method `manual` now / `auto` in P5, seed, number of entrants, winners with places, status `recorded` / `proposed`: a proposed draw waits for her yes).
 
 ## Approvals and automation
 - Start: everything goes into the daily approval list for Lizzy's yes.

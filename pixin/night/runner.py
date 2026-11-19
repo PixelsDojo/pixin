@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 
-from . import ama as ama_mod, ama_content, approvals, article_content, article_share, docx as docx_mod, creator_feed, creators as creators_mod, calendar, events as events_mod, intake as intake_mod, facts as facts_mod, llm, ready, rules, sources, store as store_mod, telegram, voice, writer, xflux as xflux_mod
+from . import ama as ama_mod, ama_content, approvals, article_content, article_share, docx as docx_mod, creator_feed, creators as creators_mod, calendar, events as events_mod, giveaways as giveaways_mod, intake as intake_mod, facts as facts_mod, llm, ready, rules, sources, store as store_mod, telegram, voice, writer, xflux as xflux_mod
 from .calendar import SAST
 
 LOG_PREFIX = "[pixin-night] "
@@ -78,6 +78,7 @@ class Engine:
         self.feed_day = None
         self.facts = None
         self.approvals = approvals.Approvals(store, door, day_fn=lambda: calendar.day_str(calendar.now_sast(clock())), log=log, facts_for=self._facts_for)
+        self.approvals.on_giveaway = self.giveaway_now
         self.intake = intake_mod.Intake(store, bot, log=log, now_fn=lambda: clock().timestamp(), on_transcript=self.on_transcript, on_article=self.on_article, on_change=self.write_ama_file, on_share=self.share_now,
                                     day_fn=lambda: calendar.day_str(calendar.now_sast(clock())))
 
@@ -699,7 +700,7 @@ class Engine:
 
     def make_post(self, day, slot, spec, kind="post", needs_tag=True):
         audience = spec.get("audience", "advanced")                                  # the "mid to advanced" rule is only for what Pixin picks himself
-        draft = writer.make(slot, spec["instruction"], spec["facts"], needs_tag=needs_tag, log=log, audience=audience,
+        draft = writer.make(slot, spec["instruction"], spec["facts"], needs_tag=needs_tag, log=log, audience=audience, tags=tuple(spec.get("tags") or ()),
                             basic_terms=self.store.too_basic_terms() if audience == "advanced" else None)
         payload = {"facts": spec["facts"][:3500]}
         if spec.get("note"):
@@ -800,15 +801,84 @@ class Engine:
         self.giveaway(day)
 
     def giveaway(self, day):
-        g = self.store.get("giveaway_date")
+        """The monthly X giveaway: the reminder (a week ahead, or when the date is set later), the announcement post once the prize is known, the winner post once the owner
+        has told Pixin the winner. The owner spins the wheel; Pixin never picks. See giveaways.py."""
         today = datetime.date.fromisoformat(day)
+        giveaways_mod.sync_meta(self.store)
+        g = giveaways_mod.current(self.store, today)
         if g:
-            d = datetime.date.fromisoformat(g)
-            if (d - today).days == 7 and not self.store.one("SELECT id FROM items WHERE day = ? AND kind = 'giveaway'", (day,)):
-                self.store.add_item(day, "giveaway", "giveaway", "X", "giveaway reminder " + g, "The monthly X giveaway is a week away (%s). Please get the prize details ready." % g)
+            days = (giveaways_mod.day_of(g) - today).days
+            if 0 <= days <= giveaways_mod.REMIND_DAYS and not g["reminded"]:
+                self.store.set_giveaway(g["n"], reminded=1)
+                when = "a week away" if days == 7 else ("today" if days == 0 else "%d days away" % days)
+                if g["prize"]:
+                    todo = "The prize is saved (%s): I am drafting the giveaway post for your yes." % g["prize"][:120]
+                else:
+                    todo = ("Please get the prize details ready and send them in Telegram: giveaway prize: <the prize, usually an NFT>   giveaway runnerups: <the runner-up prizes>   "
+                            "(optional: giveaway ends YYYY-MM-DD). When the prize is here I draft the giveaway post for your yes.")
+                self.store.add_item(day, "giveaway", "giveaway", "X", "giveaway reminder " + g["date"], "The monthly X giveaway is %s (%s). %s" % (when, g["date"], todo))
+            self.giveaway_posts(day, g, today)
             return
         if today.day <= 3 and not self.store.one("SELECT id FROM items WHERE kind = 'question' AND topic = 'giveaway date' AND day >= ?", ((today - datetime.timedelta(days=25)).isoformat(),)):
             self.store.add_item(day, "giveaway", "question", "—", "giveaway date", "When is this month's X giveaway? Reply: giveaway YYYY-MM-DD. I will remind you a week ahead.")
+
+    def giveaway_posts(self, day, g, today):
+        """The night's automatic drafts (each once per giveaway; a rejected or dropped one is only remade on the owner's command)."""
+        days = (giveaways_mod.day_of(g) - today).days
+        for which, wanted in (("post", bool(g["prize"]) and 0 <= days <= giveaways_mod.REMIND_DAYS),
+                              ("winner", bool(g["prize"]) and any(p == 1 for p, _ in giveaways_mod.winners_of(self.store, g)))):
+            if wanted and not self.store.one("SELECT id FROM items WHERE slot = ?", ("giveaway_%s_%d" % (which, g["n"]),)):
+                try:
+                    self.make_giveaway_item(day, g, which)
+                except llm.LLMUnavailable as err:
+                    log("giveaway %s: no model could write it tonight (%s); tried again tomorrow night" % (which, str(err)[:100]))
+
+    def make_giveaway_item(self, day, g, which):
+        """Writes and checks the giveaway post (which = 'post') or the winner post ('winner'). -> the item id, or None when it failed the checks twice (a one-line note is on the list)."""
+        slot = "giveaway_%s_%d" % (which, g["n"])
+        spec = giveaways_mod.post_spec(g) if which == "post" else giveaways_mod.winner_spec(g, giveaways_mod.winners_of(self.store, g))
+        try:
+            item, _ = self.make_post(day, slot, spec)
+            return item
+        except writer.Dropped as err:
+            self.drop(day, slot, spec["topic"], err)
+            return None
+
+    def giveaway_now(self, which):
+        """Telegram 'giveaway post' / 'giveaway winners': the draft right now, numbered so 'yes N' works at once. -> the reply text"""
+        day = self.store.get("list_day") or calendar.day_str(calendar.now_sast(clock()))
+        today = datetime.date.fromisoformat(calendar.day_str(calendar.now_sast(clock())))
+        giveaways_mod.sync_meta(self.store)
+        g = giveaways_mod.current(self.store, today)
+        if not g:
+            return "I do not know the giveaway date yet. Tell me first: giveaway 2026-12-12"
+        if not g["prize"]:
+            return "I need the prize first: giveaway prize: <the prize>"
+        if which == "winners":
+            which = "winner"
+            if not any(p == 1 for p, _ in giveaways_mod.winners_of(self.store, g)):
+                return "Tell me the winner first: winner @handle  (and runner-ups: runnerup @handle)"
+        slot = "giveaway_%s_%d" % (which, g["n"])
+        if self.store.one("SELECT id FROM items WHERE slot = ? AND status IN ('approved', 'posted')", (slot,)):
+            return "That post is already approved (see 'Ready to post'). I do not make a second one."
+        self.store.exec("DELETE FROM items WHERE slot = ? AND status IN ('pending', 'dropped', 'rejected', 'answered')", (slot,))
+        if self.bot:
+            try:
+                self.bot.send("Drafting the giveaway %s now (about a minute)..." % ("post" if which == "post" else "winner post"))
+            except telegram.TelegramError:
+                pass
+        self.store.put("list_day", day)
+        try:
+            iid = self.make_giveaway_item(day, g, which)
+        except llm.LLMUnavailable as err:
+            return "No model could write it right now (%s). Try again in a few minutes." % str(err)[:100]
+        if iid is None:
+            return "\n".join(i["text"] for i in self.store.items_for(day) if i["slot"] == slot and i["status"] == "dropped") or "Nothing was made."
+        n = self.store.append_numbers(day, [iid])[iid]
+        it = self.store.item(iid)
+        it["number"] = n
+        self.write_ready()
+        return approvals.render_item(it) + "\n\nReply: yes %d (approve; it goes to 'Ready to post')." % n
 
     def step_queue_files(self, day):
         write_queue_file(self.store, day)
