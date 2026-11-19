@@ -192,3 +192,9 @@ Voice guide: xflux's timeline by handle is empty for @pixelsdojo, so the study u
 2a AMA detection + daily reminder + transcript intake (Telegram .txt file, or several messages "transcript: ..." then "transcript done"; a .docx works too). Channel: @pixels_xyz, id UCGWT4IEdvQNO8ttikHiuJLA.
 2b the X thread + wiki draft from a pasted transcript. 2c article intake (text/.docx) -> Google-friendly wiki draft + preview link + X share post. 2d pictures: a minimal image upload endpoint on the wiki door (the site) and an `img` block.
 Method D (Gemini video) is parked: the code stays, off by default.
+
+## Community requests round-up (decided 19 Nov, built release 6)
+- Source: the hub's own public read-only endpoint (api.community.pixels.xyz/v1/feature-requests?view=hot|progress|funded&status=open), no login/key. robots.txt first, 1.5 s between requests, 3 data requests, ONLY on round-up Saturdays (none on other days), counted before each request (cap 3 a day). Never author names (also not inside bounty/stage objects).
+- Saturday rotation (counted from 28 Nov 2026): beginner tip every other Saturday; of the other Saturdays the round-up every second one (first: 5 Dec 2026), hints in between; `PIXIN_COMMUNITY_EVERY=1` = every free Saturday.
+- Featured: top 3 by votes (not featured in the last two round-ups) + up to 2 new this week + what moved to in progress / funded since the last round-up. The first round-up has no baseline: "in progress / funded right now", never "moved". Explained with game data only when the game lookup has something; wording is always "players are asking for", never promises, no PIXEL amounts, no rumours.
+- Link: the evergreen page pixelsdojo.xyz/community-requests (updated only after Lizzy approves; "Player suggestions, not a roadmap"). X thread: 4-6 tweets, 1-2 hashtags in the first tweet only; Facebook 3-5 hashtags; two items in the 04:30 list; approving either updates the page first.

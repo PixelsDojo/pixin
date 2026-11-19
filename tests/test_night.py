@@ -168,7 +168,7 @@ class CalendarTests(Env):
         # the weekly Beginner tip: every other Saturday it takes the place of the hints / board round-up (ISO weeks 48, 50 ...); the other Saturdays keep the round-up
         self.assertEqual([s["slot"] for s in calendar.slots_for("2026-11-21")], ["daily", "hints_or_board"])             # ISO week 47
         self.assertEqual([s["slot"] for s in calendar.slots_for("2026-11-28")], ["daily", "beginner_tip"])              # ISO week 48
-        self.assertEqual([s["slot"] for s in calendar.slots_for("2026-12-05")], ["daily", "hints_or_board"])
+        self.assertEqual([s["slot"] for s in calendar.slots_for("2026-12-05")], ["daily", "community_roundup"])          # the first community requests round-up (P3a-2)
         self.assertEqual([s["slot"] for s in calendar.slots_for("2026-12-12")], ["daily", "beginner_tip"])
         self.assertNotIn("beginner_tip", [s["slot"] for d in range(16, 22) for s in calendar.slots_for("2026-11-%d" % d)])   # never on another day
         old = calendar.BEGINNER_EVERY_WEEKS

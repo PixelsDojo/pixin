@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 
-from . import ama as ama_mod, ama_content, approvals, article_content, article_share, docx as docx_mod, creator_feed, creators as creators_mod, calendar, events as events_mod, giveaways as giveaways_mod, intake as intake_mod, facts as facts_mod, llm, ready, rules, sources, store as store_mod, telegram, voice, writer, xflux as xflux_mod
+from . import ama as ama_mod, ama_content, approvals, article_content, article_share, docx as docx_mod, creator_feed, creators as creators_mod, calendar, community_roundup, events as events_mod, giveaways as giveaways_mod, intake as intake_mod, facts as facts_mod, llm, ready, rules, sources, store as store_mod, telegram, voice, writer, xflux as xflux_mod
 from .calendar import SAST
 
 LOG_PREFIX = "[pixin-night] "
@@ -737,6 +737,16 @@ class Engine:
     def step_slots(self, day):
         for s in calendar.slots_for(day):
             slot = s["slot"]
+            if slot == "community_roundup":
+                if self.store.one("SELECT id FROM items WHERE day = ? AND slot IN ('community_x', 'community_fb', 'hints_or_board')", (day,)):
+                    continue                                                    # already made (a restart in the middle of the night): the hub is never asked twice
+                if self.store.one("SELECT id FROM items WHERE day = ? AND slot = 'community_roundup'", (day,)):
+                    made = False                                                # a note already says the hub was not usable tonight: straight to the hints post
+                else:
+                    made = self.community_roundup(day)
+                if made:
+                    continue
+                slot = "hints_or_board"                                         # the hub could not be read or had too little: the normal hints post runs instead
             if self.store.one("SELECT id FROM items WHERE day = ? AND slot = ?", (day, slot)):
                 continue
             try:
@@ -775,6 +785,44 @@ class Engine:
             except Exception as err:
                 log("slot %s failed: %s %s" % (slot, type(err).__name__, str(err)[:160]))
                 raise
+
+    def community_roundup(self, day):
+        """The community requests round-up for a round-up Saturday: an X thread and a Facebook post (two list items), with the snapshot for the site page kept in their payload.
+        -> True when at least one of them was made; False when the hints post should run instead (a one-line 'dropped' note says why). See community_roundup.py."""
+        slot_x, slot_fb = "community_x", "community_fb"
+        topic = "community round-up " + day
+
+        def fallback(reason):
+            log("community round-up: %s; the hints post runs instead" % reason)
+            self.drop(day, "community_roundup", topic, reason)
+            return False
+        try:
+            data = community_roundup.fetch(self.store, day, log=log)
+        except Exception as err:                                                # whatever goes wrong with the hub must never stop the night
+            return fallback("the community hub could not be read (%s: %s)" % (type(err).__name__, str(err)[:80]))
+        if data.get("error"):
+            return fallback(data["error"])
+        self.store.put("community_api_last", day)
+        sel = community_roundup.select(self.store, data, day, now=clock())
+        if len(sel["top_thread"]) < community_roundup.MIN_TOP:
+            return fallback("only %d usable requests to feature (need %d; %d of %d were left out by the content rules or already featured)" % (
+                len(sel["top_thread"]), community_roundup.MIN_TOP, sel["excluded"], sel["open_total"]))
+        facts = community_roundup.facts_text(sel, self.door, day, log)
+        payload = {"facts": facts, "snapshot": community_roundup.page_snapshot(sel, day), "next_state": sel["next_state"], "featured": sel["featured_ids"], "as_of": day}
+        ids = []
+        for slot, kind, platform, make, what in ((slot_x, "thread", "X", community_roundup.make_thread, "thread"), (slot_fb, "post", "Facebook", community_roundup.make_facebook, "facebook post")):
+            try:
+                draft = make(facts, log)
+            except (writer.Dropped, writer.TooBasic) as err:
+                self.drop(day, slot, "community %s %s" % (what, day), "%s: %s" % (platform, err))
+                continue
+            except llm.LLMUnavailable as err:
+                self.drop(day, slot, "community %s %s" % (what, day), "%s: no model could write it (%s)" % (platform, str(err)[:100]))
+                continue
+            flags = list(draft["flags"]) + (["no 'moved' wording: this is the first round-up, there is no earlier snapshot"] if not sel["baseline"] else []) + [n for n in sel["notes"]]
+            ids.append(self.store.add_item(day, slot, kind, platform, "community %s %s" % (what, day), draft["text"], link=community_roundup.PAGE_URL, writer=draft["writer"],
+                                           checker=draft["checker"], flags=flags, payload=payload))
+        return bool(ids)
 
     def step_extras(self, day):
         n = 0

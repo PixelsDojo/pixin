@@ -32,22 +32,45 @@ def day_str(d):
 
 
 BEGINNER_EVERY_WEEKS = int(os.environ.get("PIXIN_BEGINNER_TIP_EVERY_WEEKS", "2") or 2)         # 1 = every Saturday, 2 = every other Saturday
+COMMUNITY_EVERY = int(os.environ.get("PIXIN_COMMUNITY_EVERY", "2") or 2)                       # of the Saturdays that are NOT beginner-tip Saturdays: 1 = every one is a community round-up, 2 = every other one (hints in between)
+ANCHOR = datetime.date(2026, 11, 28)                                                           # the first beginner-tip Saturday; every count of Saturdays starts here (an ISO week number breaks at the 53-week year 2026)
+COMMUNITY_PAGE = "https://www.pixelsdojo.xyz/community-requests"
+
+
+def saturday_index(date):
+    """Whole weeks since the anchor Saturday (negative before it)."""
+    return (date - ANCHOR).days // 7
 
 
 def beginner_week(date):
-    """Is this Saturday a beginner-tip Saturday? (every BEGINNER_EVERY_WEEKS weeks, by ISO week number)"""
-    return date.weekday() == 5 and date.isocalendar()[1] % max(1, BEGINNER_EVERY_WEEKS) == 0
+    """Is this Saturday a beginner-tip Saturday? (every BEGINNER_EVERY_WEEKS weeks, counted from the anchor 28 Nov 2026)"""
+    return date.weekday() == 5 and saturday_index(date) % max(1, BEGINNER_EVERY_WEEKS) == 0
+
+
+def community_saturday(date):
+    """Is this Saturday a community requests round-up? Of the Saturdays that are not beginner-tip Saturdays, every COMMUNITY_EVERY-th one, starting with the first (5 Dec 2026).
+    Never before the anchor, and never on another day: the community hub is not called on any other day."""
+    if isinstance(date, str):
+        date = datetime.date.fromisoformat(date)
+    w = saturday_index(date)
+    if date.weekday() != 5 or w < 0 or beginner_week(date):
+        return False
+    free = w - (w // max(1, BEGINNER_EVERY_WEEKS) + 1)                  # how many non-beginner Saturdays came before this one
+    return free % max(1, COMMUNITY_EVERY) == 0
 
 
 def slots_for(date):
     """The two regular slots of a day. date: a datetime.date or a 'YYYY-MM-DD' string. On a beginner-tip Saturday the themed slot is the Beginner tip
-    (instead of the hints / community board round-up); everything else is for mid to advanced players."""
+    (instead of the hints / community board round-up); on a community round-up Saturday it is the community requests round-up (instead of the hints); everything else is
+    for mid to advanced players."""
     if isinstance(date, str):
         date = datetime.date.fromisoformat(date)
     wd = date.weekday()
     name, label, link = THEMED[wd]
     if beginner_week(date):
         name, label, link = "beginner_tip", "Beginner tip (for players who are new; instead of the hints round-up)", None
+    elif community_saturday(date):
+        name, label, link = "community_roundup", "Community requests round-up (what players ask for most; instead of the hints post this Saturday)", COMMUNITY_PAGE
     return [
         {"slot": "daily", "label": "Daily Pixels post (tip or news)", "link": None, "weekday": DAYS[wd]},
         {"slot": name, "label": label, "link": link, "weekday": DAYS[wd]},

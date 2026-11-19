@@ -585,6 +585,18 @@ AD_PAGE=$(curl -s -m 30 -D "$WORK/ad-headers.txt" "$SB/pages/gate-video-page")
 check "ads are off while AADS_UNIT_ID is empty: no ad on a wiki page, no A-Ads host in the CSP, no /ads.txt" "$(! echo "$AD_PAGE" | grep -qi 'a-ads' && ! grep -i '^content-security-policy' "$WORK/ad-headers.txt" | grep -qi 'a-ads' && [ "$(curl -s -o /dev/null -w '%{http_code}' $SB/ads.txt)" = 404 ] && echo yes || echo no)"
 check "the article form is admin-only (a visitor's multipart POST is refused)" "$(c=$(curl -s -o /dev/null -w '%{http_code}' -F 'text=hello' -F 'pictures=@/etc/hostname;type=image/png' $SB/admin/pixin/article); { [ "$c" = 302 ] || [ "$c" = 403 ] || [ "$c" = 401 ]; } && echo yes || echo no)"
 check "the Pixin tab's other boxes are admin-only too (visitor GET /admin/pixin and POST voice, creators, note are refused) and the door takes the page's small facts (creators, open questions) but only for known keys" "$(c1=$(curl -s -o /dev/null -w '%{http_code}' $SB/admin/pixin); c2=$(curl -s -o /dev/null -w '%{http_code}' -X POST -d 'voice=hello hello hello hello' $SB/admin/pixin/voice); c3=$(curl -s -o /dev/null -w '%{http_code}' -X POST -d 'creators=a' $SB/admin/pixin/creators); c4=$(curl -s -o /dev/null -w '%{http_code}' -X POST -d 'q=1&answer=a' $SB/admin/pixin/note); ok=yes; for c in $c1 $c2 $c3 $c4; do { [ "$c" = 302 ] || [ "$c" = 403 ] || [ "$c" = 401 ]; } || ok=no; done; [ "$(code_of "$(door POST /inbox/state '{"key":"creators","value":["a"]}')")" = 200 ] && [ "$(code_of "$(door POST /inbox/state '{"key":"evil","value":[]}')")" = 400 ] || ok=no; echo $ok)"
+check "the community requests page: before any snapshot it is noindex; the door takes an approved snapshot (code-built fields only, an author name is dropped, a bad shape is 400), the page shows it with 'Player suggestions, not a roadmap', and the sitemap lists it" "$(
+    ok=yes
+    p0=$(curl -s -m 30 $SB/community-requests); echo "$p0" | grep -q 'content="noindex"' || ok=no
+    snap='{"key":"community_requests","value":[{"kind":"meta","as_of":"2026-12-05","open_total":131},{"kind":"request","section":"top","title":"Gate community request","votes":54,"comments":3,"date":"","authorUsername":"GateSecretAuthor"}]}'
+    [ "$(code_of "$(door POST /inbox/state "$snap")")" = 200 ] || ok=no
+    [ "$(code_of "$(door POST /inbox/state '{"key":"community_requests","value":[{"kind":"request","section":"nope","title":"x"}]}')")" = 400 ] || ok=no
+    p1=$(curl -s -m 30 $SB/community-requests)
+    echo "$p1" | grep -q 'Gate community request' && echo "$p1" | grep -q '54 votes' && echo "$p1" | grep -q 'Player suggestions, not a roadmap' || ok=no
+    echo "$p1" | grep -q 'GateSecretAuthor' && ok=no
+    echo "$p1" | grep -q 'content="noindex"' && ok=no
+    curl -s -m 30 $SB/sitemap.xml | grep -q '/community-requests' || ok=no
+    echo $ok)"
 check "an expired admin session sends a visitor to the login page with a way back (GET /admin -> 302 /login?redirect=%2Fadmin; the login page carries it), fetch calls get 401 JSON" "$(l=$(curl -s -o /dev/null -w '%{redirect_url}' -H 'Accept: text/html' -H 'Sec-Fetch-Mode: navigate' $SB/admin); j=$(curl -s -H 'Accept: application/json' $SB/admin/pages/1/edit); f=$(curl -s "$SB/login?redirect=%2Fadmin"); { echo "$l" | grep -q '/login?redirect=%2Fadmin$' && echo "$j" | grep -q '"login":"/login?redirect=' && echo "$f" | grep -q 'name="redirect" value="/admin"'; } && echo yes || echo no)"
 check "the page is still a draft after all attempts" "$(node_sql "SELECT status FROM pages WHERE slug = 'quokkamatrix-gate-guide'" | grep -q '\[{"status":"draft"}\]' && echo yes || echo no)"
 R=$(ask_pixin "GATE-LIST what did you write")
@@ -687,7 +699,7 @@ echo "-- a value that is not a job runs nothing"
 docker rm -f "$CTN" >/dev/null 2>&1
 start_container "${ALL_KEYS[@]}" "${RO_VARS[@]}" -e PIXIN_RUN_ONCE=format_disk
 wait_health >/dev/null
-check "an unknown PIXIN_RUN_ONCE value is explained in the log and nothing is run" "$(wait_log 'is not a job. Use one of: ama_check, ama_content, chain, community_test, coverage, creators_check, events_check, giveaway_check, night_now, probe, queue, ready_check, telegram_test, tracker, transcript_test, voice_check, voice_check_all, voice_guide, xflux_test' 120)"
+check "an unknown PIXIN_RUN_ONCE value is explained in the log and nothing is run" "$(wait_log 'is not a job. Use one of: ama_check, ama_content, chain, community_roundup_check, community_test, coverage, creators_check, events_check, giveaway_check, night_now, probe, queue, ready_check, telegram_test, tracker, transcript_test, voice_check, voice_check_all, voice_guide, xflux_test' 120)"
 check "...no START line for it" "$(docker logs $CTN 2>&1 | grep -c 'START format_disk' | grep -qx 0 && echo yes || echo no)"
 
 echo "== 18. a tokens-per-minute 429 on the primary model: Hermes falls back to the next model instead of failing the reply"

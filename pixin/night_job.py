@@ -237,6 +237,43 @@ def job_community_test(eng, day):
     return 0 if res["verdict"] == "yes" else 1
 
 
+def job_community_roundup_check(eng, day):
+    """A DRY RUN of the community requests round-up: asks the hub once for each view (robots.txt, then open / in progress / funded: 4 requests, 1.5 s apart; these count in today's
+    cap) and prints what the round-up WOULD feature and the facts the writer would get. Nothing is saved, written or posted; no model is called. Who wrote a request is never read."""
+    import datetime
+    from night import community_roundup as cr
+    out("community round-up dry run for %s (the real one runs on round-up Saturdays only; this run is forced)" % day)
+    data = cr.fetch(eng.store, day, log=out, force=True)
+    if data.get("error"):
+        out("COULD NOT READ THE HUB: %s" % data["error"])
+        return 1
+    for n in data.get("notes") or []:
+        out("note: %s" % n)
+    out("read: %d open requests; in progress view: %s; funded view: %s" % (len(data["hot"]), "%d" % len(data["progress"]) if data["progress"] is not None else "not readable",
+                                                                           "%d" % len(data["funded"]) if data["funded"] is not None else "not readable"))
+    sel = cr.select(eng.store, data, day)
+    out("left out by the content rules (@handle or link in the title, money talk, hype, rumours): %d" % sel["excluded"])
+    out("earlier snapshot: %s" % ("yes (so 'moved' can be said)" if sel["baseline"] else "none (this would be the first round-up: only 'in progress / funded right now', never 'moved')"))
+    out("WOULD FEATURE in the thread / Facebook post:")
+    for r in sel["top_thread"]:
+        out("  top: %d votes, %s comments | %s" % (r["upvoteCount"], r["commentCount"], r["title"][:90]))
+    for r in sel["new_thread"]:
+        out("  new this week: %d votes | %s" % (r["upvoteCount"], r["title"][:90]))
+    for view in ("progress", "funded"):
+        for r in sel[view + "_moved"]:
+            out("  moved to %s: %d votes | %s" % (view, r["upvoteCount"], r["title"][:90]))
+    out("WOULD PUT ON THE PAGE: top %d, new %d, in progress %d, funded %d" % (len(sel["top_page"]), len(sel["new_page"]), len(sel["progress_page"]), len(sel["funded_page"])))
+    for view in ("progress", "funded"):
+        for r in sel[view + "_page"][:3]:
+            out("  %s now: %d votes | %s" % (view, r["upvoteCount"], r["title"][:90]))
+    out("requests with a bounty now: %d (%d new since the last snapshot); no amounts are ever used" % (len(sel["bounty_now"]), sel["bounty_new"]))
+    out("--- the FACTS the writer would get (from the hub and the game data; no model was called):")
+    for line in cr.facts_text(sel, eng.door, day, out).splitlines():
+        out("  " + line)
+    out("enough to run the round-up: %s" % ("YES" if len(sel["top_thread"]) >= cr.MIN_TOP else "NO (fewer than %d usable requests: the hints post would run instead)" % cr.MIN_TOP))
+    return 0 if len(sel["top_thread"]) >= cr.MIN_TOP else 1
+
+
 def job_telegram_test(eng, day):
     if not eng.bot:
         out("Telegram is not set up: add PIXIN_TELEGRAM_BOT_TOKEN and PIXIN_TELEGRAM_CHAT_ID to this service.")
@@ -305,7 +342,7 @@ def job_ready_check(eng, day):
     return 0
 
 
-JOBS = {"community_test": job_community_test, "giveaway_check": job_giveaway_check, "events_check": job_events_check, "creators_check": job_creators_check, "ama_content": job_ama_content, "ama_check": job_ama_check, "ready_check": job_ready_check, "night_now": job_night_now, "xflux_test": job_xflux_test, "tracker": job_tracker, "queue": job_queue, "voice_guide": job_voice_guide, "telegram_test": job_telegram_test}
+JOBS = {"community_roundup_check": job_community_roundup_check, "community_test": job_community_test, "giveaway_check": job_giveaway_check, "events_check": job_events_check, "creators_check": job_creators_check, "ama_content": job_ama_content, "ama_check": job_ama_check, "ready_check": job_ready_check, "night_now": job_night_now, "xflux_test": job_xflux_test, "tracker": job_tracker, "queue": job_queue, "voice_guide": job_voice_guide, "telegram_test": job_telegram_test}
 
 
 def main(argv=None):

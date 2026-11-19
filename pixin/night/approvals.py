@@ -5,7 +5,7 @@ import datetime
 import os
 import re
 
-from . import calendar, giveaways, ready, rules, telegram, writer
+from . import calendar, community_roundup, giveaways, ready, rules, telegram, writer
 
 KIND = {"post": "Post", "news": "News post", "wiki_article": "Wiki article + share", "alert": "Alert", "voice_guide": "Voice guide", "question": "Question for you",
         "thread": "Thread", "giveaway": "Giveaway reminder", "dropped": "Dropped"}
@@ -153,6 +153,10 @@ class Approvals:
         if it["kind"] == "question":
             return "%d is a question for you, not something to approve. Answer with: note %d: <your input>" % (n, n), False
         extra = ""
+        if it["slot"] in ("community_x", "community_fb"):                      # the thread / Facebook post link to the site page: it is updated FIRST, or nothing is approved
+            extra = self._publish_community(it)
+            if extra.startswith("The community page"):
+                return "%d NOT approved yet: %s" % (n, extra), False
         if it["kind"] == "wiki_article":
             extra = self._create_wiki_draft(it)
             if extra.startswith("The wiki"):
@@ -169,6 +173,20 @@ class Approvals:
         if it["kind"] in ("alert", "giveaway", "voice_guide"):
             return "%d approved.%s" % (n, (" " + extra) if extra else ""), False
         return ("%d approved. %s" % (n, extra) if extra else ""), True
+
+    def _publish_community(self, it):
+        """Approving a community round-up item: push the approved snapshot to the site's /community-requests page through the wiki door (replaces the page's list), then keep the
+        snapshot and the featured ids for next time. Approving the second item pushes the same snapshot again (harmless). -> a line for the reply."""
+        payload = it.get("payload") or {}
+        snap = payload.get("snapshot")
+        if not snap or not self.door:
+            return "The community page cannot be updated (the snapshot is missing or the wiki door is not available), so nothing was approved."
+        try:
+            self.door.publish_state(community_roundup.STATE_KEY, snap)
+        except Exception as err:
+            return "The community page was refused or unreachable (nothing was approved, try again): %s" % str(err)[:120]
+        community_roundup.commit(self.store, payload)
+        return "The community requests page is updated: %s" % community_roundup.PAGE_URL
 
     def posted(self, arg):
         """'posted 14 15' / 'posted all': the owner posted these. They leave the 'Ready to post' file and are logged in the ledger (date, platform, topic, link)."""

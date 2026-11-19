@@ -98,6 +98,21 @@ def night_reply(prompt):
                     "The Farming Festival starts on 20 Nov.\n---\nAll the AMAs: https://www.pixelsdojo.xyz/amas")
         if "TOOBASIC-ONLY" in prompt:
             return "TOO BASIC"
+        if "SLOT: community_thread" in prompt or "SLOT: community_fb" in prompt:
+            titles = re.findall(r'(?:request|new): "(.*?)" \| (\d+) votes', prompt)
+            mt = re.search(r"Open requests on the hub: (\d+)", prompt)
+            total = mt.group(1) if mt else "0"
+            if "SLOT: community_fb" in prompt:
+                body = "".join("%s has %s votes on the hub. " % (t, v) for t, v in titles)
+                return ("Friendly check-in from Pixels Dojo 🐰 The community hub has %s open requests right now, and these are player suggestions, not plans from the team.\n\n%s"
+                        "Players are sharing what they would like to see, and voting on the ideas they like most. It is a nice way to see what the community cares about.\n\n"
+                        "You can see the full list on our page and the hub has the live numbers.\n\n#Pixels #PixelsDojo #Community https://www.pixelsdojo.xyz/community-requests" % (total, body))
+            tags1 = "" if "COMMNOTAG" in prompt else " #Pixels"
+            tweets = ["What the Pixels community asks for most 🐰 %s open requests on the hub: player suggestions, not team plans.%s" % (total, tags1)]
+            for t, v in titles[:3]:
+                tweets.append('"%s": %s votes.%s' % (t, v, " #Community" if (len(tweets) == 2 and "COMMNOTAG" not in prompt) else ""))
+            tweets.append("The full list: https://www.pixelsdojo.xyz/community-requests")
+            return "\n---\n".join(tweets)
         if "SLOT: giveaway_post" in prompt:
             if "GIVEAWAYBAD" in prompt and "FIX THESE PROBLEMS" not in prompt:
                 return "Don't miss out! PIXEL will pump, buy now"
