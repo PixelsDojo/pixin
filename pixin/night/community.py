@@ -18,6 +18,10 @@ import urllib.robotparser
 from html.parser import HTMLParser
 
 BASE = os.environ.get("PIXIN_COMMUNITY_URL", "https://community.pixels.xyz").rstrip("/")
+API_BASE = os.environ.get("PIXIN_COMMUNITY_API", "https://api.community.pixels.xyz").rstrip("/")
+API_PATH = "/v1/feature-requests?view=hot&status=open"                                   # the call the community page itself makes for every visitor (no login, no key)
+KEEP = ("id", "title", "category", "status", "upvoteCount", "commentCount", "createdAt", "updatedAt")      # the ONLY fields ever read from a request
+IDENTITY = re.compile(r"author|user|owner|creator|email|wallet|address|account|profile|handle", re.I)        # who wrote it: never read, never shown, never stored
 UA = "Mozilla/5.0 (compatible; PixinBot/1.0; +https://www.pixelsdojo.xyz)"            # honest: the site's owners can see who reads their pages
 BOT_NAME = "PixinBot"
 TIMEOUT = 25
@@ -267,3 +271,94 @@ def probe(base=None, say=print, opener=None, sleep=time.sleep, max_requests=None
         return {"verdict": "yes", "why": "%d request-like titles could be read from the public pages" % len(items), "items": items, "boards": [u for u, _ in boards]}
     why = "the pages answer, but no request titles could be read" + (" (JavaScript-rendered shell)" if empty_shell else "") + (" (no board link found on the home page)" if not boards else "")
     return {"verdict": "partial", "why": why, "items": items, "boards": [u for u, _ in boards]}
+
+
+def sanitize(rec):
+    """One request from the API -> only the KEEP fields (anything about who wrote it is dropped here, before anything else can see it). -> dict or None."""
+    if not isinstance(rec, dict) or not isinstance(rec.get("title"), str):
+        return None
+    out = {k: rec.get(k) for k in KEEP if k in rec}
+    for k in ("upvoteCount", "commentCount"):
+        out[k] = int(out[k]) if isinstance(out.get(k), (int, float)) and not isinstance(out.get(k), bool) else None
+    return out
+
+
+def probe_api(base=None, say=print, opener=None, sleep=time.sleep, pause=None, budget=None, today=None):
+    """The public read-only data endpoint behind the community page: ONE GET of /v1/feature-requests?view=hot&status=open, after robots.txt on the API host.
+    -> {"verdict": "yes"|"partial"|"no", "why", "count", "requests_used", "final": True when the site said no (robots.txt, a wall) and the page test should not be tried}.
+    Nothing is stored; who wrote a request is never read."""
+    import datetime
+    base = (base or API_BASE).rstrip("/")
+    budget = budget or MAX_REQUESTS
+    gap = PAUSE if pause is None else pause
+    used, called = [0], [False]
+
+    def fetch(url):
+        if used[0] >= budget:
+            return None
+        if used[0]:
+            sleep(gap)
+        used[0] += 1
+        pg = get(url, opener)
+        say("  GET %s -> %s (%d bytes, %s)%s" % (url, pg.status or "no answer", len(pg.body), pg.headers.get("content-type", "?"), (" " + pg.error) if pg.error else ""))
+        return pg
+
+    def done(verdict, why, count=0, final=False):
+        return {"verdict": verdict, "why": why, "count": count, "requests_used": used[0], "final": final, "data_call": called[0]}
+    say("community API test: %s%s (User-Agent: %s; robots.txt first, then ONE data request; nothing is stored but the verdict; who wrote a request is never read or shown)" % (base, API_PATH, UA))
+    rp = urllib.robotparser.RobotFileParser()
+    rob = fetch(base + "/robots.txt")
+    if rob and rob.status == 200 and rob.body.lstrip()[:1] not in ("{", "[", "<"):
+        rp.parse(rob.body.splitlines())
+        say("  robots.txt: %s" % (" | ".join(l.strip() for l in rob.body.splitlines() if l.strip().lower().startswith(("disallow", "user-agent", "allow", "crawl-delay")))[:300] or "no rules"))
+    else:
+        rp.parse([])
+        say("  robots.txt: none usable (status %s): nothing is disallowed" % (rob.status if rob else "?"))
+    if not (rp.can_fetch(BOT_NAME, base + API_PATH) and rp.can_fetch("*", base + API_PATH)):
+        say("  robots.txt does NOT allow this path: stopping (Pixin respects it)")
+        return done("no", "robots.txt forbids reading the API", final=True)
+    called[0] = True
+    pg = fetch(base + API_PATH)
+    if not pg or pg.status == 0:
+        return done("no", "the API did not answer (%s)" % (pg.error if pg else "no request made"))
+    wall = challenge_of(pg)
+    if wall:
+        say("  BLOCKED: %s" % wall)
+        return done("no", wall, final=pg.status in (401, 403, 429))
+    if pg.status != 200:
+        return done("no", "the API answered HTTP %s" % pg.status)
+    try:
+        data = json.loads(pg.body)
+    except ValueError:
+        return done("partial", "the answer is not JSON (%s)" % pg.headers.get("content-type", "?"))
+    raw = data.get("requests") if isinstance(data, dict) else None
+    if not isinstance(raw, list):
+        return done("partial", "JSON, but not the expected {\"requests\": [...]} shape (top level: %s)" % (", ".join(list(data)[:6]) if isinstance(data, dict) else type(data).__name__))
+    names = sorted({k for r in raw if isinstance(r, dict) for k in r})
+    shown = [k for k in names if not IDENTITY.search(k)]
+    hidden = len(names) - len(shown)
+    say("  JSON: %d requests. Fields: %s%s" % (len(raw), ", ".join(shown), ("  (+%d field(s) about who wrote it: ignored, never read or shown)" % hidden) if hidden else ""))
+    recs = [r for r in (sanitize(x) for x in raw) if r]
+    voted = [r for r in recs if r["upvoteCount"] is not None]
+    if len(voted) < 3:
+        return done("partial", "JSON requests were found, but fewer than 3 have a title and a vote count", len(recs))
+    now = today or datetime.datetime.now(datetime.timezone.utc)
+    week = 0
+    for r in recs:
+        try:
+            when = datetime.datetime.fromisoformat(str(r.get("createdAt")).replace("Z", "+00:00"))
+            week += 1 if when.tzinfo and now - when <= datetime.timedelta(days=7) else 0
+        except ValueError:
+            pass
+    cats = {}
+    for r in recs:
+        cats[(r.get("category") or "none")[:30]] = cats.get((r.get("category") or "none")[:30], 0) + 1
+    stat = {}
+    for r in recs:
+        stat[r.get("status") or "?"] = stat.get(r.get("status") or "?", 0) + 1
+    say("  status: %s | new in the last 7 days: %d | total votes: %d | comments: %d" % (", ".join("%s %d" % kv for kv in sorted(stat.items())), week, sum(r["upvoteCount"] for r in voted), sum(r["commentCount"] or 0 for r in recs)))
+    say("  categories: %s" % ", ".join("%s %d" % kv for kv in sorted(cats.items(), key=lambda kv: -kv[1])[:6]))
+    say("  top 10 by votes:")
+    for i, r in enumerate(sorted(voted, key=lambda r: -r["upvoteCount"])[:10], 1):
+        say("    %d. %d votes, %s comments | %s [%s] (%s)" % (i, r["upvoteCount"], r["commentCount"] if r["commentCount"] is not None else "?", r["title"][:90], (r.get("category") or "-")[:24], str(r.get("createdAt") or "")[:10]))
+    return done("yes", "%d open requests could be read from the public data endpoint (one request)" % len(recs), len(recs))

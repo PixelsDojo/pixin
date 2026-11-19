@@ -213,16 +213,27 @@ def job_giveaway_check(eng, day):
 
 
 def job_community_test(eng, day):
-    """Can Pixin READ the community.pixels.xyz request boards from this server (there is no API)? Fetches a few public pages politely (own User-Agent, robots.txt obeyed,
-    at most 8 requests, 1.5 s apart) and reports what it saw. Saves only the verdict. The Saturday round-up is built only after a 'yes' here."""
+    """Can Pixin READ the community.pixels.xyz request boards from this server? 1) the public data endpoint behind the page (robots.txt on the API host, then ONE data request);
+    2) only if that is not possible and the site did not say no: the page itself. At most 8 requests in all, 1.5 s apart, robots.txt obeyed. Saves only the verdict.
+    Who wrote a request is never read or shown. The Saturday round-up is built only after a 'yes' here."""
     from night import community
-    res = community.probe(say=out)
-    eng.store.put("community_read", "%s %s" % (res["verdict"], day))
-    out("VERDICT: %s: %s" % (res["verdict"].upper(), res["why"]))
-    if res["verdict"] == "yes":
-        out("Next: the Saturday 'community board requests' round-up can be built (it reads these pages once a week, politely).")
+    api = community.probe_api(say=out)
+    res = api
+    if api["verdict"] != "yes" and not api["final"]:
+        out("the data endpoint did not give the requests (%s): trying the page itself with the requests that are left" % api["why"])
+        res = community.probe(say=out, max_requests=max(2, community.MAX_REQUESTS - api["requests_used"]))
+        res["source"] = "page"
+        res["count"] = len(res.get("items") or [])
     else:
-        out("Next: the round-up is NOT built. Options: Lizzy pastes the requests (a box in /admin), or the community team shares an export/feed.")
+        res["source"] = "api"
+    if api.get("data_call"):
+        eng.store.put("community_api_last", day)                       # the weekly allowance: the round-up makes at most one API call a week
+    eng.store.put("community_read", "%s %s %s%s" % (res["verdict"], res.get("source", "page"), day, (" n=%d" % res["count"]) if res.get("count") else ""))
+    out("VERDICT: %s (%s): %s" % (res["verdict"].upper(), res.get("source", "page"), res["why"]))
+    if res["verdict"] == "yes":
+        out("Next: the Saturday 'community board requests' round-up can be built (one API call a week).")
+    else:
+        out("Next: the round-up is NOT built. Option: a 'Community requests' paste box in /admin, or the community team shares an export/feed.")
     return 0 if res["verdict"] == "yes" else 1
 
 
