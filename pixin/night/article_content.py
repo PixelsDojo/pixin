@@ -97,38 +97,50 @@ def strip_markers(blocks):
     return out, pos, caps
 
 
-def place_images(blocks, images, model_pos=None, model_caps=None):
-    """Puts the pictures into the article: -> (blocks with {"type": "img", "n", "caption"} blocks, {n: how}).
-    1. the owner's "where" (e.g. 'under: The new floating backpack') wins; 2. else the picture's LABEL (its file name) is matched to a heading, or a paragraph, with the same words:
-    directly under the heading / after the paragraph; 3. else where the model put it; 4. else just before the FAQ. The caption is what the owner wrote, else the label, else the model's."""
+def place_images(blocks, images, model_pos=None, model_caps=None, videos=()):
+    """Puts the pictures AND the YouTube videos into the article: -> (blocks with {"type": "img", "n", "caption"} and {"type": "youtube", "n", "id", "caption"} blocks, {how}).
+    The same rules for both: 1. the owner's "where" (e.g. 'under: The new floating backpack') wins; 2. else the LABEL is matched to a heading, or a paragraph, with the same words
+    (a picture's label is its cleaned file name, a video's is its caption): directly under the heading / after the paragraph (the FAQ is never used); 3. a picture the model placed
+    stays where the model put it; 4. else just before the FAQ. The caption is what the owner wrote, else the label (pictures), else the model's. `how` has int keys for pictures
+    and 'v1', 'v2' ... for videos."""
     model_pos, model_caps = model_pos or {}, model_caps or {}
     faq_i = next((i for i, b in enumerate(blocks) if b["type"] == "h2" and b["text"].strip().lower().startswith("faq")), len(blocks))
-    plan, how = [], {}
+    entries = []
     for n, img in enumerate(images, 1):
-        label = label_of(img.get("name") or img.get("file") or "")
-        where = (img.get("where") or "").strip()
-        m = WHERE_RE.match(where) if where else None
-        phrase = (m.group(2) if m else where).strip(" \"'")
+        entries.append({"kind": "img", "n": n, "key": n, "label": label_of(img.get("name") or img.get("file") or ""), "where": (img.get("where") or "").strip(),
+                        "caption": (img.get("caption") or "").strip(), "model": model_pos.get(n), "model_caption": model_caps.get(n, "")})
+    for n, vid in enumerate(videos, 1):
+        entries.append({"kind": "youtube", "n": n, "key": "v%d" % n, "id": vid.get("id"), "label": (vid.get("caption") or "").strip(), "where": (vid.get("where") or "").strip(),
+                        "caption": (vid.get("caption") or "").strip(), "model": None, "model_caption": ""})
+    plan, how = [], {}
+    for order, e in enumerate(entries):
+        m = WHERE_RE.match(e["where"]) if e["where"] else None
+        phrase = (m.group(2) if m else e["where"]).strip(" \"'")
         target, kind = None, ""
         if phrase:
             t = find_target(blocks, phrase)
             if t:
                 target, kind = t, "where"
-        if target is None and label:
-            t = find_target(blocks, label)
+        if target is None and e["label"]:
+            t = find_target(blocks, e["label"])
             if t:
                 target, kind = t, "label"
         if target is not None:
             index = target[0] + 1                                               # directly under the heading / after the paragraph
-        elif n in model_pos and model_pos[n] <= len(blocks):
-            index, kind = model_pos[n], "model"
+        elif e["model"] is not None and e["model"] <= len(blocks):
+            index, kind = e["model"], "model"
         else:
             index, kind = faq_i, "fallback"
-        caption = (img.get("caption") or "").strip() or label or model_caps.get(n, "")
-        plan.append((index, n, {"type": "img", "n": n, "caption": caption[:200]}))
-        how[n] = kind
+        if e["kind"] == "img":
+            blk = {"type": "img", "n": e["n"], "caption": (e["caption"] or (e["label"] if e["kind"] == "img" else "") or e["model_caption"])[:200]}
+        else:
+            blk = {"type": "youtube", "n": e["n"], "id": e["id"]}
+            if e["caption"]:
+                blk["caption"] = e["caption"][:200]
+        plan.append((index, order, blk))
+        how[e["key"]] = kind
     out = list(blocks)
-    for index, n, blk in sorted(plan, key=lambda p: (-p[0], -p[1])):             # from the back, so earlier indexes stay valid; same spot: picture 1 first
+    for index, order, blk in sorted(plan, key=lambda p: (-p[0], -p[1])):         # from the back, so earlier indexes stay valid; same spot: pictures first, in order
         out.insert(index, blk)
     return out, how
 
@@ -186,7 +198,7 @@ def missing_numbers(body, source):
     return sorted(n for n in rules._numbers(source) if n not in have and len(n) > 1)[:8]
 
 
-def make_article(title_hint, source, categories, related, log, blocks_from_text, max_rewrites=2, images=(), level=""):
+def make_article(title_hint, source, categories, related, log, blocks_from_text, max_rewrites=2, images=(), level="", videos=()):
     """-> {"article", "writer", "checker", "flags"}; raises writer.Dropped when it still fails after two rewrites."""
     picture_names = [i.get("name") or i.get("file") or "" for i in images]
     extra, last = pictures_note(picture_names), ""
@@ -215,7 +227,7 @@ def make_article(title_hint, source, categories, related, log, blocks_from_text,
             if miss:
                 flags.append("numbers from your text that are not in the article: %s" % ", ".join(miss))
             base = dict(article, blocks=list(blocks))
-            placed_blocks, how = place_images(blocks, list(images), model_pos, model_caps) if images else (list(blocks), {})
+            placed_blocks, how = place_images(blocks, list(images), model_pos, model_caps, list(videos)) if (images or videos) else (list(blocks), {})
             return {"article": dict(article, blocks=placed_blocks), "base": base, "model": {"pos": {str(k): v for k, v in model_pos.items()}, "caps": {str(k): v for k, v in model_caps.items()}},
                     "how": how, "writer": "%s/%s" % (res["provider"], res["model"]), "checker": checked["checker"], "flags": flags}
         last = "; ".join(probs)[:240]

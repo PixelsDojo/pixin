@@ -220,7 +220,9 @@ class Engine:
         if len(text) < 200:
             return "Article NOT received: there is too little text (%d characters)." % len(text)
         level = next((l for l in article_content.LEVELS if l.lower() == str(it.get("ref") or "").strip().lower()), "")            # the Level chosen on the site's form
-        aid = self.store.add_article(it.get("title") or "", text, [], level=level)
+        videos = [{"id": str(f.get("name") or ""), "where": (f.get("where") or "").strip(), "caption": (f.get("caption") or "").strip()}
+                  for f in files if f.get("mime") == "video/youtube" and re.fullmatch(r"[A-Za-z0-9_-]{11}", str(f.get("name") or ""))]          # only the 11-character video ID
+        aid = self.store.add_article(it.get("title") or "", text, [], level=level, videos=videos)
         folder = os.path.join(os.environ.get("PIXIN_DATA_DIR", os.path.join(os.environ.get("HERMES_HOME", "/opt/data"), "pixin")), "article-images", str(aid))
         images = []
         for n, f in enumerate([f for f in files if str(f.get("mime", "")).startswith("image/")], 1):
@@ -232,7 +234,8 @@ class Engine:
             images.append({"file": name, "name": f.get("name") or name, "mime": f.get("mime"), "where": (f.get("where") or "").strip(), "caption": (f.get("caption") or "").strip()})
         self.store.exec("UPDATE articles SET images = ? WHERE id = ?", (json.dumps(images), aid))
         words = len(text.split())
-        return ("Article received ✅ (%d words%s%s). I am editing it now: the draft link follows." % (words, (", level %s" % level) if level else "", (", %d picture%s stored" % (len(images), "" if len(images) == 1 else "s")) if images else "")
+        return ("Article received ✅ (%d words%s%s%s). I am editing it now: the draft link follows." % (words, (", level %s" % level) if level else "",
+                                                                                                       (", %d video%s" % (len(videos), "" if len(videos) == 1 else "s")) if videos else "", (", %d picture%s stored" % (len(images), "" if len(images) == 1 else "s")) if images else "")
                 + (" I place them in the draft." if images else ""))
 
     def next_list_day(self):
@@ -275,10 +278,11 @@ class Engine:
             if cached and art["rev"] > 0:
                 # "article redo N": the text stays as it was edited; only the pictures are placed again (with the current rules)
                 model = cached.get("model") or {}
-                blocks, how = article_content.place_images(cached["base"]["blocks"], images, {int(k): v for k, v in (model.get("pos") or {}).items()}, {int(k): v for k, v in (model.get("caps") or {}).items()})
+                blocks, how = article_content.place_images(cached["base"]["blocks"], images, {int(k): v for k, v in (model.get("pos") or {}).items()}, {int(k): v for k, v in (model.get("caps") or {}).items()},
+                                                           art.get("videos") or [])
                 made = {"article": dict(cached["base"], blocks=blocks), "how": how, "flags": list(cached.get("flags") or []), "writer": cached.get("writer", ""), "checker": cached.get("checker", "")}
             else:
-                made = article_content.make_article(art["title_hint"], art["source"], cats, related, log, blocks_from_text, images=images, level=art.get("level") or "")
+                made = article_content.make_article(art["title_hint"], art["source"], cats, related, log, blocks_from_text, images=images, level=art.get("level") or "", videos=art.get("videos") or [])
                 self.store.set_article_edited(art["id"], {"base": made["base"], "model": made["model"], "writer": made["writer"], "checker": made["checker"], "flags": made["flags"]})
         except (writer.Dropped, llm.LLMUnavailable) as err:
             return fail(str(err)) or True
@@ -300,6 +304,8 @@ class Engine:
             msg += "\nThe earlier draft stays in /admin: delete it there if you do not need it."
         if made["flags"]:
             msg += "\n⚠ " + "; ".join(made["flags"])
+        if art.get("videos") and made.get("how"):
+            msg += "\n" + self.video_summary(art["videos"], made["how"])
         if picture_note:
             msg += "\n" + picture_note
             if made.get("how"):
@@ -317,8 +323,16 @@ class Engine:
             parts.append("%d %s: %s" % (n, (img.get("name") or img.get("file") or "")[:30], words.get(how.get(n), "?")))
         return "Pictures: " + "; ".join(parts) + "."
 
+    def video_summary(self, videos, how):
+        """One line for Telegram: where each YouTube video went and why."""
+        words = {"where": "by your 'where'", "label": "by its caption", "fallback": "before the FAQ (no match)"}
+        return "Videos: " + "; ".join("%d %s: %s" % (n, (v.get("caption") or v["id"])[:30], words.get(how.get("v%d" % n), "?")) for n, v in enumerate(videos, 1)) + "."
+
     def place_pictures(self, art, article):
         """Uploads the owner's pictures to the site through the door and turns the picture markers into img blocks (in place). -> (how many placed, a line for Telegram)."""
+        for b in article["blocks"]:
+            if b["type"] == "youtube":
+                b.pop("n", None)                                                  # a video block is just {"type": "youtube", "id", "caption"}
         want = [b for b in article["blocks"] if b["type"] == "img"]
         if not want:
             return 0, ("%d picture(s) are stored but could not be placed." % len(art["images"])) if art["images"] else ""

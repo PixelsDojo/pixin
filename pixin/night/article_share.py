@@ -32,12 +32,12 @@ def facts_for(art, url):
 def thread_instruction(url):
     return ("Write an X THREAD of 4 to 6 tweets announcing this new wiki article for mid to advanced players. Tweet 1 is the hook: what the article helps them do, and that it is new on the "
             "Dojo wiki. The middle tweets give the most useful points from FACTS (one clear point per tweet). The LAST tweet invites them to read it and holds the one link: %s . Do NOT write "
-            "@handles (code adds @pixels_online). Only things in FACTS; every number exactly as in FACTS. Separate tweets with a line containing ---." % url)
+            "@handles (code adds @pixels_online). Only things in FACTS; every number exactly as in FACTS. Do not write any YouTube or other video link: the owner uploads her videos to X herself, the only link is the article. Separate tweets with a line containing ---." % url)
 
 
 def facebook_instruction(url):
     return ("Write a FACEBOOK post announcing this new wiki article: friendly and warm, 400 to 1,200 characters in short paragraphs. Say what players will learn, with the most useful concrete "
-            "points from FACTS. 3 to 5 hashtags near the end. The article address is %s ; it goes LAST (code puts it on the final line). Only things in FACTS; every number exactly as in FACTS." % url)
+            "points from FACTS. 3 to 5 hashtags near the end. The article address is %s ; it goes LAST (code puts it on the final line). Only things in FACTS; every number exactly as in FACTS. Do not write any YouTube or other video link: the only link is the article." % url)
 
 
 def audience_for(art):

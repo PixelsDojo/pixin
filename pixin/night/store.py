@@ -85,7 +85,7 @@ class Store:
         with _lock:
             con = self._con()
             con.executescript(SCHEMA)
-            for col in ("ALTER TABLE articles ADD COLUMN rev INTEGER NOT NULL DEFAULT 0", "ALTER TABLE articles ADD COLUMN edited TEXT", "ALTER TABLE articles ADD COLUMN level TEXT"):     # additive migrations
+            for col in ("ALTER TABLE articles ADD COLUMN rev INTEGER NOT NULL DEFAULT 0", "ALTER TABLE articles ADD COLUMN edited TEXT", "ALTER TABLE articles ADD COLUMN level TEXT", "ALTER TABLE articles ADD COLUMN videos TEXT"):     # additive migrations
                 try:
                     con.execute(col)
                 except sqlite3.OperationalError:
@@ -331,13 +331,15 @@ class Store:
         self.exec("DELETE FROM intake WHERE kind = ? AND ref = ?", (kind, str(ref)))
 
     # ---- the owner's own articles (sent from the site's Pixin tab) ----
-    def add_article(self, title_hint, source, images, now=None, level=""):
-        return self.exec("INSERT INTO articles (title_hint, source, images, created, level) VALUES (?, ?, ?, ?, ?)", ((title_hint or "")[:120], source, json.dumps(images or []), now_iso(now), level or ""))
+    def add_article(self, title_hint, source, images, now=None, level="", videos=None):
+        return self.exec("INSERT INTO articles (title_hint, source, images, created, level, videos) VALUES (?, ?, ?, ?, ?, ?)",
+                         ((title_hint or "")[:120], source, json.dumps(images or []), now_iso(now), level or "", json.dumps(videos or [])))
 
     def article(self, aid):
         r = self.one("SELECT * FROM articles WHERE id = ?", (int(aid),))
         if r:
             r["images"] = json.loads(r.get("images") or "[]")
+            r["videos"] = json.loads(r.get("videos") or "[]")
             r["result"] = json.loads(r.get("result") or "null")
             r["edited"] = json.loads(r.get("edited") or "null")
         return r

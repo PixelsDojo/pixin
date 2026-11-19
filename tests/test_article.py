@@ -209,6 +209,61 @@ class ArticleTests(T.Env):
         self.assertIn("from scratch", it.handle(dict(msg, text="article redo 1 full")))
         self.assertIsNone(self.store.article(1)["edited"])
 
+    def test_youtube_videos_are_placed_with_the_same_rules_as_pictures_and_listed_in_the_draft_message(self):
+        self.door_state["files"][5] = PNG
+        files = [{"id": 5, "name": "IMG_1.png", "mime": "image/png", "size": 10},
+                 {"id": 6, "name": "dQw4w9WgXcQ", "mime": "video/youtube", "size": 0, "where": "under: Speed boots", "caption": "Boots in the shop"},
+                 {"id": 7, "name": "abcdefghijk", "mime": "video/youtube", "size": 0, "where": "", "caption": "Farm slots tour"},
+                 {"id": 8, "name": "zzzzzzzzzzz", "mime": "video/youtube", "size": 0, "where": "", "caption": ""},
+                 {"id": 9, "name": "not-an-id", "mime": "video/youtube", "size": 0, "where": "", "caption": ""}]               # a bad ID is dropped
+        self.receive(text=TEXT, files=files)
+        a = self.store.article(1)
+        self.assertEqual([v["id"] for v in a["videos"]], ["dQw4w9WgXcQ", "abcdefghijk", "zzzzzzzzzzz"])
+        self.assertTrue(any(s.startswith("Article received ✅ (") and "3 videos" in s for s in self.sent()), self.sent())
+        self.assertNotIn(9, self.door_state["images"] and [])                                              # no video "file" was downloaded or uploaded as a picture
+        self.work()
+        blocks = self.door_state["drafts"][0]["blocks"]
+        vids = [b for b in blocks if b["type"] == "youtube"]
+        by_id = {b["id"]: b for b in vids}
+        self.assertEqual({k: v.get("caption") for k, v in by_id.items()}, {"dQw4w9WgXcQ": "Boots in the shop", "abcdefghijk": "Farm slots tour", "zzzzzzzzzzz": None})
+        self.assertTrue(all(set(b) <= {"type", "id", "caption"} for b in vids))                                # only the ID (and a caption): no n, no url, no html
+        heading = lambda text: [i for i, b in enumerate(blocks) if b["type"] == "h2" and b["text"] == text][0]
+        self.assertEqual(blocks.index(by_id["dQw4w9WgXcQ"]), heading("Speed boots") + 1)                      # "where" wins
+        self.assertEqual(blocks.index(by_id["abcdefghijk"]), heading("How many slots a farm has") + 1)       # the caption's words match the heading
+        faq = [i for i, b in enumerate(blocks) if b["type"] == "h2" and b["text"].startswith("FAQ")][0]
+        self.assertEqual(blocks.index(by_id["zzzzzzzzzzz"]), faq - 1)                                        # no match: just before the FAQ
+        msg = [s for s in self.sent() if s.startswith("Draft ready ✅")][0]
+        self.assertIn("Videos: 1 Boots in the shop: by your 'where'; 2 Farm slots tour: by its caption; 3 zzzzzzzzzzz: before the FAQ (no match).", msg)
+
+    def test_the_shares_never_link_youtube_and_a_youtube_link_in_a_post_is_refused(self):
+        from night import article_share
+        self.assertIn("Do not write any YouTube", article_share.thread_instruction("https://www.pixelsdojo.xyz/pages/x"))
+        self.assertIn("Do not write any YouTube", article_share.facebook_instruction("https://www.pixelsdojo.xyz/pages/x"))
+        self.assertTrue(any("off-site" in p for p in article_content.rules.rule_check("New guide @pixels_online\n---\nWatch https://youtu.be/dQw4w9WgXcQ")))
+        self.assertTrue(any("only pixelsdojo.xyz" in p for p in article_content.rules.fb_check("x " * 250 + "#a #b #c https://youtu.be/dQw4w9WgXcQ", "")))
+        # the facts for the share are the article's TEXT: the video blocks are not in them
+        art = {"edited": {"base": {"title": "T", "summary": "S", "blocks": [{"type": "h2", "text": "Speed boots"}, {"type": "youtube", "id": "dQw4w9WgXcQ", "caption": "c"}, {"type": "p", "text": "Boots cost 450 coins."}]}},
+               "source": "", "result": {"title": "T"}}
+        facts = article_share.facts_for(art, "https://www.pixelsdojo.xyz/pages/x")
+        self.assertNotIn("dQw4w9WgXcQ", facts)
+        self.assertIn("Boots cost 450 coins.", facts)
+
+    def test_article_redo_places_the_videos_again(self):
+        self.receive(text=TEXT, files=[{"id": 6, "name": "dQw4w9WgXcQ", "mime": "video/youtube", "size": 0, "where": "", "caption": "Tour"}])
+        self.work()
+        vids = lambda: [b for b in self.door_state["drafts"][-1]["blocks"] if b["type"] == "youtube"]
+        faq = lambda: [i for i, b in enumerate(self.door_state["drafts"][-1]["blocks"]) if b["type"] == "h2" and b["text"].startswith("FAQ")][0]
+        self.assertEqual(self.door_state["drafts"][0]["blocks"].index(vids()[0]), faq() - 1)                 # no match the first time: before the FAQ
+        v = self.store.article(1)["videos"]
+        v[0]["where"] = "under: Speed boots"
+        self.store.exec("UPDATE articles SET videos = ? WHERE id = 1", (__import__("json").dumps(v),))
+        it = runner.intake_mod.Intake(self.store, None, now_fn=lambda: 1.0)
+        it.handle({"update_id": 1, "chat": nf.TG_CHAT, "text": "article redo 1", "caption": "", "document": None, "photos": []})
+        self.work()
+        blocks = self.door_state["drafts"][1]["blocks"]
+        boots = [i for i, b in enumerate(blocks) if b["type"] == "h2" and b["text"] == "Speed boots"][0]
+        self.assertEqual(blocks[boots + 1]["type"], "youtube")
+
     def test_an_article_that_invents_a_number_is_rewritten_then_dropped_with_a_reason_and_the_text_is_kept(self):
         self.receive(text=TEXT + " ARTINVENT")
         self.work()
