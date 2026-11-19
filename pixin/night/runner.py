@@ -129,6 +129,15 @@ class Engine:
                 self.door.publish_state(key, value)
             self.store.put("inbox_sig_" + key, sig)
 
+    def ready_posts(self):
+        """What is waiting in 'Ready to post' (for the site's Pixin tab and its 'Mark all as posted' button)."""
+        items = {i["id"]: i for i in self.store.approved_posts(60)}
+        out = []
+        for iid in ready.ready_ids(self.store):
+            it = items[iid]
+            out.append({"id": iid, "kind": "Facebook post" if it.get("platform") == "Facebook" else ready.KIND.get(it["kind"], "Post"), "topic": (it["topic"] or "")[:80], "day": it["day"]})
+        return out
+
     def open_questions(self):
         """The list's open questions (what 'note N: ...' answers), for the site's Pixin tab."""
         day = self.store.get("list_day")
@@ -146,6 +155,7 @@ class Engine:
         self._publish_once("amas_waiting", [{"n": r["n"], "title": r["title"], "stream": ama_mod.sast(r["published"]), "link": r["link"] or ""} for r in rows])
         self._publish_once("open_questions", self.open_questions())
         self._publish_once("creators", creators_mod.get(self.store))
+        self._publish_once("ready_posts", self.ready_posts())
         got = 0
         for it in (self.door.inbox_pending().get("items") or []):
             kind = it.get("kind") or "transcript"
@@ -192,6 +202,9 @@ class Engine:
             else:
                 line += "."
             return line, 1
+        if kind == "posted":
+            reply = self.approvals.posted("all")
+            return ("Button \"Mark all as posted\" (site): " + reply), 1
         if kind == "article":
             return self.receive_article(it), 1
         if kind == "creators":

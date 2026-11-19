@@ -1175,7 +1175,7 @@ class ReadyAndBasicTests(Env):
         self.assertIn("new article on honey", open(ready.FILE).read())
 
     def test_the_empty_file_exists_and_says_so(self):
-        self.assertIn("Nothing approved yet.", ready.render(self.store))
+        self.assertIn("Nothing waiting to be posted.", ready.render(self.store))
         ready.write(self.store)
         self.assertTrue(os.path.exists(ready.FILE))
 

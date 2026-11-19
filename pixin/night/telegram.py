@@ -101,7 +101,7 @@ class Bot:
         return data
 
 
-COMMAND = re.compile(r"^\s*(yes|y|no|n|edit|show|note|basic|giveaway|voice|list|status|help)\b\s*(.*)$", re.I | re.S)
+COMMAND = re.compile(r"^\s*(yes|y|no|n|edit|show|note|basic|giveaway|voice|posted|list|status|help)\b\s*(.*)$", re.I | re.S)
 
 
 def parse_reply(text):

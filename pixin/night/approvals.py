@@ -11,7 +11,7 @@ KIND = {"post": "Post", "news": "News post", "wiki_article": "Wiki article + sha
 HELP = ("Reply with:\n  yes 1 3  (approve those)   yes all\n  no 2  (reject)\n  edit 2: shorter  (I rewrite it and send it back)\n"
         "  show 2  (full text and checks)   list  (today's list again)\n  note 4: <your input>  (for a question)\n  giveaway 2026-12-12  (this month's giveaway date)\n  voice: <post text>  (an example of your voice, one post per message)\n"
         "  basic 2  (too basic: reject it and never use that topic again)   basic: clayum  (add a topic to the never-post list)\n"
-        "  share N  (the X thread + Facebook post for your article N, made right away; 'share N redo' makes them again)   handle luke @name  (an AMA host's X handle)   ama redo N  (make the thread + wiki draft again)\n  ama list   ama done 1 2  (already covered, stop reminding)   ama skip 3  (not needed)   transcript: <text> ... transcript done\n"
+        "  posted 14  (you posted it: it leaves 'Ready to post')   posted all  (everything waiting)\n  share N  (the X thread + Facebook post for your article N, made right away; 'share N redo' makes them again)   handle luke @name  (an AMA host's X handle)   ama redo N  (make the thread + wiki draft again)\n  ama list   ama done 1 2  (already covered, stop reminding)   ama skip 3  (not needed)   transcript: <text> ... transcript done\n"
         "Approved posts are collected in the WebUI file 'Ready to post'.")
 
 
@@ -92,6 +92,8 @@ class Approvals:
             from . import voice
             n = voice.add_example(self.store, cmd[1])
             return "Saved example %d for the voice guide%s." % (n, "" if n >= voice.MIN_EXAMPLES else " (I need at least %d; keep pasting, one per message, as: voice: <post>)" % voice.MIN_EXAMPLES)
+        if cmd[0] == "posted":
+            return self.posted(cmd[1])
         if cmd[0] in ("yes", "no", "show"):
             return self._each(cmd[0], cmd[1])
         if cmd[0] == "basic":
@@ -111,7 +113,7 @@ class Approvals:
         if not items:
             return "I do not have those numbers on today's list. Send list to see it."
         asked = numbers if numbers != "all" else [it["number"] for it in items]
-        ready_texts = []
+        ready_texts, ready_ids = [], []
         for n, it in zip(asked, items) if numbers != "all" else [(it["number"], it) for it in items]:
             if not it:
                 replies.append("%s is not on today's list." % n)
@@ -126,6 +128,7 @@ class Approvals:
                 msg, is_post = self._approve(n, it)
                 if is_post:                                               # a post: it goes to the 'Ready to post' file, one short line covers all of them
                     ready_texts.append(it["text"])
+                    ready_ids.append(it["id"])
                 if msg:
                     replies.append(msg)
         if ready_texts:
@@ -133,6 +136,7 @@ class Approvals:
             if os.environ.get("PIXIN_SEND_FINAL_TEXT", "yes").lower() not in ("no", "0", "off", "false"):
                 for t in ready_texts:                                     # until the WebUI file is confirmed to show up: the final text here too, ready to copy
                     replies.append("Final text (copy and post):\n" + t)
+                replies.append("When you have posted: send  posted %s  (or: posted all). It leaves 'Ready to post' and is logged so I know it went out." % " ".join(str(i) for i in ready_ids))
         left = [i for i in self.store.items_for(self.list_day(), "pending")]
         if action != "show" and not left:
             replies.append("That is everything on today's list.")
@@ -158,6 +162,31 @@ class Approvals:
         if it["kind"] in ("alert", "giveaway", "voice_guide"):
             return "%d approved.%s" % (n, (" " + extra) if extra else ""), False
         return ("%d approved. %s" % (n, extra) if extra else ""), True
+
+    def posted(self, arg):
+        """'posted 14 15' / 'posted all': the owner posted these. They leave the 'Ready to post' file and are logged in the ledger (date, platform, topic, link)."""
+        if arg == "all":
+            ids = ready.ready_ids(self.store)
+            if not ids:
+                return "Nothing is waiting to be posted."
+        else:
+            ids = list(arg)
+        done = self.store.mark_posted(ids, self.day_fn())
+        got = {d["id"] for d in done}
+        out = []
+        if done:
+            out.append("Marked as posted ✅ (%d): %s. They left 'Ready to post' and are logged in the tracker." % (len(done), "; ".join("#%d %s" % (d["id"], (d["topic"] or d["kind"])[:40]) for d in done)))
+        missing = [i for i in ids if i not in got]
+        if missing and arg != "all":
+            out.append("Not marked: %s (not an approved item that is waiting; the number is the one after # in the file's heading)." % ", ".join("#%d" % i for i in missing))
+        stale = len(ready.ready_ids(self.store, include_stale=True)) - len(ready.ready_ids(self.store))
+        if arg == "all" and stale:
+            out.append("%d older approved item%s stay in 'Not posted' (not deleted): use  posted <number>  for any you did post." % (stale, "" if stale == 1 else "s"))
+        try:
+            ready.write(self.store, self.ready_path)
+        except OSError as err:
+            out.append("I could not rewrite the 'Ready to post' file (%s)." % str(err)[:80])
+        return "\n".join(out) or "Nothing was marked."
 
     def _ready_line(self, texts):
         """The one short confirmation. If the file cannot be written, the final texts come here instead (nothing is ever lost)."""

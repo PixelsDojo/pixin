@@ -96,7 +96,7 @@ class ShareTests(T.Env):
         reply = a.handle("yes all")
         self.assertIn("Ready to post: 2 items", reply)
         text = open(ready.FILE).read()
-        self.assertIn("## Facebook post · ", text)
+        self.assertIn(" · Facebook post · ", text)
         self.assertIn("Paste this into Facebook", text)
         self.assertIn("**Tweet 1/5**", text)
         self.assertIn(LINK, text)
