@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 
-from . import ama as ama_mod, ama_content, approvals, article_content, article_share, docx as docx_mod, creator_feed, creators as creators_mod, calendar, intake as intake_mod, facts as facts_mod, llm, ready, rules, sources, store as store_mod, telegram, voice, writer, xflux as xflux_mod
+from . import ama as ama_mod, ama_content, approvals, article_content, article_share, docx as docx_mod, creator_feed, creators as creators_mod, calendar, events as events_mod, intake as intake_mod, facts as facts_mod, llm, ready, rules, sources, store as store_mod, telegram, voice, writer, xflux as xflux_mod
 from .calendar import SAST
 
 LOG_PREFIX = "[pixin-night] "
@@ -75,6 +75,7 @@ class Engine:
         self.store, self.door, self.xf, self.bot = store, door, xf, bot
         self.feed_fn = feed_fn or sources.pixels_post
         self.feed = []
+        self.feed_day = None
         self.facts = None
         self.approvals = approvals.Approvals(store, door, day_fn=lambda: calendar.day_str(calendar.now_sast(clock())), log=log, facts_for=self._facts_for)
         self.intake = intake_mod.Intake(store, bot, log=log, now_fn=lambda: clock().timestamp(), on_transcript=self.on_transcript, on_article=self.on_article, on_change=self.write_ama_file, on_share=self.share_now,
@@ -101,12 +102,13 @@ class Engine:
     def prepare(self, day):
         self.store.seed()
         self.xf and setattr(self.xf, "day", day)
-        if not self.feed:
+        if not self.feed or self.feed_day != day:                  # read again every new day: a service that runs for weeks must see new posts
             try:
                 self.feed = self.feed_fn()
+                self.feed_day = day
             except Exception as err:
                 log("the Pixels Post feed could not be read: %s" % str(err)[:120])
-                self.feed = []
+                self.feed = self.feed if self.feed_day else []
         for it in self.feed:
             it["is_event"], it["is_ama"] = sources.is_event(it), sources.is_ama(it)
         self.facts = facts_mod.Facts(self.store, self.door, self.xf, self.feed, day, log)
@@ -116,9 +118,30 @@ class Engine:
         new = [it for it in self.feed if not self.store.seen("feed", it["key"])]
         for it in new:
             self.store.mark_seen("feed", it["key"])
-            if it["is_event"] and not it["is_ama"]:
-                self.alert("Event or news announced in the Pixels Post: %s %s" % (it["title"], it["link"]))
         log("news: %d new Pixels Post items" % len(new))
+        self.step_events(day)
+
+    def step_events(self, day):
+        """Events announced in the Pixels Post or on @pixels_online (the posts already read tonight, no extra xflux calls): ONE alert listing the new ones, with what Pixin could read
+        of the date and the start time and what it needs from the owner."""
+        events_mod.detect(self.store, self.feed, datetime.date.fromisoformat(day), log)
+        try:
+            n = events_mod.send_alerts(self.store, self.bot, log)
+            if n:
+                log("events: the announcement alert for %d event(s) was sent" % n)
+        except telegram.TelegramError as err:
+            log("could not send the event alert (tried again at the next step): %s" % err)
+
+    def events_tick(self):
+        """The day-of reminder at the start time; also retries an alert that could not be sent."""
+        now = calendar.now_sast(clock())
+        try:
+            events_mod.send_alerts(self.store, self.bot, log)
+            events_mod.remind_due(self.store, self.bot, now, log)
+        except telegram.TelegramError as err:
+            log("events: could not send (tried again in a moment): %s" % err)
+        except Exception as err:
+            log("events: %s %s" % (type(err).__name__, str(err)[:120]))
 
     def _publish_once(self, key, value):
         sig = json.dumps(value, sort_keys=True)
@@ -639,6 +662,8 @@ class Engine:
                               "is_event": sources.is_event({"title": t["text"]}), "is_ama": False})
             added += 1
         log("x_research%s: %d new posts from the official account (xflux calls today: %d of %d)" % (" (retry)" if retry else "", added, self.xf.used_today(), xflux_mod.DAILY_CAP))
+        if added:
+            self.step_events(day)                                          # an event announced on X (the Pixels Post step ran earlier tonight)
         if not retry:
             creator_feed.refresh(self.store, self.xf, creators_mod.get(self.store), log)
 
@@ -845,6 +870,7 @@ class Engine:
                 self.store.step(day, "ama_remind", "done")
             except Exception as err:
                 log("ama_remind failed: %s %s" % (type(err).__name__, str(err)[:120]))
+        self.events_tick()
         self.sync_inbox_throttled()
         self.process_articles_throttled()
         self.check_published_throttled()

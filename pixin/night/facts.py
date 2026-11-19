@@ -5,7 +5,7 @@ import email.utils
 import os
 import re
 
-from . import calendar
+from . import calendar, events as events_mod
 
 SITE = "https://www.pixelsdojo.xyz"
 NEWS_PAGE = SITE + "/news"            # the site's own Pixels Post feed: news posts link here, never straight to Substack
@@ -138,6 +138,11 @@ class Facts:
         now = datetime.datetime.now(datetime.timezone.utc)
         events = [it for it in self.feed if it.get("is_event") and (parse_date(it.get("published")) or now) > now - datetime.timedelta(days=10)]
         lines = ["- %s" % it["title"] for it in events[:5]]
+        today = datetime.date.fromisoformat(self.day)
+        for r in events_mod.upcoming(self.store, today, 7):                  # events with a date (read from the announcement or given by the owner)
+            line = "- Event: %s, %s" % (r["title"], events_mod.when_text(r))
+            if line not in lines:
+                lines.insert(0, line)
         recent = self.store.all("SELECT topic, date FROM ledger WHERE date >= ? ORDER BY id DESC LIMIT 5", ((now - datetime.timedelta(days=7)).strftime("%Y-%m-%d"),))
         lines += ["- we covered: %s" % r["topic"] for r in recent]
         if not lines:

@@ -110,7 +110,7 @@ About 2 posts a day, 7 days a week: 1 daily Pixels post + 1 themed slot.
 Extras, OVER AND ABOVE the 2 daily posts (never replace a slot):
 - AMA thread: from 24h after an AMA, look for the transcript (or ask Lizzy for it); recheck daily until found. Then X thread + wiki draft (Canva AMA template as image 1).
 - News: nightly check of the Pixels Post and X. New development → posts for all written channels for approval.
-- Events: tell Lizzy straight away when announced, remind her on the day at the start time.
+- Events: tell Lizzy straight away when announced, remind her on the day at the start time. (Built, 19 Nov: sources = Pixels Post + @pixels_online timeline, within the xflux cap; date/time read by code, start time missing = Pixin asks on Telegram `event time N HH:MM`; all times SAST; no time = no day-of reminder, only the announcement alert.)
 - X giveaway once a month; remind Lizzy a week ahead to get prize details ready.
 
 ## Approvals and automation

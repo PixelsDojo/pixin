@@ -49,6 +49,9 @@ CREATE TABLE IF NOT EXISTS creator_posts (
   handle TEXT NOT NULL, tid TEXT NOT NULL, text TEXT NOT NULL, likes INTEGER NOT NULL DEFAULT 0, created TEXT, url TEXT, fetched TEXT NOT NULL, PRIMARY KEY (handle, tid));
 CREATE TABLE IF NOT EXISTS articles (
   id INTEGER PRIMARY KEY AUTOINCREMENT, title_hint TEXT, source TEXT NOT NULL, images TEXT, status TEXT NOT NULL DEFAULT 'new', result TEXT, error TEXT, created TEXT NOT NULL, done TEXT);
+CREATE TABLE IF NOT EXISTS events (
+  n INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL UNIQUE, title TEXT NOT NULL, link TEXT, day TEXT NOT NULL DEFAULT '', hm TEXT NOT NULL DEFAULT '',
+  got TEXT, status TEXT NOT NULL DEFAULT 'open', alerted INTEGER NOT NULL DEFAULT 0, reminded INTEGER NOT NULL DEFAULT 0, detected TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS seen (source TEXT NOT NULL, key TEXT NOT NULL, first_seen TEXT NOT NULL, PRIMARY KEY (source, key));
 """
 
@@ -384,6 +387,25 @@ class Store:
         """The best-liked recent posts of the listed creators, most liked first (a post's date comes from X; undated posts count as recent)."""
         since = ((now or datetime.datetime.utcnow()) - datetime.timedelta(days=days)).strftime("%Y-%m-%d")
         return self.all("SELECT * FROM creator_posts WHERE (created = '' OR substr(created, 1, 10) >= ?) ORDER BY likes DESC, tid DESC LIMIT ?", (since, int(limit)))
+
+    # ---- events (announced in the Pixels Post / on X): the date and start time (SAST), whether the owner was told, whether the day-of reminder went out (0 no, 1 sent, 2 missed) ----
+    def add_event(self, key, title, link, day, hm, got="", now=None):
+        if self.one("SELECT n FROM events WHERE key = ?", (key,)):
+            return None
+        return self.exec("INSERT INTO events (key, title, link, day, hm, got, detected) VALUES (?, ?, ?, ?, ?, ?, ?)", (key, title, link or "", day or "", hm or "", got or "", now_iso(now)))
+
+    def events(self, status=None):
+        sql, params = "SELECT * FROM events", ()
+        if status:
+            sql, params = sql + " WHERE status = ?", (status,)
+        return self.all(sql + " ORDER BY n", params)
+
+    def event(self, n):
+        return self.one("SELECT * FROM events WHERE n = ?", (int(n),))
+
+    def set_event(self, n, **fields):
+        for k, v in fields.items():
+            self.exec("UPDATE events SET %s = ? WHERE n = ?" % k, (v, int(n)))
 
     # ---- feed items already seen ----
     def seen(self, source, key):

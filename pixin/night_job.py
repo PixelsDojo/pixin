@@ -165,6 +165,32 @@ def job_ama_check(eng, day):
     return 0
 
 
+def job_events_check(eng, day):
+    """What events can Pixin read from the Pixels Post right now (and from the @pixels_online posts it has already stored)? A dry run: nothing is saved, sent or called on xflux."""
+    import datetime
+    from night import events, sources
+    today = datetime.date.fromisoformat(day)
+    try:
+        feed = sources.pixels_post()
+    except Exception as err:
+        out("the Pixels Post feed could NOT be read: %s: %s" % (type(err).__name__, str(err)[:160]))
+        feed = []
+    out("the Pixels Post feed: %d items; today (SAST) is %s" % (len(feed), day))
+    n = 0
+    for it in feed:
+        if not (sources.is_event(it) and not sources.is_ama(it)):
+            continue
+        n += 1
+        p = events.parse("%s. %s" % (it["title"], it["text"]), today)
+        out("  - %s | %s | date %s | start %s SAST%s" % (it["title"][:70], it["link"], p["day"] or "not found", p["hm"] or "not found", " | PAST: ignored" if p["past"] else ""))
+        if p["read"]:
+            out("      read from the text: %s" % ", ".join(p["read"]))
+    out("%d event-like item(s). Already in the tracker:" % n)
+    for r in eng.store.events():
+        out("  Event %d [%s] %s | %s | alerted %s | reminder %s" % (r["n"], r["status"], r["title"][:60], events.when_text(r) or "no date", "yes" if r["alerted"] else "no", {0: "waiting", 1: "sent", 2: "missed"}[r["reminded"]]))
+    return 0
+
+
 def job_telegram_test(eng, day):
     if not eng.bot:
         out("Telegram is not set up: add PIXIN_TELEGRAM_BOT_TOKEN and PIXIN_TELEGRAM_CHAT_ID to this service.")
@@ -233,7 +259,7 @@ def job_ready_check(eng, day):
     return 0
 
 
-JOBS = {"creators_check": job_creators_check, "ama_content": job_ama_content, "ama_check": job_ama_check, "ready_check": job_ready_check, "night_now": job_night_now, "xflux_test": job_xflux_test, "tracker": job_tracker, "queue": job_queue, "voice_guide": job_voice_guide, "telegram_test": job_telegram_test}
+JOBS = {"events_check": job_events_check, "creators_check": job_creators_check, "ama_content": job_ama_content, "ama_check": job_ama_check, "ready_check": job_ready_check, "night_now": job_night_now, "xflux_test": job_xflux_test, "tracker": job_tracker, "queue": job_queue, "voice_guide": job_voice_guide, "telegram_test": job_telegram_test}
 
 
 def main(argv=None):

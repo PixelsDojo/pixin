@@ -4,7 +4,9 @@
 import re
 import time
 
-from . import ama, docx, telegram
+import datetime
+
+from . import ama, calendar, docx, events, telegram
 
 QUIET_S = 600                  # a transcript sent as messages is finished when nothing new came for 10 minutes (or "transcript done")
 TRANSCRIPT_RE = re.compile(r"^\s*transcript\b(?:\s+(\d+)\b)?\s*[:\-]?\s*(.*)$", re.I | re.S)
@@ -38,6 +40,10 @@ class Intake:
         self.on_share = on_share                    # share N: the X thread + Facebook post for article N, made right away
         self.on_change = on_change or (lambda: None)         # the AMA list changed: the WebUI file 'AMA waiting.md' is rewritten
         self.on_article = on_article                # P3a-2c
+
+    def now_aware(self):
+        """Now as an aware SAST datetime (self.now() is a Unix time, which tests may fix)."""
+        return datetime.datetime.fromtimestamp(self.now(), calendar.SAST)
 
     # ---- which AMA ----
     def _which(self, n):
@@ -116,6 +122,11 @@ class Intake:
     def _handle(self, msg):
         text, caption, doc = (msg.get("text") or "").strip(), (msg.get("caption") or "").strip(), msg.get("document")
         low = text.lower()
+        if re.match(r"^events?\b", low):
+            now = self.now_aware()
+            reply = events.handle(self.store, text, now.date(), now)
+            if reply is not None:
+                return reply
         if re.match(r"^ama\s+list\b", low):
             return self.list_text()
         m = re.match(r"^ama\s+(done|skip)\s+(\d+(?:[\s,]+\d+)*)\s*$", low)
