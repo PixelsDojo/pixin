@@ -487,7 +487,7 @@ class RunOnceTests(DoorCase):
         return run_once.main({"PIXIN_RUN_ONCE": value} if value is not None else {}, runner or self.runner, self.marker)
 
     def test_the_job_list_has_chain_and_probe_and_they_make_no_wiki_or_model_calls_of_their_own(self):
-        self.assertEqual(sorted(run_once.JOBS), ["ama_check", "ama_content", "chain", "coverage", "creators_check", "events_check", "giveaway_check", "night_now", "probe", "queue", "ready_check", "telegram_test", "tracker", "transcript_test", "voice_check", "voice_check_all", "voice_guide", "xflux_test"])
+        self.assertEqual(sorted(run_once.JOBS), ["ama_check", "ama_content", "chain", "community_test", "coverage", "creators_check", "events_check", "giveaway_check", "night_now", "probe", "queue", "ready_check", "telegram_test", "tracker", "transcript_test", "voice_check", "voice_check_all", "voice_guide", "xflux_test"])
         self.assertEqual(run_once.JOBS["chain"], [[os.path.join(ROOT, "pixin", "chain_report.py")]])
         self.assertEqual([c[1:] for c in run_once.JOBS["probe"][:1]], [["--retry-missing"]])
         self.assertEqual(run_once.JOBS["probe"][1], [os.path.join(ROOT, "pixin", "chain_report.py")])

@@ -45,7 +45,7 @@ Last updated: 15 Nov 2026. Add to this as new wishes come up; Code builds from i
 ## First job: study and access test
 1. Read the existing Pixels Dojo X posts via xflux (within its cap) to learn the tone.
 2. Read the whole wiki through the wiki door. (Done in P2.)
-3. Read the community hub request boards. (P3a-2)
+3. Read the community hub request boards. (P3a-2: `community_test` built 19 Nov, no API, run on Railway; the Saturday round-up is built only if it can read them.)
 4. Report back: a draft voice guide based on the real posts, for Lizzy's approval.
 
 ## Voice and persona (from Lizzy, 13 Nov)

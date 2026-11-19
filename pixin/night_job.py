@@ -212,6 +212,20 @@ def job_giveaway_check(eng, day):
     return 0
 
 
+def job_community_test(eng, day):
+    """Can Pixin READ the community.pixels.xyz request boards from this server (there is no API)? Fetches a few public pages politely (own User-Agent, robots.txt obeyed,
+    at most 8 requests, 1.5 s apart) and reports what it saw. Saves only the verdict. The Saturday round-up is built only after a 'yes' here."""
+    from night import community
+    res = community.probe(say=out)
+    eng.store.put("community_read", "%s %s" % (res["verdict"], day))
+    out("VERDICT: %s: %s" % (res["verdict"].upper(), res["why"]))
+    if res["verdict"] == "yes":
+        out("Next: the Saturday 'community board requests' round-up can be built (it reads these pages once a week, politely).")
+    else:
+        out("Next: the round-up is NOT built. Options: Lizzy pastes the requests (a box in /admin), or the community team shares an export/feed.")
+    return 0 if res["verdict"] == "yes" else 1
+
+
 def job_telegram_test(eng, day):
     if not eng.bot:
         out("Telegram is not set up: add PIXIN_TELEGRAM_BOT_TOKEN and PIXIN_TELEGRAM_CHAT_ID to this service.")
@@ -280,7 +294,7 @@ def job_ready_check(eng, day):
     return 0
 
 
-JOBS = {"giveaway_check": job_giveaway_check, "events_check": job_events_check, "creators_check": job_creators_check, "ama_content": job_ama_content, "ama_check": job_ama_check, "ready_check": job_ready_check, "night_now": job_night_now, "xflux_test": job_xflux_test, "tracker": job_tracker, "queue": job_queue, "voice_guide": job_voice_guide, "telegram_test": job_telegram_test}
+JOBS = {"community_test": job_community_test, "giveaway_check": job_giveaway_check, "events_check": job_events_check, "creators_check": job_creators_check, "ama_content": job_ama_content, "ama_check": job_ama_check, "ready_check": job_ready_check, "night_now": job_night_now, "xflux_test": job_xflux_test, "tracker": job_tracker, "queue": job_queue, "voice_guide": job_voice_guide, "telegram_test": job_telegram_test}
 
 
 def main(argv=None):
