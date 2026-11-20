@@ -52,27 +52,47 @@ def first_sentence(text, limit=EXCERPT_MAX):
     return s[:limit].rstrip()
 
 
+# Money / token talk: a request about the PIXEL token, buying or swapping it, prices, staking, yields ... is left out EVERYWHERE (thread, Facebook, page). The bare word PIXEL (singular, the
+# token) counts; "Pixels" (the game) does not. Commerce words like "buying" alone do not (a request to preview decorations before buying is about the game, not about money).
+MONEY_TOPIC = re.compile(r"\$\s*\w+|\bv?pixel\b|\bpixels? (?:token|coin|price|supply|burn|staking|emission|tax|fee)s?\b|\btokenomics\b|\btokens?\b|\bstak(?:e|es|ed|ing)\b|\bswap(?:s|ped|ping)?\b|\bliquidity\b|"
+                         r"\bairdrops?\b|\bprices?\b|\bpric(?:ed|ing)\b|\binvest\w*|\bburn(?:s|ed|ing)?\b|\bwithdraw\w*|\bdeposit\w*|\bcrypto\w*|\bfiat\b|\busd[ct]?\b|\bdollars?\b|\bcash\b|\brevenue\b|"
+                         r"\bprofit\w*|\bapr\b|\bapy\b|\broi\b|\byields?\b|\bmarket ?cap\b|\bwallets?\b|\bgas fees?\b", re.I)
+# Beginner material never goes into the facts of a post (the audience is mid to advanced players).
+BEGINNER = re.compile(r"\bstarter\b|\bbeginners?\b|\bnew (?:players?|farmers?|users?)\b|\bnewbies?\b|\bfirst[- ](?:day|time|steps?|hour|quests?)\b|\btutorials?\b|\bget(?:ting)? started\b|\bwelcome\b|\bday one\b|\bnoob\b|\bstarting out\b", re.I)
+
+
 def sanitize(rec):
-    """One request -> the few fields that are used. community.sanitize keeps title/votes/comments/dates/category/status; the excerpt is cleaned; bounty and stages are reduced to
-    a scalar status and a count (the objects themselves name people). -> dict or None."""
+    """One request -> the few fields that are used. community.sanitize keeps title/votes/comments/dates/category/status; the excerpt is cleaned (and blanked if it talks about money or is beginner
+    material); bounty and stages are reduced to a scalar status and a count (the objects themselves name people). -> dict or None."""
     base = community.sanitize(rec)
     if not base or not base.get("id"):
         return None
     base["id"] = str(base["id"])
-    base["excerpt"] = first_sentence(rec.get("excerpt"))
+    ex = first_sentence(rec.get("excerpt"))
+    base["excerpt"] = "" if (MONEY_TOPIC.search(ex) or BEGINNER.search(ex)) else ex
     b = rec.get("bounty")
     base["bounty"] = b.get("status") if isinstance(b, dict) and isinstance(b.get("status"), str) else None
     base["stages"] = len(rec["stages"]) if isinstance(rec.get("stages"), list) else 0
-    base["title"] = re.sub(r"\s+", " ", re.sub(r"[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]", "", base["title"])).strip()          # NOT cleaned of @handles / links: such a request is left out (eligible), never edited
+    base["title"] = re.sub(r"\s+", " ", re.sub(r"[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]", "", base["title"])).strip()          # NOT cleaned of @handles / links: such a request is left out (exclusion), never edited
     return base
 
 
-def eligible(rec):
-    """A request Pixin may feature: a plain title (no @handle, no link, long enough) that passes the content rules (no money talk, hype, rumours)."""
+def exclusion(rec):
+    """Why a request may NOT be featured anywhere, or '' when it may: a plain title (no @handle, no link, long enough) that passes the content rules and is not about money or the PIXEL token."""
     t = rec.get("title") or ""
-    if len(t) < 8 or "@" in t or re.search(r"https?://|www\.", t, re.I):
-        return False
-    return not rules.rule_check(t, needs_tag=False)
+    if len(t) < 8:
+        return "title too short"
+    if "@" in t or re.search(r"https?://|www\.", t, re.I):
+        return "@handle or link in the title"
+    m = MONEY_TOPIC.search(t)
+    if m:
+        return "money / token talk ('%s')" % m.group(0).strip()
+    probs = rules.rule_check(t, needs_tag=False)
+    return ("content rules: " + probs[0]) if probs else ""
+
+
+def eligible(rec):
+    return not exclusion(rec)
 
 
 def is_roundup_day(day):
@@ -159,40 +179,72 @@ def get_json(store, key, default):
 
 
 def select(store, data, today, now=None):
-    """-> the selection: top / new / progress / funded for the thread and for the page, plus the next snapshot. `moved` = in the view now, not in the last snapshot (no baseline: nothing moved)."""
+    """-> the selection. A request that is in the in-progress or funded view has a STATUS (funded wins) and is mentioned ONCE: in the thread it stays in its place (top / new) with its status
+    on that line, and is not listed again under in progress / funded; on the page it appears only under its status. `moved` = in that view now and not in the last snapshot (no baseline: nothing
+    moved, the first round only says "right now"). Requests that may not be featured (money talk, @handle ...) are left out of EVERY list and counted once in `excluded`."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     prev = get_json(store, STATE_META, {})
     baseline = bool(prev)
     featured = get_json(store, FEATURED_META, {})
     recent = sorted(set(featured.values()))[-FEATURED_ROUNDUPS:]
     skip = {i for i, d in featured.items() if d in recent}
+    reasons = {}                                                            # id -> (title, why) for everything left out, across all views
+
+    def usable(rows):
+        out = []
+        for r in rows or []:
+            why = exclusion(r)
+            if why or r["upvoteCount"] is None:
+                shown = re.sub(r"https?://\S+|www\.\S+", "[link]", re.sub(r"@\w+", "@…", r["title"]))                 # a handle or link in a title is never printed
+                reasons[r["id"]] = (shown, why or "no vote count")
+            else:
+                out.append(r)
+        return out
     hot = data["hot"]
-    good = [r for r in hot if eligible(r) and r["upvoteCount"] is not None]
+    good = usable(hot)
     by_votes = sorted(good, key=lambda r: (-r["upvoteCount"], r["title"]))
-    sel = {"open_total": len(hot), "excluded": len(hot) - len(good), "baseline": baseline, "notes": list(data.get("notes") or [])}
-    sel["top_page"] = by_votes[:TOP_PAGE]
-    sel["top_thread"] = [r for r in by_votes if r["id"] not in skip][:TOP_THREAD]
+    views = {}
+    for view in ("progress", "funded"):
+        rows = data.get(view)
+        views[view] = None if rows is None else sorted(usable(rows), key=lambda r: (-r["upvoteCount"], r["title"]))
+    status, moved_ids = {}, set()
+    for view in ("progress", "funded"):                                     # funded wins over progress
+        for r in views[view] or []:
+            if view == "funded" or r["id"] not in status:
+                status[r["id"]] = view
+            if baseline and r["id"] not in set(prev.get(view) or []):
+                moved_ids.add((view, r["id"]))
+
+    def tagged(r):
+        st = status.get(r["id"])
+        return dict(r, hub_status=st, hub_moved=bool(st and (st, r["id"]) in moved_ids))
+    sel = {"open_total": len(hot), "baseline": baseline, "notes": list(data.get("notes") or [])}
+    sel["top_thread"] = [tagged(r) for r in [r for r in by_votes if r["id"] not in skip][:TOP_THREAD]]
     fresh = []
     for r in by_votes:
         d = _day(r.get("createdAt"))
         if d and d.tzinfo and now - d <= datetime.timedelta(days=7) and r["upvoteCount"] >= MIN_NEW_VOTES:
             fresh.append(r)
-    sel["new_page"], sel["new_thread"] = fresh[:NEW_PAGE], [r for r in fresh if r["id"] not in {t["id"] for t in sel["top_thread"]}][:NEW_THREAD]
+    in_thread = {r["id"] for r in sel["top_thread"]}
+    sel["new_thread"] = [tagged(r) for r in [r for r in fresh if r["id"] not in in_thread][:NEW_THREAD]]
+    in_thread |= {r["id"] for r in sel["new_thread"]}
+    sel["top_page"] = [r for r in by_votes if r["id"] not in status][:TOP_PAGE]                  # the page: an item with a status appears only under that status
+    sel["new_page"] = [r for r in fresh if r["id"] not in status][:NEW_PAGE]
     for view in ("progress", "funded"):
-        rows = data.get(view)
-        if rows is None:
-            sel[view + "_page"], sel[view + "_moved"] = [], []
-            sel[view + "_known"] = False
-            continue
-        rows = sorted([r for r in rows if eligible(r) and r["upvoteCount"] is not None], key=lambda r: (-r["upvoteCount"], r["title"]))
-        sel[view + "_known"] = True
+        rows = views[view]
+        sel[view + "_known"] = rows is not None
+        rows = [r for r in (rows or []) if status.get(r["id"]) == view]
         sel[view + "_page"] = rows[:MOVED_PAGE]
-        sel[view + "_moved"] = [r for r in rows if baseline and r["id"] not in set(prev.get(view) or [])][:MOVED_THREAD]
+        pending = [r for r in rows if r["id"] not in in_thread]                                   # not already told in the thread
+        sel[view + "_moved"] = [r for r in pending if (view, r["id"]) in moved_ids][:MOVED_THREAD]
+        sel[view + "_now"] = [] if baseline else pending[:MOVED_THREAD]                           # first round: "right now", never "moved"
+    sel["excluded"] = len(reasons)
+    sel["excluded_why"] = sorted(reasons.values())
     sel["bounty_now"] = [r["id"] for r in hot if r.get("bounty") or r.get("stages")]
     sel["bounty_new"] = len([i for i in sel["bounty_now"] if baseline and i not in set(prev.get("bounty") or [])])
     sel["next_state"] = {"day": today, "progress": [r["id"] for r in (data.get("progress") or [])] if data.get("progress") is not None else prev.get("progress", []),
                          "funded": [r["id"] for r in (data.get("funded") or [])] if data.get("funded") is not None else prev.get("funded", []), "bounty": sel["bounty_now"]}
-    sel["featured_ids"] = [r["id"] for r in sel["top_thread"] + sel["new_thread"] + sel["progress_moved"] + sel["funded_moved"]]
+    sel["featured_ids"] = [r["id"] for r in sel["top_thread"] + sel["new_thread"] + sel["progress_moved"] + sel["funded_moved"] + sel["progress_now"] + sel["funded_now"]]
     return sel
 
 
@@ -221,10 +273,28 @@ def commit(store, payload):
 # ---- what the game says about a request ----
 STOP = frozenset("a an and are as at be by for from how in into is it of on or the this that to was what when where which who why with your our new more make add allow give let can able "
                  "have has not no all any only one two like get use using used please should could would better improve improvements update updates system feature request".split())
+GENERIC_SOURCE = frozenset("a an the of and for to how in on with guide basic tip overview page wiki".split())                       # words of a source's title that do not name a topic
+GENERIC_TOPIC = frozenset("tool item utility system feature update game player skill reward progression economy market marketplace mode access option setting bonus level".split())
 
 
-def game_facts(door, rec, log=print):
-    """What the game data says about this request, as one short sentence with its sources, or ''. Code only (the site's game lookup); nothing is invented."""
+def relevant_source(title, sources):
+    """The source whose TITLE is really about this request, or None: every topic word of the source's title (leaving out 'guide', 'basics' ...) must be a word of the request's title, and a source
+    that is only one very general word ('Tools') does not count. 'Tool tiers guide' is NOT about 'UGC Market Analytics Tools'; 'Choco Fountain' IS about 'Choco Fountains more utility'."""
+    req = rules._stem_tokens(title)
+    for s in sources or []:
+        st = rules._stem_tokens(s.get("title") or "") - GENERIC_SOURCE
+        if not st or not st <= req:
+            continue
+        if len(st) == 1 and next(iter(st)) in GENERIC_TOPIC:
+            continue
+        return s
+    return None
+
+
+def game_facts(door, rec, log=print, basic_terms=()):
+    """What the game data says about this request, as one short sentence with its source, or ''. Code only (the site's game lookup); nothing is invented. A fact is attached ONLY when its
+    source is really about the request's topic (see relevant_source), and never when it is beginner material (starter / new-player wording, or a topic on the too-basic list):
+    better none than wrong."""
     if not door:
         return ""
     words = [w for w in re.findall(r"[A-Za-z][A-Za-z'-]{2,}", rec["title"]) if w.lower() not in STOP]
@@ -235,15 +305,36 @@ def game_facts(door, rec, log=print):
         except Exception as err:
             log("community: game lookup failed for '%s': %s" % (q[:40], str(err)[:80]))
             return ""
-        if r.get("found") and r.get("answer") and r.get("sources"):
-            src = "; ".join("%s: %s" % (s.get("type"), s.get("title")) for s in (r.get("sources") or [])[:2])
-            return "%s (sources: %s)" % (re.sub(r"\s+", " ", str(r["answer"]))[:300], src)
+        if not (r.get("found") and r.get("answer") and r.get("sources")):
+            continue
+        src = relevant_source(rec["title"], r["sources"])
+        if not src:
+            log("community: the game data answered '%s' with %s, which is not about the request: no fact" % (q[:40], "; ".join(str(x.get("title")) for x in r["sources"][:2])))
+            continue
+        ans = re.sub(r"\s+", " ", str(r["answer"]))[:300]
+        if BEGINNER.search(ans) or rules.basic_hit(ans, basic_terms):
+            log("community: the fact for '%s' is beginner material: no fact" % rec["title"][:40])
+            continue
+        return "%s (source: %s: %s)" % (ans, src.get("type"), src.get("title"))
     return ""
 
 
-def request_lines(rec, door, log, tag):
-    g = game_facts(door, rec, log)
+def status_text(r, baseline):
+    st = r.get("hub_status")
+    if not st:
+        return ""
+    label = "in progress" if st == "progress" else "funded"
+    if r.get("hub_moved"):
+        return "moved to %s on the hub since the last round-up" % label
+    return "%s on the hub%s" % (label, "" if baseline else " right now (first round-up: no 'moved' wording)")
+
+
+def request_lines(rec, door, log, tag, basic_terms=(), baseline=False):
+    g = game_facts(door, rec, log, basic_terms)
     line = "- %s: \"%s\" | %d votes | %d comments" % (tag, rec["title"], rec["upvoteCount"], rec["commentCount"] or 0)
+    st = status_text(rec, baseline)
+    if st:
+        line += " | status: %s (say it ONCE, here)" % st
     if rec.get("excerpt"):
         line += " | what players ask for: %s" % rec["excerpt"]
     if g:
@@ -251,21 +342,21 @@ def request_lines(rec, door, log, tag):
     return line
 
 
-def facts_text(sel, door, as_of, log=print):
+def facts_text(sel, door, as_of, log=print, basic_terms=()):
     lines = ["COMMUNITY REQUESTS ROUND-UP, %s. Source: the public Pixels community hub (players post ideas and vote). These are PLAYER SUGGESTIONS, not announcements or plans from the Pixels team." % as_of,
              "Open requests on the hub: %d." % sel["open_total"]]
     lines.append("Most voted requests (not yet featured):")
-    lines += [request_lines(r, door, log, "request") for r in sel["top_thread"]]
+    lines += [request_lines(r, door, log, "request", basic_terms, sel["baseline"]) for r in sel["top_thread"]]
     if sel["new_thread"]:
         lines.append("New this week:")
-        lines += [request_lines(r, door, log, "new") for r in sel["new_thread"]]
+        lines += [request_lines(r, door, log, "new", basic_terms, sel["baseline"]) for r in sel["new_thread"]]
     for view, label in (("progress", "in progress on the hub"), ("funded", "funded on the hub")):
-        moved = sel[view + "_moved"]
+        moved, now = sel[view + "_moved"], sel[view + "_now"]
         if moved:
-            lines.append("Moved to %s since the last round-up (the hub lists them as %s):" % (label.split(" on")[0], label))
+            lines.append("Also moved to %s since the last round-up (the hub lists them as %s):" % (label.split(" on")[0], label))
             lines += ["- \"%s\" | %d votes" % (r["title"], r["upvoteCount"]) for r in moved]
-        elif sel[view + "_known"] and not sel["baseline"] and sel[view + "_page"]:
-            lines.append("Listed as %s right now (this is the first round-up, so no 'moved' wording): %s." % (label, "; ".join("\"%s\"" % r["title"] for r in sel[view + "_page"][:2])))
+        elif now:
+            lines.append("Also listed as %s right now (this is the first round-up, so no 'moved' wording): %s." % (label, "; ".join("\"%s\" (%d votes)" % (r["title"], r["upvoteCount"]) for r in now)))
     if sel["bounty_new"]:
         lines.append("Requests that got a bounty since the last round-up: %d (no amounts are given)." % sel["bounty_new"])
     lines.append("The full list with vote counts is on the Pixels Dojo page %s ." % PAGE_URL)
@@ -277,13 +368,13 @@ THREAD_INSTRUCTION = (
     "Write an X THREAD of 4 to 6 tweets for mid to advanced Pixels players: what the community is asking for most. Tweet 1 is the hook: it says these are player suggestions from the community hub "
     "(NOT announcements or plans from the team) and how many open requests there are, and has 1 or 2 hashtags (like #Pixels) in tweet 1 only, never in other tweets. Then ONE tweet per request listed under "
     "'Most voted': the request in your own words, its exact vote count, and ONLY if FACTS has a 'Game data today' line for it, one short 'today in the game' sentence from that line (otherwise add nothing). "
-    "Then a tweet for 'New this week' and for anything that 'Moved', if FACTS lists them (use exactly the wording of FACTS: never say a request moved if FACTS does not say moved). "
+    "A request line that has a 'status' says that status ONCE, in its own tweet, in exactly FACTS' words. Then a tweet for 'New this week' and for anything listed under 'Also moved' or 'Also listed', if FACTS lists them (use exactly the wording of FACTS: never say a request moved if FACTS does not say moved). "
     "The LAST tweet points to the full list and holds the one link: %s . Never say the team will, plans to, is working on or promises anything. No prices or PIXEL amounts. No names of people. "
     "Do NOT write @handles (code adds @pixels_online). Only things in FACTS; every number exactly as in FACTS. Separate tweets with a line containing ---." % PAGE_URL)
 FACEBOOK_INSTRUCTION = (
     "Write a FACEBOOK post about what the Pixels community is asking for most: friendly and warm, 600 to 1,000 characters in short paragraphs. Say these are player suggestions from the community hub, NOT "
     "announcements or plans from the team. Name the most voted requests from FACTS with their exact vote counts; add a 'today in the game' sentence only for a request that has a 'Game data today' line. "
-    "Mention 'New this week' and 'Moved' items only as FACTS words them. Never say the team will, plans to or is working on anything. No prices or PIXEL amounts. No names of people. 3 to 5 hashtags near "
+    "A request line that has a 'status' says it ONCE, in exactly FACTS' words. Mention 'New this week' and the 'Also moved' / 'Also listed' items only as FACTS words them. Never say the team will, plans to or is working on anything. No prices or PIXEL amounts. No names of people. 3 to 5 hashtags near "
     "the end. The full list is at %s ; it goes LAST (code puts it on the final line). Only things in FACTS; every number exactly as in FACTS." % PAGE_URL)
 
 

@@ -34,6 +34,9 @@ def hot_list():
             rec(8, "Optional First-Person 3D Mode", 3, 0, created="2026-12-02T10:00:00.000Z"), rec(9, "A brand new tiny idea", 1, 0, created="2026-12-03T10:00:00.000Z")]
 
 
+MONEY = rec(20, "Allow Custom Input Amount for Purchasing vPIXEL with $PIXEL", 12, 3)
+
+
 def view_body(recs):
     return json.dumps({"requests": recs})
 
@@ -45,7 +48,7 @@ def routes(hot=None, progress=None, funded=None):
     h = hot if hot is not None else hot_list()
     return {VIEW_PATHS["hot"]: (200, "application/json", view_body(h), {}),
             VIEW_PATHS["progress"]: (200, "application/json", view_body(progress if progress is not None else [h[5]]), {}),
-            VIEW_PATHS["funded"]: (200, "application/json", view_body(funded if funded is not None else [h[4]]), {})}
+            VIEW_PATHS["funded"]: (200, "application/json", view_body(funded if funded is not None else [h[4], MONEY]), {})}
 
 
 class CalendarTests(unittest.TestCase):
@@ -102,14 +105,19 @@ class SelectionTests(T.Env):
 
     def test_selection_top_new_moved_and_the_first_round_has_no_baseline(self):
         now = datetime.datetime(2026, 12, 5, 0, 0, tzinfo=datetime.timezone.utc)
-        data = {"hot": self.clean(), "progress": self.clean([hot_list()[5]]), "funded": self.clean([hot_list()[4]]), "notes": []}
+        data = {"hot": self.clean(), "progress": self.clean([hot_list()[5]]), "funded": self.clean([hot_list()[4], MONEY]), "notes": []}
         sel = cr.select(self.store, data, DAY, now)
         self.assertEqual([r["title"] for r in sel["top_thread"]], ["More Pet Utility", "UGC Market Analytics Tools", "Make Ship Progression Exciting Again"])
         self.assertEqual([r["title"] for r in sel["new_thread"]], ["Optional First-Person 3D Mode"])      # 3 votes, this week; the 1-vote one is too small
         self.assertEqual((sel["baseline"], sel["progress_moved"], sel["funded_moved"]), (False, [], []))    # first round: never "moved"
         self.assertEqual([r["title"] for r in sel["progress_page"]], ["Dungeon Discovery"])
-        self.assertEqual(sel["excluded"], 2)
+        self.assertEqual(sel["excluded"], 3)                                                           # the @handle title, the money talk title, and the vPIXEL request that is only in the funded view
+        self.assertIn("Allow Custom Input Amount for Purchasing vPIXEL with $PIXEL", [t for t, _ in sel["excluded_why"]])
+        self.assertTrue(any("money / token talk" in why for _, why in sel["excluded_why"]))
+        self.assertEqual([r["title"] for r in sel["funded_page"]], ["Choco Fountains more utility"])      # the vPIXEL request is on no list at all
         self.assertEqual(len(sel["top_page"]), 5)
+        self.assertNotIn("Choco Fountains more utility", [r["title"] for r in sel["top_page"]])          # a request with a status appears only under its status on the page
+        self.assertNotIn("Dungeon Discovery", [r["title"] for r in sel["top_page"]])
         self.assertEqual(sel["open_total"], 10)
         self.assertEqual(sel["next_state"]["progress"], ["r5"])
         self.assertEqual(sel["next_state"]["bounty"], ["r0"])
@@ -128,13 +136,54 @@ class SelectionTests(T.Env):
         self.assertEqual(json.loads(self.store.get(cr.STATE_META))["progress"], ["r5"])
         data2 = {"hot": self.clean(), "progress": self.clean([hot_list()[5], hot_list()[3]]), "funded": self.clean([hot_list()[4]]), "notes": []}
         sel2 = cr.select(self.store, data2, "2026-12-19", now)
-        self.assertEqual([r["title"] for r in sel2["top_thread"]], ["Give Every Profession Something Worth Chasing", "Choco Fountains more utility", "Dungeon Discovery"])    # the featured three are skipped
+        top = sel2["top_thread"]
+        self.assertEqual([r["title"] for r in top], ["Give Every Profession Something Worth Chasing", "Choco Fountains more utility", "Optional First-Person 3D Mode"])    # the featured three are skipped,
+        self.assertNotIn("Dungeon Discovery", [r["title"] for r in top])                               # and so is Dungeon Discovery, which round one already told as "in progress right now"
         self.assertTrue(sel2["baseline"])
-        self.assertEqual([r["title"] for r in sel2["progress_moved"]], ["Give Every Profession Something Worth Chasing"])   # in the view now, not in the last snapshot
-        self.assertEqual([r["title"] for r in sel2["funded_moved"]], ["Choco Fountains more utility"])
+        self.assertEqual([(r["hub_status"], r["hub_moved"]) for r in top], [("progress", True), ("funded", True), (None, False)])
+        self.assertEqual((sel2["progress_moved"], sel2["funded_moved"]), ([], []))                    # told on their own lines: not listed twice
         text = cr.facts_text(sel2, None, "2026-12-19")
-        self.assertIn("Moved to in progress since the last round-up", text)
-        self.assertNotIn("Wow", text)
+        self.assertIn("status: moved to in progress on the hub since the last round-up (say it ONCE, here)", text)
+        self.assertIn("status: moved to funded on the hub since the last round-up", text)
+        self.assertNotIn("Also moved", text)
+        self.assertEqual(text.count("Give Every Profession Something Worth Chasing"), 1)
+
+    def test_a_status_the_request_already_had_is_not_called_moved(self):
+        now = datetime.datetime(2026, 12, 19, 0, 0, tzinfo=datetime.timezone.utc)
+        self.store.put(cr.STATE_META, json.dumps({"day": DAY, "progress": ["r0"], "funded": [], "bounty": []}))                  # last round: Pet Utility was already in progress
+        data = {"hot": self.clean(), "progress": self.clean([hot_list()[0]]), "funded": self.clean([hot_list()[1]]), "notes": []}
+        sel = cr.select(self.store, data, "2026-12-19", now)
+        top = {r["title"]: r for r in sel["top_thread"]}
+        self.assertEqual((top["More Pet Utility"]["hub_status"], top["More Pet Utility"]["hub_moved"]), ("progress", False))
+        self.assertEqual((top["UGC Market Analytics Tools"]["hub_status"], top["UGC Market Analytics Tools"]["hub_moved"]), ("funded", True))
+        text = cr.facts_text(sel, None, "2026-12-19")
+        self.assertIn("More Pet Utility\" | 54 votes | 10 comments | status: in progress on the hub (say it ONCE, here)", text)
+        self.assertIn("UGC Market Analytics Tools\" | 30 votes | 1 comments | status: moved to funded on the hub since the last round-up", text)
+
+    def test_a_top_request_that_is_also_in_progress_is_mentioned_once_with_its_status(self):
+        now = datetime.datetime(2026, 12, 5, 0, 0, tzinfo=datetime.timezone.utc)
+        data = {"hot": self.clean(), "progress": self.clean([hot_list()[0], hot_list()[5]]), "funded": [], "notes": []}
+        sel = cr.select(self.store, data, DAY, now)
+        self.assertEqual(sel["top_thread"][0]["title"], "More Pet Utility")
+        self.assertEqual(sel["top_thread"][0]["hub_status"], "progress")
+        text = cr.facts_text(sel, None, DAY)
+        self.assertEqual(text.count("More Pet Utility"), 1)                                           # once, on its own line
+        self.assertIn("status: in progress on the hub right now (first round-up: no 'moved' wording)", text)
+        self.assertIn("Also listed as in progress on the hub right now", text)                         # the other in-progress request (Dungeon Discovery) is added once
+        self.assertEqual(text.count("Dungeon Discovery"), 1)
+        self.assertEqual([r["title"] for r in sel["progress_page"]], ["More Pet Utility", "Dungeon Discovery"])
+        self.assertNotIn("More Pet Utility", [r["title"] for r in sel["top_page"]])
+
+    def test_money_talk_is_left_out_of_every_list_and_the_excerpt_is_blanked(self):
+        self.assertFalse(cr.eligible(cr.sanitize(MONEY)))
+        for t in ("Add staking rewards for PIXEL holders", "Lower the PIXEL token fee on trades", "Cheaper $PIXEL swaps", "Show the price history of items", "Airdrop for land owners", "Burn PIXEL on crafting"):
+            self.assertFalse(cr.eligible({"title": t, "upvoteCount": 5, "id": "x"}), t)
+        for t in ("Preview UGC Decorations Before Buying", "More Pet Utility", "Pixels needs a better backpack", "Dungeon Discovery"):
+            self.assertTrue(cr.eligible({"title": t, "upvoteCount": 5, "id": "x"}), t)                 # the game "Pixels" and plain buying are not money talk
+        r = cr.sanitize(rec(30, "A fine request title", 9, excerpt="Let players swap PIXEL for coins at a fair price. More text here."))
+        self.assertEqual(r["excerpt"], "")
+        r = cr.sanitize(rec(31, "Another fine request", 9, excerpt="Players should get a starter rod when they begin. More text."))
+        self.assertEqual(r["excerpt"], "")                                                              # beginner material never reaches the facts either
 
     def test_only_ids_and_dates_are_stored_between_rounds(self):
         sel = cr.select(self.store, {"hot": self.clean(), "progress": [], "funded": [], "notes": []}, DAY, datetime.datetime(2026, 12, 5, tzinfo=datetime.timezone.utc))
@@ -158,7 +207,7 @@ class FetchTests(T.Env):
         self.assertEqual([p for p, _ in hits], ["/robots.txt", VIEW_PATHS["hot"], VIEW_PATHS["progress"], VIEW_PATHS["funded"]])
         self.assertEqual(sleeps, [1.5, 1.5, 1.5])
         self.assertTrue(all("PixinBot" in (ua or "") for _, ua in hits))
-        self.assertEqual((len(res["hot"]), len(res["progress"]), len(res["funded"])), (10, 1, 1))
+        self.assertEqual((len(res["hot"]), len(res["progress"]), len(res["funded"])), (10, 1, 2))
         self.assertEqual(self.store.used(DAY, "community_api"), 3)
         for secret in SECRETS:
             self.assertNotIn(secret, json.dumps(res))
@@ -284,16 +333,48 @@ class Engine(T.Env):
             self.assertNotIn("@SomeoneElse", blob)
         self.assertEqual(self.store.get("community_api_last"), DAY)
 
-    def test_the_facts_hold_the_game_data_and_no_pixel_amounts(self):
+    def test_the_facts_hold_game_data_only_where_it_is_really_about_the_request(self):
         self.hub()
+        self.door_state["lookup_response"] = {"found": True, "mode": "code", "answer": "Pets can be fed and give small bonuses to their owner.", "sources": [{"type": "wiki", "id": "1", "title": "Pets"}]}
         self.eng.community_roundup(DAY)
         facts = self.items("community_x")[0]["payload"]["facts"]
-        self.assertIn("Game data today", facts)
-        self.assertIn("Clayum Matrix is mined", facts)
+        self.assertEqual(facts.count("Game data today"), 1)                                            # the same answer came back for every request; only the pet request is about pets
+        pet_line = [l for l in facts.splitlines() if "More Pet Utility" in l][0]
+        self.assertIn("Pets can be fed", facts.split(pet_line)[1].splitlines()[1])
         self.assertIn("PLAYER SUGGESTIONS", facts)
         self.assertNotIn("5000", facts)                                                                # the hub's PIXEL funding figure is never used
-        self.assertNotIn("Moved to", facts)
+        self.assertNotIn("vPIXEL", facts)                                                              # the money-talk request is on no list
+        self.assertNotIn("Also moved", facts)
         self.assertIn("first round-up", facts)
+
+    def test_a_fact_about_another_topic_is_not_attached(self):
+        self.hub()
+        self.door_state["lookup_response"] = {"found": True, "answer": "Tool tiers decide how fast you gather.", "sources": [{"type": "wiki", "id": "9", "title": "Tool tiers guide"}]}
+        self.eng.community_roundup(DAY)
+        self.assertNotIn("Game data today", self.items("community_x")[0]["payload"]["facts"])      # "UGC Market Analytics Tools" is not about tool tiers: better none than wrong
+
+    def test_relevance_rule(self):
+        S = lambda t: [{"title": t}]  # noqa: E731
+        self.assertIsNone(cr.relevant_source("UGC Market Analytics Tools", S("Tool tiers guide")))
+        self.assertIsNone(cr.relevant_source("UGC Market Analytics Tools", S("Tools")))                  # one very general word is not a topic
+        self.assertIsNone(cr.relevant_source("Dungeon Discovery", S("Land Dungeons")))
+        self.assertIsNotNone(cr.relevant_source("Choco Fountains more utility", S("Choco Fountain")))
+        self.assertIsNotNone(cr.relevant_source("More Pet Utility", S("Pets")))
+        self.assertIsNotNone(cr.relevant_source("Fishing Improvements: Animated Fish", S("Fishing guide")))      # "guide" names no topic
+        self.assertIsNotNone(cr.relevant_source("Fishing Improvements", [{"title": "Tool tiers"}, {"title": "Fishing basics"}]))
+
+    def test_beginner_facts_are_skipped(self):
+        self.hub()
+        self.door_state["lookup_response"] = {"found": True, "answer": "Get a starter rod from the shop to begin fishing.", "sources": [{"type": "wiki", "id": "1", "title": "Pets"}]}
+        self.eng.community_roundup(DAY)
+        self.assertNotIn("Game data today", self.items("community_x")[0]["payload"]["facts"])
+        self.assertNotIn("starter", self.items("community_x")[0]["payload"]["facts"])
+        self.store.add_too_basic("Pets can be fed", "owner")
+        self.door_state["lookup_response"] = {"found": True, "answer": "Pets can be fed and give small bonuses.", "sources": [{"type": "wiki", "id": "1", "title": "Pets"}]}
+        self.store.exec("DELETE FROM items")
+        self.store.exec("DELETE FROM counters")
+        self.eng.community_roundup("2026-12-05")
+        self.assertNotIn("Game data today", self.items("community_x")[0]["payload"]["facts"])      # a topic on the too-basic list is skipped too
 
     def test_no_game_data_means_no_context_line(self):
         self.hub()
@@ -397,7 +478,7 @@ class JobTests(T.Env):
         out = buf.getvalue()
         self.assertEqual(code, 0)
         self.assertEqual(len(hits), 4)
-        for want in ("WOULD FEATURE", "top: 54 votes", "More Pet Utility", "new this week: 3 votes", "none (this would be the first round-up", "left out by the content rules", "WOULD PUT ON THE PAGE",
+        for want in ("WOULD FEATURE", "top: 54 votes", "More Pet Utility", "new this week: 3 votes", "none (this would be the first round-up", "left out by the content rules", "in ANY view: 3", "left out: Allow Custom Input Amount for Purchasing vPIXEL with $PIXEL | money / token talk", "left out: Ask @… to fix this | @handle or link in the title", "WOULD PUT ON THE PAGE",
                      "dungeon discovery".title(), "the FACTS the writer would get", "enough to run the round-up: YES"):
             self.assertIn(want, out)
         for secret in SECRETS + ("SomeoneElse",):

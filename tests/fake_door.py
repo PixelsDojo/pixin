@@ -55,6 +55,8 @@ def make(pages=None):
                         return self._send(200, dict(p, url="https://www.pixelsdojo.xyz/pages/" + slug, headings=[{"level": 2, "text": "Soil"}], links=[{"href": "/pages/x"}], truncated=False))
                 return self._send(404, {"error": "not found"})
             if u.path == "/api/pixin/game/lookup":
+                if state.get("lookup_response") is not None:
+                    return self._send(200, state["lookup_response"])
                 if not state["lookup_found"]:
                     return self._send(200, {"found": False, "mode": "fallback", "answer": "I'm not sure", "sources": []})
                 return self._send(200, {"found": True, "mode": "code", "answer": "Clayum Matrix is mined in the Clayum Mine.", "sources": [{"type": "catalog", "id": "1", "title": "Clayum Matrix"}]})

@@ -807,7 +807,7 @@ class Engine:
         if len(sel["top_thread"]) < community_roundup.MIN_TOP:
             return fallback("only %d usable requests to feature (need %d; %d of %d were left out by the content rules or already featured)" % (
                 len(sel["top_thread"]), community_roundup.MIN_TOP, sel["excluded"], sel["open_total"]))
-        facts = community_roundup.facts_text(sel, self.door, day, log)
+        facts = community_roundup.facts_text(sel, self.door, day, log, self.store.too_basic_terms())
         payload = {"facts": facts, "snapshot": community_roundup.page_snapshot(sel, day), "next_state": sel["next_state"], "featured": sel["featured_ids"], "as_of": day}
         ids = []
         for slot, kind, platform, make, what in ((slot_x, "thread", "X", community_roundup.make_thread, "thread"), (slot_fb, "post", "Facebook", community_roundup.make_facebook, "facebook post")):

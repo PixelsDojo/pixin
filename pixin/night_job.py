@@ -252,23 +252,27 @@ def job_community_roundup_check(eng, day):
     out("read: %d open requests; in progress view: %s; funded view: %s" % (len(data["hot"]), "%d" % len(data["progress"]) if data["progress"] is not None else "not readable",
                                                                            "%d" % len(data["funded"]) if data["funded"] is not None else "not readable"))
     sel = cr.select(eng.store, data, day)
-    out("left out by the content rules (@handle or link in the title, money talk, hype, rumours): %d" % sel["excluded"])
+    out("left out by the content rules (@handle or link in the title, money / token talk, hype, rumours) in ANY view: %d" % sel["excluded"])
+    for title, why in sel["excluded_why"][:15]:
+        out("  left out: %s | %s" % (title[:80], why))
     out("earlier snapshot: %s" % ("yes (so 'moved' can be said)" if sel["baseline"] else "none (this would be the first round-up: only 'in progress / funded right now', never 'moved')"))
-    out("WOULD FEATURE in the thread / Facebook post:")
+    out("WOULD FEATURE in the thread / Facebook post (each request ONCE, with its status if it has one):")
     for r in sel["top_thread"]:
-        out("  top: %d votes, %s comments | %s" % (r["upvoteCount"], r["commentCount"], r["title"][:90]))
+        out("  top: %d votes, %s comments | %s%s" % (r["upvoteCount"], r["commentCount"], r["title"][:90], (" | " + cr.status_text(r, sel["baseline"])) if r.get("hub_status") else ""))
     for r in sel["new_thread"]:
-        out("  new this week: %d votes | %s" % (r["upvoteCount"], r["title"][:90]))
+        out("  new this week: %d votes | %s%s" % (r["upvoteCount"], r["title"][:90], (" | " + cr.status_text(r, sel["baseline"])) if r.get("hub_status") else ""))
     for view in ("progress", "funded"):
         for r in sel[view + "_moved"]:
-            out("  moved to %s: %d votes | %s" % (view, r["upvoteCount"], r["title"][:90]))
-    out("WOULD PUT ON THE PAGE: top %d, new %d, in progress %d, funded %d" % (len(sel["top_page"]), len(sel["new_page"]), len(sel["progress_page"]), len(sel["funded_page"])))
+            out("  also moved to %s: %d votes | %s" % (view, r["upvoteCount"], r["title"][:90]))
+        for r in sel[view + "_now"]:
+            out("  also %s right now: %d votes | %s" % (view, r["upvoteCount"], r["title"][:90]))
+    out("WOULD PUT ON THE PAGE (a request with a status appears only under its status): top %d, new %d, in progress %d, funded %d" % (len(sel["top_page"]), len(sel["new_page"]), len(sel["progress_page"]), len(sel["funded_page"])))
     for view in ("progress", "funded"):
-        for r in sel[view + "_page"][:3]:
-            out("  %s now: %d votes | %s" % (view, r["upvoteCount"], r["title"][:90]))
+        for r in sel[view + "_page"][:4]:
+            out("  %s: %d votes | %s" % (view, r["upvoteCount"], r["title"][:90]))
     out("requests with a bounty now: %d (%d new since the last snapshot); no amounts are ever used" % (len(sel["bounty_now"]), sel["bounty_new"]))
     out("--- the FACTS the writer would get (from the hub and the game data; no model was called):")
-    for line in cr.facts_text(sel, eng.door, day, out).splitlines():
+    for line in cr.facts_text(sel, eng.door, day, out, eng.store.too_basic_terms()).splitlines():
         out("  " + line)
     out("enough to run the round-up: %s" % ("YES" if len(sel["top_thread"]) >= cr.MIN_TOP else "NO (fewer than %d usable requests: the hints post would run instead)" % cr.MIN_TOP))
     return 0 if len(sel["top_thread"]) >= cr.MIN_TOP else 1
