@@ -919,7 +919,7 @@ sleep 1
 TGB=http://127.0.0.1:8120
 NIGHT_ENV=(-e PIXIN_TELEGRAM_API=$TGB -e PIXIN_TELEGRAM_BOT_TOKEN=123456:TEST-token-abcdef -e PIXIN_TELEGRAM_CHAT_ID=4242
     -e XFLUX_API_KEY=xflux_test_key_0123456789 -e XFLUX_BASE_URL=http://127.0.0.1:8121/api/v1 -e XFLUX_DAILY_CAP=8
-    -e PIXIN_NEWS_FEED_URL=http://127.0.0.1:8122/feed -e PIXIN_YT_FEED_URL=http://127.0.0.1:8122/yt -e PIXIN_AMA_SINCE=2020-01-01 -e PIXIN_RUN_ONCE=night_now)
+    -e PIXIN_NEWS_FEED_URL=http://127.0.0.1:8122/feed -e PIXIN_YT_FEED_URL=http://127.0.0.1:8122/yt -e PIXIN_YOUTUBE_BASE=http://127.0.0.1:1 -e PIXIN_AMA_SINCE=2020-01-01 -e PIXIN_RUN_ONCE=night_now)
 docker rm -f "$CTN" >/dev/null 2>&1
 start_container "${ALL_KEYS[@]}" "${RO_VARS[@]}" "${NIGHT_ENV[@]}"
 wait_health >/dev/null

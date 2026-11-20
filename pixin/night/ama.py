@@ -5,6 +5,7 @@ import datetime
 import os
 import re
 import urllib.parse
+import urllib.request
 import xml.etree.ElementTree as ET
 
 from . import sources, calendar
@@ -57,6 +58,107 @@ def sast(published, with_time=True):
     return "%s %d %s %d%s" % (calendar.DAYS[t.weekday()], t.day, t.strftime("%b"), t.year, (", %s SAST" % t.strftime("%H:%M")) if with_time else "")
 
 
+def owner_published(day):
+    """The owner's date 'YYYY-MM-DD' (SAST) as the stored instant: midnight SAST that day, in UTC (so the reminder is due 24 hours later, next morning)."""
+    d = datetime.date.fromisoformat(day)
+    return (datetime.datetime(d.year, d.month, d.day) - datetime.timedelta(hours=2)).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def when_text(row, with_time=True):
+    """The stream's date for people. A date the owner set has no time (nobody knows it): 'Wed 18 Nov 2026'."""
+    if (row.get("date_source") or "") == "owner":
+        return sast(row["published"], False)
+    return sast(row["published"], with_time)
+
+
+def sast_day(row):
+    """The stream's SAST date as 'YYYY-MM-DD', or ''."""
+    when = utc(row.get("published"))
+    return (when + datetime.timedelta(hours=2)).strftime("%Y-%m-%d") if when else ""
+
+
+def date_hint(row):
+    """A line for the reminder when the date may be wrong: the YouTube feed gives the day the stream was SCHEDULED, which can be earlier than the day it aired."""
+    if (row.get("date_source") or "") in ("owner", "page"):
+        return ""
+    return "The date comes from the %s: it may be the day it was scheduled. If it aired on another day: ama date %d YYYY-MM-DD" % ("YouTube feed" if (row.get("date_source") or "feed") == "feed" else "announcement post", row["n"])
+
+
+# the stream's own page knows when it really started (a scheduled stream's feed entry only has the day it was created)
+START_RES = (re.compile(r'"liveBroadcastDetails"\s*:\s*\{[^{}]*?"startTimestamp"\s*:\s*"([^"]+)"'), re.compile(r'<meta\s+itemprop="startDate"\s+content="([^"]+)"'),
+             re.compile(r'"startTimestamp"\s*:\s*"([^"]+)"'), re.compile(r'<meta\s+itemprop="uploadDate"\s+content="([^"]+)"'), re.compile(r'"uploadDate"\s*:\s*"([^"]+)"'),
+             re.compile(r'"publishDate"\s*:\s*"([^"]+)"'))
+WATCH_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+
+
+def real_air_time(vid, opener=None, base="https://www.youtube.com", log=print):
+    """When the stream really started, from its watch page: -> naive UTC datetime, or None (the page could not be read or has no date; YouTube may refuse this server). One request."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", vid or ""):
+        return None
+    req = urllib.request.Request("%s/watch?v=%s" % (os.environ.get("PIXIN_YOUTUBE_BASE", base).rstrip("/"), vid), headers={"User-Agent": WATCH_UA, "Accept-Language": "en-US,en;q=0.9", "Cookie": "CONSENT=YES+1; SOCS=CAI"})
+    try:
+        with (opener or urllib.request.urlopen)(req, timeout=20) as resp:
+            body = resp.read(2 * 1024 * 1024).decode("utf-8", "replace")
+    except Exception as err:
+        log("ama_watch: the stream's own page could not be read (%s): the feed's date is used" % type(err).__name__)
+        return None
+    for rx in START_RES:
+        m = rx.search(body)
+        if not m:
+            continue
+        txt = m.group(1)
+        when = utc(txt if "T" in txt else txt + "T12:00:00+00:00")                   # a date without a time counts as noon UTC: the same day in South Africa
+        if when:
+            return when
+    return None
+
+
+def date_problem(day, now_ts):
+    """Why this air date cannot be right (not a real day, in the future, older than a year), or '' when it can. now_ts: a Unix time."""
+    try:
+        d = datetime.date.fromisoformat(day)
+    except ValueError:
+        return "%s is not a real day. Use YYYY-MM-DD, for example 2026-11-18." % day
+    today = (datetime.datetime.fromtimestamp(now_ts, calendar.SAST)).date()
+    if d > today + datetime.timedelta(days=1):
+        return "%s is in the future: an AMA that already aired cannot have that date." % day
+    if d < today - datetime.timedelta(days=400):
+        return "%s is more than a year ago: I do not trust that." % day
+    return ""
+
+
+def set_date(store, n, day):
+    """The owner's date for AMA n. -> (the old text, the new text). The stream's instant becomes midnight SAST of that day (no time of day is known)."""
+    row = store.ama(n)
+    old = when_text(row, False)
+    store.set_ama(n, published=owner_published(day), date_source="owner")
+    return old, when_text(store.ama(n), False)
+
+
+MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+
+def retitle(title, old_day, new_day):
+    """If the AMA's title names the OLD date ('Nov 16', '16 November', '16th Nov 2026'), the same style with the new date; otherwise the title unchanged."""
+    if not old_day or not new_day:
+        return title
+    od, nd = datetime.date.fromisoformat(old_day), datetime.date.fromisoformat(new_day)
+    mon = r"(?:%s|%s)\.?" % (MONTHS[od.month - 1], MONTHS[od.month - 1][:3])
+    day = r"0?%d(?:st|nd|rd|th)?" % od.day
+
+    def month_word(m_text, d):
+        return (MONTHS[d.month - 1] if len(m_text.rstrip(".")) > 3 else MONTHS[d.month - 1][:3]) + ("." if m_text.endswith(".") else "")
+
+    def a(m):                                                                    # Nov 16 / November 16th
+        return "%s %d%s" % (month_word(m.group(1), nd), nd.day, m.group(2) or "")
+
+    def b(m):                                                                    # 16 Nov / 16th of November
+        return "%d%s %s%s" % (nd.day, m.group(1) or "", (m.group(2) or ""), month_word(m.group(3), nd))
+    out = re.sub(r"\b(%s) 0?%d((?:st|nd|rd|th)?)\b" % (mon, od.day), a, title, flags=re.I)
+    out = re.sub(r"\b0?%d((?:st|nd|rd|th)?) ((?:of )?)(%s)" % (od.day, mon), b, out, flags=re.I)
+    return out
+
+
 def purge_old(store, log=print):
     """Waiting AMAs from before SINCE are closed (skipped): they do not count any more. -> how many."""
     n = 0
@@ -84,10 +186,10 @@ def write_waiting_file(store, path=None):
     if not wait:
         out.append("Nothing is waiting for a transcript.")
     for r in wait:
-        out += ["## %d. %s" % (r["n"], r["title"]), "- Stream: %s" % sast(r["published"]), "- Link: %s" % (r["link"] or "(none)"), "- Last reminder: %s" % (r["reminded"] or "not yet (the first one comes 24 hours after the stream)"), ""]
+        out += ["## %d. %s" % (r["n"], r["title"]), "- Stream: %s" % when_text(r)] + (["- " + date_hint(r)] if date_hint(r) else []) + ["- Link: %s" % (r["link"] or "(none)"), "- Last reminder: %s" % (r["reminded"] or "not yet (the first one comes 24 hours after the stream)"), ""]
     done = [r for r in rows if r["status"] != "waiting"]
     if done:
-        out += ["## Closed", ""] + ["- %d. %s (%s): %s" % (r["n"], r["title"], sast(r["published"], False), {"got": "transcript received", "done": "already covered", "skipped": "skipped"}.get(r["status"], r["status"])) for r in done[-15:]] + [""]
+        out += ["## Closed", ""] + ["- %d. %s (%s): %s" % (r["n"], r["title"], when_text(r, False), {"got": "transcript received", "done": "already covered", "skipped": "skipped"}.get(r["status"], r["status"])) for r in done[-15:]] + [""]
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     with open(path + ".tmp", "w", encoding="utf-8") as fh:
         fh.write("\n".join(out).rstrip() + "\n")
@@ -117,7 +219,7 @@ def x_candidates(xf, query=None):
             for t in tweets if not t["text"].startswith("RT @")]
 
 
-def detect(store, feed_fn=None, xf=None, now=None, log=print):
+def detect(store, feed_fn=None, xf=None, now=None, log=print, air_fn=None):
     """Adds new AMAs to the tracker. -> list of the new rows' titles. Only streams from the last LOOKBACK_DAYS days that look like an AMA/live stream and are not
     already covered in the ledger."""
     now = now or datetime.datetime.utcnow()
@@ -141,7 +243,14 @@ def detect(store, feed_fn=None, xf=None, now=None, log=print):
             continue
         if store.covered(c["title"]):
             continue
-        if store.add_ama(c["vid"], c["title"], c.get("link"), when.strftime("%Y-%m-%d %H:%M:%S"), source):
+        published, dsource = when, ("feed" if source == "youtube" else "x")
+        if source == "youtube":                                                                      # the feed's date can be the day the stream was SCHEDULED: ask the stream's own page
+            real = air_fn(c["vid"]) if air_fn else real_air_time(c["vid"], log=log)
+            if real:
+                published, dsource = real, "page"
+                if abs((real - when).total_seconds()) > 3600:
+                    log("ama_watch: \"%s\": the feed says %s, the stream's own page says %s: the page's date is used" % (c["title"][:50], sast(when.strftime("%Y-%m-%d %H:%M:%S")), sast(real.strftime("%Y-%m-%d %H:%M:%S"))))
+        if store.add_ama(c["vid"], c["title"], c.get("link"), published.strftime("%Y-%m-%d %H:%M:%S"), source, date_source=dsource):
             new.append(c["title"])
     return new
 
@@ -154,7 +263,9 @@ def due(row, now):
 def reminder_text(rows):
     lines = ["AMA transcript should be out: paste it."]
     for r in rows:
-        lines.append("%d. %s | stream: %s%s" % (r["n"], r["title"], sast(r["published"]), (" | " + r["link"]) if r["link"] else ""))
+        lines.append("%d. %s | stream: %s%s" % (r["n"], r["title"], when_text(r), (" | " + r["link"]) if r["link"] else ""))
+        if date_hint(r):
+            lines.append("   (" + date_hint(r) + ")")
     lines.append("Easiest from a laptop: the site's /admin page, \"Send transcript to Pixin\". The list is also in the WebUI file \"AMA waiting.md\". Or here in Telegram: a .txt file, or messages starting with transcript: <text> (then: transcript done); with several AMAs waiting, transcript 2: <text>. "
                  "I remind you every day until it is here. Already covered: ama done %d. Not needed: ama skip %d." % (rows[0]["n"], rows[0]["n"]))
     return "\n".join(lines)

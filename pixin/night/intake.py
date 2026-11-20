@@ -31,12 +31,13 @@ def clean_transcript(text):
 
 
 class Intake:
-    def __init__(self, store, bot=None, log=None, now_fn=None, on_transcript=None, on_article=None, day_fn=None, on_change=None, on_share=None):
+    def __init__(self, store, bot=None, log=None, now_fn=None, on_transcript=None, on_article=None, day_fn=None, on_change=None, on_share=None, on_ama_date=None):
         self.store, self.bot = store, bot
         self.day_fn = day_fn or (lambda: time.strftime("%Y-%m-%d", time.gmtime(self.now())))
         self.log = log or (lambda m: None)
         self.now = now_fn or time.time
         self.on_transcript = on_transcript          # called with (ama row, transcript id) when a transcript is complete (P3a-2b makes the thread + wiki draft)
+        self.on_ama_date = on_ama_date              # ama date N YYYY-MM-DD: the real air date; the engine applies it and redoes what was made with the old one
         self.on_share = on_share                    # share N: the X thread + Facebook post for article N, made right away
         self.on_change = on_change or (lambda: None)         # the AMA list changed: the WebUI file 'AMA waiting.md' is rewritten
         self.on_article = on_article                # P3a-2c
@@ -62,6 +63,19 @@ class Intake:
         if not rows:
             return "I have not seen any AMA or live stream yet (I look at the Pixels YouTube channel every night)."
         return "\n".join("%d. [%s] %s%s" % (r["n"], r["status"], r["title"], (" " + r["link"]) if r["link"] else "") for r in rows)
+
+    def ama_date_command(self, rest):
+        """'ama date 1 2026-11-18': the real air date of AMA 1 (YouTube's date can be the day it was scheduled). -> the reply."""
+        m = re.match(r"^(\d+)\s+(\d{4}-\d{2}-\d{2})$", rest)
+        if not m:
+            return "Say it like this: ama date 1 2026-11-18  (the AMA's number from 'ama list', then the day it really aired)."
+        n, day = int(m.group(1)), m.group(2)
+        why = ama.date_problem(day, self.now())
+        if why:
+            return why
+        if not self.store.ama(n):
+            return "I have no AMA number %d. Send: ama list" % n
+        return self.on_ama_date(n, day, "Telegram") if self.on_ama_date else "Changing a date is not available."
 
     def close_amas(self, how, numbers):
         """'ama done 1 2' (already covered: stop reminding, and note it in the tracker so it is never suggested again) or 'ama skip 3' (not needed: stop reminding)."""
@@ -97,7 +111,7 @@ class Intake:
                 self.on_transcript(self.store.ama(row["n"]), tid)
             except Exception as err:                                       # the transcript is saved either way
                 self.log("making content from the transcript failed: %s %s" % (type(err).__name__, str(err)[:120]))
-        return "Transcript received ✅ (AMA %s): \"%s\", %s characters from %d %s." % (ama.sast(row["published"], False), row["title"], "{:,}".format(len(text)), len(pieces), "piece" if len(pieces) == 1 else "pieces")
+        return "Transcript received ✅ (AMA %s): \"%s\", %s characters from %d %s." % (ama.when_text(row, False), row["title"], "{:,}".format(len(text)), len(pieces), "piece" if len(pieces) == 1 else "pieces")
 
     def flush_quiet(self):
         """Transcripts sent as messages: finish the ones that have been quiet for QUIET_S. -> [reply texts] (the caller sends them)."""
@@ -129,6 +143,9 @@ class Intake:
                 return reply
         if re.match(r"^ama\s+list\b", low):
             return self.list_text()
+        m = re.match(r"^ama\s+date\b\s*(.*)$", text, re.I | re.S)
+        if m:
+            return self.ama_date_command(m.group(1).strip())
         m = re.match(r"^ama\s+(done|skip)\s+(\d+(?:[\s,]+\d+)*)\s*$", low)
         if m:
             return self.close_amas(m.group(1), [int(n) for n in re.findall(r"\d+", m.group(2))])

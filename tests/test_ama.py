@@ -104,7 +104,8 @@ class InboxSyncTests(T.Env):
         self.assertEqual(len([c for c in self.door_state["calls"] if c[1].endswith("/inbox/amas")]), n)            # unchanged: not sent again
         self.store.set_ama(1, status="skipped")
         self.eng.sync_inbox()
-        self.assertEqual(self.door_state["amas"], [])
+        self.assertEqual([(x["n"], x["status"], x["date"]) for x in self.door_state["amas"]], [(1, "skipped", "2026-11-16")])       # every AMA is listed, with its status: the site's date form can fix any of them
+        self.assertEqual(a[0]["status"], "waiting")
 
     def test_a_transcript_pasted_on_the_site_is_stored_confirmed_on_telegram_and_then_deleted_there(self):
         self.door_state["inbox"].append({"id": 5, "ref": "1", "title": "Pixels AMA with the team - November", "text": LONG})

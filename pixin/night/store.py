@@ -96,7 +96,7 @@ class Store:
         with _lock:
             con = self._con()
             con.executescript(SCHEMA)
-            for col in ("ALTER TABLE articles ADD COLUMN rev INTEGER NOT NULL DEFAULT 0", "ALTER TABLE articles ADD COLUMN edited TEXT", "ALTER TABLE articles ADD COLUMN level TEXT", "ALTER TABLE articles ADD COLUMN videos TEXT"):     # additive migrations
+            for col in ("ALTER TABLE articles ADD COLUMN rev INTEGER NOT NULL DEFAULT 0", "ALTER TABLE articles ADD COLUMN edited TEXT", "ALTER TABLE articles ADD COLUMN level TEXT", "ALTER TABLE articles ADD COLUMN videos TEXT", "ALTER TABLE amas ADD COLUMN date_source TEXT"):     # additive migrations
                 try:
                     con.execute(col)
                 except sqlite3.OperationalError:
@@ -315,10 +315,12 @@ class Store:
                   (day, step, status, detail[:500], t, t))
 
     # ---- AMAs / live streams waiting for a transcript, the transcripts, and the pieces being collected ----
-    def add_ama(self, vid, title, link, published, source, now=None):
+    def add_ama(self, vid, title, link, published, source, now=None, date_source=""):
+        """date_source: where the date comes from: 'page' (the stream's own page: the real start), 'feed' (the YouTube feed: may be the day it was SCHEDULED), 'x' (the announcement post),
+        'owner' (she set it), '' (unknown)."""
         if self.one("SELECT n FROM amas WHERE vid = ?", (vid,)):
             return None
-        return self.exec("INSERT INTO amas (vid, title, link, published, source, detected) VALUES (?, ?, ?, ?, ?, ?)", (vid, title[:200], link or "", published or "", source, now_iso(now)))
+        return self.exec("INSERT INTO amas (vid, title, link, published, source, detected, date_source) VALUES (?, ?, ?, ?, ?, ?, ?)", (vid, title[:200], link or "", published or "", source, now_iso(now), date_source or ""))
 
     def amas(self, status=None):
         sql, params = "SELECT * FROM amas", ()

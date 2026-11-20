@@ -79,7 +79,7 @@ class Engine:
         self.facts = None
         self.approvals = approvals.Approvals(store, door, day_fn=lambda: calendar.day_str(calendar.now_sast(clock())), log=log, facts_for=self._facts_for)
         self.approvals.on_giveaway = self.giveaway_now
-        self.intake = intake_mod.Intake(store, bot, log=log, now_fn=lambda: clock().timestamp(), on_transcript=self.on_transcript, on_article=self.on_article, on_change=self.write_ama_file, on_share=self.share_now,
+        self.intake = intake_mod.Intake(store, bot, log=log, now_fn=lambda: clock().timestamp(), on_transcript=self.on_transcript, on_article=self.on_article, on_change=self.write_ama_file, on_share=self.share_now, on_ama_date=self.ama_set_date,
                                     day_fn=lambda: calendar.day_str(calendar.now_sast(clock())))
 
     def on_transcript(self, row, transcript_id):
@@ -175,8 +175,8 @@ class Engine:
         deleted from the site's inbox."""
         if not self.door:
             return 0
-        rows = self.store.amas("waiting")
-        self._publish_once("amas_waiting", [{"n": r["n"], "title": r["title"], "stream": ama_mod.sast(r["published"]), "link": r["link"] or ""} for r in rows])
+        rows = self.store.amas()[-30:]                                      # every AMA, newest last: the site lists the waiting ones for a transcript and all of them for a date change
+        self._publish_once("amas_waiting", [{"n": r["n"], "title": r["title"], "stream": ama_mod.when_text(r), "link": r["link"] or "", "status": r["status"], "date": ama_mod.sast_day(r)} for r in rows])
         self._publish_once("open_questions", self.open_questions())
         self._publish_once("creators", creators_mod.get(self.store))
         self._publish_once("ready_posts", self.ready_posts())
@@ -212,6 +212,16 @@ class Engine:
             reply = self.intake.finish(row, "site /admin") + " (sent from the site)"
             self.write_ama_file()
             return reply, 1
+        if kind == "ama_date":
+            try:
+                n = int(it.get("ref"))
+            except (TypeError, ValueError):
+                return "A date was sent from the site for an AMA I do not know (%s), so I did not use it." % str(it.get("title"))[:80], 0
+            day = text.strip()
+            why = ama_mod.date_problem(day, self.intake.now())
+            if why or not self.store.ama(n):
+                return "The air date sent from the site was not used: %s" % (why or "I have no AMA number %d." % n), 0
+            return self.ama_set_date(n, day, "the site") + " (sent from the site)", 1
         if kind == "voice":
             posts = [p.strip() for p in re.split(r"\n\s*\n", text) if len(p.strip()) >= 10]
             before = len(voice.examples(self.store))
@@ -535,7 +545,7 @@ class Engine:
         if self.store.one("SELECT id FROM items WHERE slot = ?", (slot,)):
             self.store.exec("UPDATE transcripts SET used = 1 WHERE id = ?", (tr["id"],))
             return
-        title, when = row["title"], ama_mod.sast(row["published"], False)
+        title, when = row["title"], ama_mod.when_text(row, False)
         notes, info = ama_content.gather_notes(tr["text"], title, log)
         log("ama_content: %d confirmed notes from %d part(s) (%d part(s) unreadable, %d unverified number(s) dropped)" % (len(notes), info["parts"], info["failed"], info["dropped_numbers"]))
         if info["failed"] * 2 > info["parts"]:
@@ -608,6 +618,49 @@ class Engine:
         except Exception:
             pass
         return related, outline
+
+    def ama_set_date(self, n, day, via="Telegram"):
+        """The real air date of AMA n (YouTube's date can be the day the stream was SCHEDULED). Changes the date everywhere (the reminders, the WebUI file, the site's list), the AMA's title if it
+        names the old date, and makes the recap thread + wiki draft again with the new date: pending / dropped ones are replaced; ones she already approved stay (the old wiki draft is in /admin,
+        she deletes it there; the old thread is not to be posted). A recap she rejected is left alone. -> the reply."""
+        row = self.store.ama(n)
+        if not row:
+            return "I have no AMA number %d." % n
+        old_day = ama_mod.sast_day(row)
+        old_text, new_text = ama_mod.set_date(self.store, n, day)
+        parts = ["AMA %d: the air date is now %s (it was %s; set via %s)." % (n, new_text, old_text, via)]
+        new_title = ama_mod.retitle(row["title"], old_day, day)
+        if new_title != row["title"]:
+            self.store.set_ama(n, title=new_title)
+            parts.append("Its title said the old date, so it is now \"%s\"." % new_title)
+        slot = "ama_recap_%d" % n
+        made = self.store.all("SELECT id, status FROM items WHERE slot = ? AND status IN ('pending', 'dropped', 'answered', 'approved', 'posted')", (slot,))
+        if made and self.store.all("SELECT id FROM transcripts WHERE ama_n = ?", (n,)):
+            kept = [i for i in made if i["status"] in ("approved", "posted")]
+            self.store.exec("DELETE FROM items WHERE slot = ? AND status IN ('pending', 'dropped', 'answered')", (slot,))
+            for i in kept:
+                self.store.exec("UPDATE items SET slot = ? WHERE id = ?", ("%s_olddate%d" % (slot, i["id"]), i["id"]))
+            self.store.exec("UPDATE transcripts SET used = 0 WHERE ama_n = ?", (n,))
+            parts.append("The recap thread and the wiki recap draft are made again with the new date tonight at 02:30 (or right now: PIXIN_RUN_ONCE=ama_content).")
+            if kept:
+                parts.append("The recap you already approved stays as it was: delete its wiki draft in /admin and do not post its thread (they say the old date).")
+        elif not self.store.all("SELECT id FROM transcripts WHERE ama_n = ?", (n,)):
+            parts.append("There is no transcript yet: the recap will use this date.")
+        self.store.put("inbox_sig_amas_waiting", "")                       # the site's list is published again with the new date
+        self.write_ama_file()
+        log("ama_date: AMA %d %s -> %s (%s)" % (n, old_text, new_text, via))
+        return " ".join(parts)
+
+    def data_fixes(self):
+        """One-time repairs of the tracker, each done once (a flag in the tracker). AMA 1: the YouTube feed gave 16 Nov, the day the stream was scheduled; it aired on Wed 18 Nov 2026."""
+        if self.store.get("fix_ama1_date_v1"):
+            return
+        self.store.put("fix_ama1_date_v1", "yes")
+        row = self.store.ama(1)
+        if not row or (row.get("date_source") or "") == "owner" or ama_mod.sast_day(row) != "2026-11-16":
+            log("data fix: AMA 1 needs no date correction")
+            return
+        self.alert("AMA 1 had the date the stream was scheduled (the YouTube feed). It aired on 18 Nov 2026, so I corrected it. " + self.ama_set_date(1, "2026-11-18", "a one-time correction"))
 
     def write_ama_file(self):
         try:
@@ -988,6 +1041,10 @@ class Engine:
                 self.store.step(day, "ama_remind", "done")
             except Exception as err:
                 log("ama_remind failed: %s %s" % (type(err).__name__, str(err)[:120]))
+        try:
+            self.data_fixes()
+        except Exception as err:
+            log("data fix: %s %s" % (type(err).__name__, str(err)[:120]))
         self.events_tick()
         self.sync_inbox_throttled()
         self.process_articles_throttled()
