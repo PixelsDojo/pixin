@@ -37,6 +37,7 @@ class Env(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.old_env = dict(os.environ)
+        llm._slow.clear()                                                        # no provider carries a "timed out" mark from another test
         os.environ["PIXIN_YOUTUBE_BASE"] = "http://127.0.0.1:1"                  # the tests never fetch a stream's page from the real YouTube (a refused connection = "no date from the page")
         self.saved = (voice_check.DATA_DIR, probe_models.DATA_DIR, writer.VOICE_FILE, runner.WORKSPACE, voice_check.PACE_GAP)
         data = os.path.join(self.tmp, "pixin")
