@@ -36,6 +36,7 @@ MARKER = os.path.join(DATA_DIR, "run-once.json")
 PY = os.environ.get("PIXIN_PYTHON", "/opt/hermes/.venv/bin/python")
 PREFIX = "[pixin-run-once] "
 JOB_TIMEOUT = 20 * 60
+JOB_TIMEOUTS = {"ama_content": 60 * 60, "night_now": 45 * 60}            # an AMA recap is 10 to 20 model calls on free models: 20 minutes stopped it before it finished (nothing was sent)
 
 JOBS = {
     "voice_check": [[os.path.join(HERE, "voice_check.py")]],
@@ -105,11 +106,12 @@ def say(line):
     print(PREFIX + line, flush=True)
 
 
-def run_job(job, timeout=JOB_TIMEOUT):
+def run_job(job, timeout=None):
     """Runs the job's command(s) one after the other, prints every output line with the prefix, returns (exit code, last lines).
     The exit code is the first non-zero one, else 0."""
     env = dict(os.environ, PYTHONUNBUFFERED="1")
     last, result = [], 0
+    timeout = timeout or JOB_TIMEOUTS.get(job, JOB_TIMEOUT)
     deadline = time.time() + timeout
     for args in JOBS[job]:
         try:

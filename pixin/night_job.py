@@ -118,9 +118,19 @@ def job_ama_content(eng, day):
     out("transcripts waiting to be used: %d" % len(waiting))
     eng.step_ama_content(day)
     eng.send_list(day)
-    for it in eng.store.items_for(day):
-        if it["slot"].startswith("ama_recap"):
-            out("item %s: %s [%s] flags=%d written=%s checked=%s" % (it["number"] or "-", it["slot"], it["status"], len(it["flags"]), it["writer"], it["checker"] or "-"))
+    made = [it for it in eng.store.items_for(day) if it["slot"].startswith("ama_recap")]
+    for it in made:
+        out("item %s: %s [%s] flags=%d written=%s checked=%s" % (it["number"] or "-", it["slot"], it["status"], len(it["flags"]), it["writer"], it["checker"] or "-"))
+    notes = [it for it in eng.store.items_for(day) if it["slot"].startswith("ama_retry")]
+    for it in notes:
+        out("NOTE ON THE LIST: " + it["text"])
+    if not waiting:
+        out("NOTHING WAS MADE: no transcript is waiting. ('ama list' in Telegram: the AMA must say [got]; a transcript already used makes the recap only once, 'ama redo N' makes it again.)")
+        return 1
+    if not [it for it in made if it["status"] in ("pending", "approved")]:
+        out("NO RECAP WAS MADE (see the lines above and the note on the list). The transcript is kept.")
+        return 1
+    out("the recap is in the list: reply yes N to approve it (the wiki draft is saved then; it is never public)")
     return 0
 
 

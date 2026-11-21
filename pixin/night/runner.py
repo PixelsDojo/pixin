@@ -533,7 +533,13 @@ class Engine:
         todo = self.store.all("SELECT * FROM transcripts WHERE used = 0 ORDER BY id")
         if not todo:
             return
-        self.make_ama_content(day, todo[0])
+        try:
+            self.make_ama_content(day, todo[0])
+        except Exception as err:                                                  # whatever goes wrong: say so on the list instead of stopping silently
+            row = self.store.ama(todo[0]["ama_n"])
+            log("ama_content: FAILED: %s %s" % (type(err).__name__, str(err)[:160]))
+            self.drop(day, "ama_retry_%d" % todo[0]["ama_n"], "AMA recap " + ((row or {}).get("title") or ""), "the recap failed tonight (%s: %s). Transcript kept: retry tomorrow night, or now PIXIN_RUN_ONCE=ama_content:2" % (
+                type(err).__name__, str(err)[:60]))
         if len(todo) > 1:
             log("ama_content: %d more transcript(s) wait for the next night (one a night keeps the free model budgets)" % (len(todo) - 1))
 
@@ -546,10 +552,14 @@ class Engine:
             self.store.exec("UPDATE transcripts SET used = 1 WHERE id = ?", (tr["id"],))
             return
         title, when = row["title"], ama_mod.when_text(row, False)
-        notes, info = ama_content.gather_notes(tr["text"], title, log)
-        log("ama_content: %d confirmed notes from %d part(s) (%d part(s) unreadable, %d unverified number(s) dropped)" % (len(notes), info["parts"], info["failed"], info["dropped_numbers"]))
+        cache = ama_content.PartCache(self.store, tr["id"])
+        notes, info = ama_content.gather_notes(tr["text"], title, log, cache=cache)
+        log("ama_content: %d confirmed notes from %d part(s) (%d part(s) unreadable, %d unverified number(s) dropped, %d reused from an earlier run)" % (
+            len(notes), info["parts"], info["failed"], info["dropped_numbers"], info.get("reused", 0)))
         if info["failed"] * 2 > info["parts"]:
             log("ama_content: too many parts could not be read by a model tonight; the transcript stays for tomorrow night")
+            self.drop(day, "ama_retry_%d" % row["n"], "AMA recap " + title, "no model could read %d of %d parts tonight (free models busy or slow). Transcript and parts read are kept: retry tomorrow night, "
+                      "or now PIXIN_RUN_ONCE=ama_content:2" % (info["failed"], info["parts"]))
             return
         if len(notes) < 3:
             self.store.exec("UPDATE transcripts SET used = 1 WHERE id = ?", (tr["id"],))
@@ -574,6 +584,7 @@ class Engine:
             return
         except llm.LLMUnavailable as err:
             log("ama_content: no model could write the thread (%s); the transcript stays for tomorrow night" % str(err)[:100])
+            self.drop(day, "ama_retry_%d" % row["n"], "AMA recap " + title, "no model could write the thread tonight (%s). Notes kept: retry tomorrow night, or now PIXIN_RUN_ONCE=ama_content:2" % str(err)[:50])
             return
         flags = list(draft["flags"]) + notes_flags
         if info["truncated"]:
@@ -591,6 +602,7 @@ class Engine:
         except (writer.Dropped, llm.LLMUnavailable) as err:
             flags.append("the wiki recap was NOT made (%s)" % str(err)[:140])
         self.store.exec("UPDATE transcripts SET used = 1 WHERE id = ?", (tr["id"],))
+        cache.clear()
         self.store.add_item(day, slot, kind, "X", "AMA recap " + title, draft["text"], link=ama_content.NEWS_PAGE_AMAS, writer=draft["writer"], checker=draft["checker"], flags=flags, payload=payload)
         log("ama_content: the %s for \"%s\" is in the list" % ("thread + wiki draft" if kind == "wiki_article" else "thread", title[:60]))
 

@@ -2,10 +2,12 @@
 Code does the heavy lifting and the safety: the transcript is cut into parts, a model lists what was SAID in each part, code keeps only items marked CONFIRMED and
 checks that every number appears in the transcript, a second pass condenses them into the FACTS. The thread and the article are written ONLY from those facts, then
 checked by the code rules and the strict fact-checker (another provider). Anything unconfirmed, a leak or a plan without a date never reaches a post."""
+import hashlib
 import json
 import math
 import os
 import re
+import time
 
 from . import ama as ama_mod, llm, rules, writer
 
@@ -152,24 +154,58 @@ def condense(notes, log=print):
     return out or notes[:20]
 
 
-def gather_notes(transcript, title, log=print):
-    """-> (notes, info dict). A failing part (no model could answer) is skipped and counted; the rest still count."""
+class PartCache:
+    """The model's notes for each part of a transcript, kept in the tracker as they come in: a job that is stopped (a restart, a time limit) carries on from the parts it already has
+    instead of starting over. Keyed by the transcript and the part's own text, so a changed transcript never reuses old notes."""
+    def __init__(self, store, tid):
+        self.store, self.prefix = store, "ama_notes:%s:" % tid
+
+    def key(self, i, n, part):
+        return "%s%d/%d:%s" % (self.prefix, i, n, hashlib.sha1(part.encode("utf-8", "replace")).hexdigest()[:12])
+
+    def get(self, i, n, part):
+        return self.store.get(self.key(i, n, part))
+
+    def put(self, i, n, part, text):
+        self.store.put(self.key(i, n, part), text)
+
+    def clear(self):
+        self.store.exec("DELETE FROM meta WHERE key LIKE ?", (self.prefix + "%",))
+
+
+def gather_notes(transcript, title, log=print, cache=None):
+    """-> (notes, info dict). A failing part (no model could answer) is skipped and counted; the rest still count. With a PartCache, the parts already read are reused (the job can be
+    stopped and run again), and every part's time is logged so the log shows where it is. If the final condensing cannot be done, the first 20 notes are used."""
     text = clean(transcript)
     parts, truncated = chunk_text(text)
-    notes, failed, dropped = [], 0, 0
+    notes, failed, dropped, reused = [], 0, 0, 0
     for i, part in enumerate(parts, 1):
-        try:
-            res = llm.complete(NOTES_SYSTEM, notes_prompt(part, i, len(parts), title), max_tokens=900, temperature=0.1, log=log)
-        except llm.LLMUnavailable as err:
-            failed += 1
-            log("ama_content: part %d of %d could not be read by any model (%s)" % (i, len(parts), str(err)[:100]))
-            continue
-        kept, d = verified(parse_notes(res["text"]), text)
+        t0 = time.time()
+        raw = cache.get(i, len(parts), part) if cache else None
+        if raw is not None:
+            reused += 1
+            log("ama_content: part %d of %d: notes from an earlier run reused" % (i, len(parts)))
+        else:
+            try:
+                res = llm.complete(NOTES_SYSTEM, notes_prompt(part, i, len(parts), title), max_tokens=900, temperature=0.1, log=log)
+            except llm.LLMUnavailable as err:
+                failed += 1
+                log("ama_content: part %d of %d could not be read by any model (%s)" % (i, len(parts), str(err)[:100]))
+                continue
+            raw = res["text"]
+            if cache:
+                cache.put(i, len(parts), part, raw)
+            log("ama_content: part %d of %d read by %s in %d s" % (i, len(parts), res["provider"], time.time() - t0))
+        kept, d = verified(parse_notes(raw), text)
         notes += kept
         dropped += d
-    notes = condense(dedupe(notes), log)
+    try:
+        notes = condense(dedupe(notes), log)
+    except llm.LLMUnavailable as err:
+        log("ama_content: the notes could not be condensed by any model (%s): the first 20 are used" % str(err)[:100])
+        notes = dedupe(notes)[:20]
     kept, d2 = verified(notes, text)
-    return kept, {"parts": len(parts), "failed": failed, "dropped_numbers": dropped + d2, "truncated": truncated, "chars": len(text)}
+    return kept, {"parts": len(parts), "failed": failed, "dropped_numbers": dropped + d2, "truncated": truncated, "chars": len(text), "reused": reused}
 
 
 def facts_text(title, when, hosts, notes, store):
