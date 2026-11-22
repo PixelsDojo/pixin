@@ -481,7 +481,10 @@ class FirstNightFixesTests(Env):
         items = self.store.number_items(self.DAY)
         self.assertEqual(items, [])
         text = approvals.render_list(self.store, self.DAY)
-        self.assertIn("item dropped, reason: the number 13 is not in the facts", text)
+        self.assertNotIn("the number 13", text)                                                                     # no raw reason in the daily list
+        self.assertNotIn("not in the facts", text)
+        self.assertIn("I skipped 1 idea", text)
+        self.assertIn("the number 13 is not in the facts", approvals.Approvals(self.store, day_fn=lambda: self.DAY).handle("show dropped"))
         self.assertEqual(self.store.approved_posts(), [])
         self.assertTrue(self.store.one("SELECT id FROM items WHERE day = ? AND slot = 'daily'", (self.DAY,)))      # the slot is not redone
         ap = approvals.Approvals(self.store, day_fn=lambda: self.DAY)
@@ -627,12 +630,12 @@ class FactsTests(Env):
     def test_a_wiki_article_needs_enough_real_facts_otherwise_it_is_a_question(self):
         self.store.seed()
         s = self.facts().wiki_article()                                                       # Honey: the game data lookup is the only source here
-        self.assertTrue(s["ok"] or "too few facts" in s["ask"])
+        self.assertTrue(s["ok"] or "do not have enough information" in s["ask"])
         self.door_state["lookup_found"] = False
         s2 = self.facts(feed=[]).wiki_article()
         self.assertFalse(s2["ok"])
         self.assertIn("Honey", s2["topic"])
-        self.assertIn("reply note", s2["ask"])
+        self.assertIn("Type: note N", s2["ask"])
 
 
 class ApprovalTests(Env):
@@ -648,14 +651,14 @@ class ApprovalTests(Env):
         self.listing = approvals.render_list(self.store, self.day)
 
     def test_the_list_is_numbered_flags_warnings_and_names_the_two_models(self):
-        self.assertIn("1. Post · X", self.listing)
-        self.assertIn("3. Post · X ⚠", self.listing)
-        self.assertIn("(written by p1/m, checked by p2/m)", self.listing)
-        self.assertIn("yes 1 3", self.listing)
+        self.assertIn("1. X post - gm @pixels_online water crops", self.listing)
+        self.assertIn("3. X post - gm @pixels_online @farmqueen ⚠", self.listing)
+        self.assertIn("written by p1/m, checked by p2/m", self.a.handle("show 1"))                # the two models are named in "show N", not in the list
+        self.assertIn("Type show 1 to read one in full", self.listing)
 
     def test_yes_approves_records_the_ledger_and_confirms_with_one_short_line(self):
         r = self.a.handle("yes 1 3")
-        self.assertEqual(r.split("\n\n")[0], "Ready to post: 2 items in the WebUI")          # one short line: the text itself is in the WebUI file
+        self.assertEqual(r.split("\n\n")[0], "Saved in your 'Ready to post' file in the WebUI (2 items).")          # one short line: the text itself is in the WebUI file
         self.assertIn("Final text (copy and post):\ngm @pixels_online water crops", r)                # until the WebUI file is confirmed: the final text comes to Telegram too
         self.assertEqual(r.count("Final text (copy and post)"), 2)
         self.assertIn("gm @pixels_online water crops", open(ready.FILE).read())
@@ -666,32 +669,32 @@ class ApprovalTests(Env):
         self.assertIsNone(self.store.covered("companion promo"))
 
     def test_no_rejects_and_does_not_count_as_covered(self):
-        self.assertIn("2 rejected", self.a.handle("no 2"))
+        self.assertIn("Number 2 is rejected", self.a.handle("no 2"))
         self.assertEqual(self.store.item(self.i2)["status"], "rejected")
         self.assertIsNone(self.store.covered("companion promo"))
         self.assertIn("1 is already", self.a.handle("yes 1 \n") and self.a.handle("yes 1"))
 
     def test_yes_all_and_the_closing_line(self):
         r = self.a.handle("yes all")
-        self.assertIn("That is everything on today's list.", r)
+        self.assertIn("That was everything on today's list.", r)
         self.assertEqual({it["status"] for it in self.store.items_for(self.day)}, {"approved"})
 
     def test_edit_rewrites_through_the_writer_and_sends_it_back_for_a_yes(self):
         r = self.a.handle("edit 2: shorter")
-        self.assertIn("2 edited (revision 2). Final text:", r)
+        self.assertIn("Number 2 is rewritten. Here it is:", r)
         self.assertIn("short edit", r)
-        self.assertIn("Reply yes 2 to approve.", r)
+        self.assertIn("Type yes 2 to approve it.", r)
         self.assertEqual(self.store.item(self.i2)["status"], "pending")
         self.assertEqual(self.store.item(self.i2)["revision"], 2)
         self.assertTrue(any("TASK: EDIT" in c["last_user"] and "shorter" in c["last_user"] for c in self.calls("p1")))
 
     def test_show_note_giveaway_status_list_help_and_garbage(self):
-        self.assertIn("3. Post · X ⚠", self.a.handle("show 3"))
-        self.assertIn("2026-12-12", self.a.handle("giveaway 2026-12-12"))
+        self.assertIn("3. X post", self.a.handle("show 3"))
+        self.assertIn("Saturday 12 Dec", self.a.handle("giveaway 2026-12-12"))
         self.assertEqual(self.store.get("giveaway_date"), "2026-12-12")
-        self.assertIn("3 pending", self.a.handle("status"))
-        self.assertIn("Pixin: your list for Mon 16 Nov", self.a.handle("list"))
-        self.assertIn("I did not understand that.", self.a.handle("blah"))
+        self.assertIn("3 waiting for your answer", self.a.handle("status"))
+        self.assertIn("Hi Lizzy, it is Monday 16 Nov", self.a.handle("list"))
+        self.assertIn("did not get that", self.a.handle("blah"))
         self.assertIn("not on today's list", self.a.handle("yes 9"))
 
     def test_a_question_is_answered_with_note_and_cannot_be_approved(self):
@@ -700,7 +703,7 @@ class ApprovalTests(Env):
         q = self.store.add_item(self.day, "wiki_article_1", "question", "—", idea["text"], "For the article I have too few facts.", idea_id=idea["id"])
         approvals.render_list(self.store, self.day)
         n = self.store.item(q)["number"]
-        self.assertIn("not something to approve", self.a.handle("yes %d" % n))
+        self.assertIn("is a question, not a post", self.a.handle("yes %d" % n))
         self.assertIn("noted", self.a.handle("note %d: Guilds let players team up" % n))
         row = self.store.one("SELECT notes, needs FROM ideas WHERE id = ?", (idea["id"],))
         self.assertIn("Guilds let players team up", row["notes"])
@@ -713,7 +716,7 @@ class ApprovalTests(Env):
         approvals.render_list(self.store, self.day)
         n = self.store.item(w)["number"]
         r = self.a.handle("yes %d" % n)
-        self.assertIn("Wiki DRAFT saved (not public)", r)
+        self.assertIn("Saved as a wiki draft (nobody can see it yet)", r)
         self.assertEqual(self.door_state["drafts"][0]["status"], "draft")
         self.assertEqual([c for c in self.door_state["calls"] if c[0] == "POST"][0][2]["idempotency_key"], "pixin-item-%d" % w)
         self.assertEqual(self.store.item(w)["status"], "approved")
@@ -730,7 +733,7 @@ class ApprovalTests(Env):
         v = self.store.add_item(self.day, "voice_guide", "voice_guide", "—", "voice guide", "Open with gm. Short. Link last.", writer="p1/m")
         approvals.render_list(self.store, self.day)
         n = self.store.item(v)["number"]
-        self.assertIn("voice guide is saved", self.a.handle("yes %d" % n))
+        self.assertIn("I saved your writing style", self.a.handle("yes %d" % n))
         self.assertIn("Open with gm. Short. Link last.", open(writer.VOICE_FILE).read())
         self.assertIn("Open with gm.", writer.system_prompt())
 
@@ -863,11 +866,11 @@ class EngineTests(Env):
         os.environ["PIXIN_NIGHT_NOW"] = at(self.DAY, 3, 40).isoformat()
         eng.tick()
         self.assertTrue(self.store.step_done(self.DAY, "queue_files"))
-        self.assertEqual([m for m in self.tg["sent"] if "your list for" in m["text"]], [])    # no LIST before 04:30 (an event alert may go out at once)
+        self.assertEqual([m for m in self.tg["sent"] if "Hi Lizzy, it is" in m["text"]], [])    # no LIST before 04:30 (an event alert may go out at once)
         os.environ["PIXIN_NIGHT_NOW"] = at(self.DAY, 4, 31).isoformat()
         eng.tick()
         eng.tick()
-        lists = [m for m in self.tg["sent"] if "Pixin: your list for Mon 16 Nov" in m["text"]]
+        lists = [m for m in self.tg["sent"] if "Hi Lizzy, it is Monday 16 Nov" in m["text"]]
         self.assertEqual(len(lists), 1)                                                       # exactly one list
         self.assertNotIn("sent late", lists[0]["text"])
         self.assertEqual(self.store.get("list_day"), self.DAY)
@@ -877,7 +880,7 @@ class EngineTests(Env):
         os.environ["PIXIN_NIGHT_NOW"] = at(self.DAY, 9, 0).isoformat()
         eng.tick()
         eng.tick()
-        lists = [m for m in self.tg["sent"] if "your list for" in m["text"]]
+        lists = [m for m in self.tg["sent"] if "Hi Lizzy, it is" in m["text"]]
         self.assertEqual(len(lists), 1)
         self.assertIn("sent late", lists[0]["text"])
         self.assertGreaterEqual(len(self.store.items_for(self.DAY)), 3)
@@ -894,9 +897,9 @@ class EngineTests(Env):
         self.assertEqual([i["kind"] for i in items][:2], ["voice_guide", "post"])             # the first night: the voice guide draft, then the daily post
         self.assertEqual([i["status"] for i in items][:2], ["approved", "rejected"])
         texts = "\n".join(m["text"] for m in self.tg["sent"])
-        self.assertIn("1 approved. The voice guide is saved", texts)
-        self.assertIn("2 rejected", texts)
-        self.assertIn("3 edited", texts)
+        self.assertIn("Number 1 is approved. I saved your writing style", texts)
+        self.assertIn("Number 2 is rejected", texts)
+        self.assertIn("Number 3 is rewritten", texts)
         self.assertTrue(os.path.exists(writer.VOICE_FILE))
         self.assertIsNotNone(self.store.covered("voice guide"))                               # approved goes into the ledger
 
@@ -1004,20 +1007,20 @@ class JobsAndWiringTests(Env):
         self.assertEqual(code, 0, out)
         self.assertIn("the bot is @pixin_test_bot", out)
         self.assertNotIn(nf.TG_TOKEN, out)
-        self.assertTrue(any("your Telegram is connected" in m["text"] for m in self.tg["sent"]))
+        self.assertTrue(any("Your Telegram is connected" in m["text"] for m in self.tg["sent"]))
 
     def test_night_now_tracker_and_queue_jobs(self):
         code, out = self.run_job("night_now")
         self.assertEqual(code, 0, out)
         self.assertIn("done:", out)
-        self.assertTrue(any("your list for" in m["text"] for m in self.tg["sent"]))
+        self.assertTrue(any("Hi Lizzy, it is" in m["text"] for m in self.tg["sent"]))
         code, out = self.run_job("tracker")
         self.assertIn("ledger", out)
         self.assertIn("AMA recap 11 Nov 2026", out)
         self.assertIn("idea bank:", out)
         self.assertIn("xflux calls today:", out)
         code, out = self.run_job("queue")
-        self.assertIn("Pixin: your list for Mon 16 Nov", out)
+        self.assertIn("Hi Lizzy, it is Monday 16 Nov", out)
 
     def test_unknown_job(self):
         import night_job
@@ -1079,7 +1082,7 @@ class ReadyFileTests(Env):
         self.store.put("list_day", self.DAY)
         self.store.add_item(self.DAY, "daily", "post", "X", "t", "gm @pixels_online x", writer="p1/m", checker="p2/m")
         self.store.number_items(self.DAY)
-        self.assertEqual(a.handle("yes 1").split("\n\n")[0], "Ready to post: 1 item in the WebUI")
+        self.assertEqual(a.handle("yes 1").split("\n\n")[0], "Saved in your 'Ready to post' file in the WebUI (1 item).")
 
     def test_the_file_is_written_only_to_the_one_workspace(self):
         state, other = os.path.join(self.tmp, "webui"), os.path.join(self.tmp, "ws-other")
@@ -1156,8 +1159,8 @@ class ReadyAndBasicTests(Env):
         self.item("daily", "post", "gm @pixels_online one")
         self.item("hints", "post", "gm @pixels_online two")
         self.store.number_items(self.DAY)
-        self.assertEqual(self.a.handle("yes 1").split("\n\n")[0], "Ready to post: 1 item in the WebUI")
-        self.assertEqual(self.a.handle("no 2"), "2 rejected. I will not use it.\n\nThat is everything on today's list.")
+        self.assertEqual(self.a.handle("yes 1").split("\n\n")[0], "Saved in your 'Ready to post' file in the WebUI (1 item).")
+        self.assertEqual(self.a.handle("no 2"), "Done. Number 2 is rejected and I will not use it.\n\nThat was everything on today's list. 🎉")
         self.assertEqual(open(ready.FILE).read().count("```"), 2)                             # rejected items never appear
 
     def test_if_the_file_cannot_be_written_the_text_comes_to_telegram(self):
@@ -1165,7 +1168,7 @@ class ReadyAndBasicTests(Env):
         self.store.number_items(self.DAY)
         a = approvals.Approvals(self.store, self.door, day_fn=lambda: self.DAY, ready_path="/proc/nope/Ready.md")
         r = a.handle("yes 1")
-        self.assertIn("could not write", r)
+        self.assertIn("could not save", r)
         self.assertIn("gm @pixels_online one", r)
 
     def test_a_wiki_article_share_post_is_ready_too_and_the_draft_is_saved(self):
@@ -1174,8 +1177,8 @@ class ReadyAndBasicTests(Env):
         self.store.add_item(self.DAY, "wiki_article_1", "wiki_article", "X", "Honey wiki article", "gm @pixels_online new article on honey", writer="p1/m", payload={"article": art})
         self.store.number_items(self.DAY)
         r = self.a.handle("yes 1")
-        self.assertIn("Ready to post: 1 item in the WebUI", r)
-        self.assertIn("Wiki DRAFT saved", r)
+        self.assertIn("Saved in your 'Ready to post' file in the WebUI (1 item).", r)
+        self.assertIn("Saved as a wiki draft", r)
         self.assertIn("new article on honey", open(ready.FILE).read())
 
     def test_the_empty_file_exists_and_says_so(self):
@@ -1222,10 +1225,10 @@ class ReadyAndBasicTests(Env):
         self.item("daily", "post", "gm @pixels_online one", topic="wiki tip Soil basics")
         self.store.number_items(self.DAY)
         r = self.a.handle("basic 1")
-        self.assertIn("1 rejected as too basic", r)
+        self.assertIn("Number 1 is rejected as too basic", r)
         self.assertEqual(self.store.items_for(self.DAY)[0]["status"], "rejected")
         self.assertIn("Soil basics", self.store.too_basic_terms())
-        self.assertIn("Added 'clayum water'", self.a.handle("basic: clayum water"))
+        self.assertIn("I will never post or suggest \"clayum water\" again", self.a.handle("basic: clayum water"))
         self.assertEqual(telegram.parse_reply("basic 2 3"), ("basic", [2, 3]))
         self.assertEqual(telegram.parse_reply("basic: Honey"), ("basicterm", "Honey"))
 
@@ -1252,7 +1255,7 @@ class ReadyAndBasicTests(Env):
         eng.step_slots(self.DAY)
         daily = [i for i in self.store.items_for(self.DAY) if i["slot"] == "daily"][0]
         self.assertEqual(daily["kind"], "question")
-        self.assertIn("beginner material", daily["text"])
+        self.assertIn("too basic", daily["text"])
         # Pixels NEWS is never refused for its level, even when the checker calls it basic
         self.store.exec("DELETE FROM items")
         import email.utils

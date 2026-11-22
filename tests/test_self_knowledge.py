@@ -80,7 +80,7 @@ class DateTests(Env):
         for bad in ("../../etc/passwd", "ama; DROP TABLE items", "", None, "x" * 500):
             out = status.section(bad, now=NOW) if bad else status.section(bad, now=NOW)
             if bad in ("", None):
-                self.assertIn("Pixin check", out)                                      # nothing given = the doctor
+                self.assertIn("Hi Lizzy, it is Sunday 22 Nov", out)                  # nothing given = the doctor
             else:
                 self.assertTrue(out.startswith("Unknown section. Use one of: doctor, now, ama"), bad)
                 self.assertNotIn("passwd", out.replace("../../etc/passwd", ""))
@@ -127,7 +127,7 @@ class ReadOnlyTests(Env):
                 imported |= {a.name for a in node.names}
             elif isinstance(node, ast.ImportFrom):
                 imported |= {"%s.%s" % (node.module, a.name) for a in node.names}
-        self.assertEqual(sorted(imported), sorted(["datetime", "json", "os", "re", "shutil", "sqlite3", "time", "sys", "night.calendar", "night.logfile"]))      # no store, no model client, no round-up, no network, no subprocess
+        self.assertEqual(sorted(imported), sorted(["datetime", "json", "os", "re", "shutil", "sqlite3", "time", "sys", "night.calendar", "night.logfile", "night.words"]))      # no store, no model client, no round-up, no network, no subprocess
         called = set()
         writes = 0
         for node in ast.walk(tree):
@@ -149,7 +149,7 @@ class ReadOnlyTests(Env):
     def test_no_tracker_yet_is_said_plainly(self):
         os.remove(os.environ["PIXIN_TRACKER_DB"]) if os.path.exists(os.environ["PIXIN_TRACKER_DB"]) else None
         os.environ["PIXIN_TRACKER_DB"] = os.path.join(self.tmp, "none.db")
-        self.assertIn("the tracker does not exist yet", self.sec("ama"))
+        self.assertIn("I have no notebook yet", self.sec("ama"))
         self.assertTrue(self.sec("calendar").startswith("[Now:"))
 
 
@@ -280,84 +280,84 @@ class DoctorTests(Env):
     def test_everything_fine(self):
         self.write("run-once.json", json.dumps({"value": "tracker", "job": "tracker", "started": "2026-11-22 10:00:00 UTC", "status": "finished OK"}))
         out = self.doctor(door=self.good_door())
-        self.assertIn("everything looks fine", out)
-        self.assertIn("OK: night engine, Telegram, website door", out)
-        self.assertNotIn("PROBLEM", out)
+        self.assertIn("Everything looks fine", out)
+        self.assertIn("All good: My night work, Telegram, The website link", out)
+        self.assertNotIn("🔴", out)
 
     def test_an_idle_engine_is_a_problem_with_the_fix(self):
         self.write("heartbeat", "%d" % (NOW.timestamp() - 600))
         out = self.doctor(door=self.good_door())
-        self.assertIn("PROBLEM - night engine: silent for 10 min ago", out.replace("silent for 10 min", "silent for 10 min ago") if "ago" not in out else out)
-        self.assertIn("filter 'pixin-night'", out)
+        self.assertIn("🔴 My night work: I have not been running for 10 min", out)
+        self.assertIn("Redeploy the pixin service in Railway", out)
         os.remove(os.path.join(self.data, "heartbeat"))
-        self.assertIn("WARNING - night engine: no sign of life found yet", self.doctor(door=self.good_door()))
+        self.assertIn("My night work: I cannot tell yet if I am running", self.doctor(door=self.good_door()))
 
     def test_telegram_variables_missing_is_a_problem(self):
         self.info["set"] = ["HERMES_WEBUI_PASSWORD"]
         self.write("env-info.json", json.dumps(self.info))
         out = self.doctor(door=self.good_door())
-        self.assertIn("PROBLEM - Telegram: PIXIN_TELEGRAM_BOT_TOKEN or PIXIN_TELEGRAM_CHAT_ID is not set", out)
+        self.assertIn("🔴 Telegram: I am missing my Telegram login details", out)
 
     def test_a_door_that_does_not_answer_is_a_problem_and_the_token_is_never_shown(self):
         def boom(self):
             raise RuntimeError("HTTP 401 Authorization: Bearer abcdef0123456789abcdef")
         out = self.doctor(door=type("D", (), {"health": boom})())
-        self.assertIn("PROBLEM - website door: does not answer", out)
-        self.assertIn("PIXIN_WIKI_TOKEN must be the same value", out)
+        self.assertIn("🔴 The website link: I cannot reach the website", out)
+        self.assertIn("PIXIN_WIKI_TOKEN must be the same", out)
         self.assertNotIn("abcdef0123456789abcdef", out)
 
     def test_a_failed_night_step_and_an_unsent_list(self):
         self.store.step("2026-11-22", "x_research", "failed", "HTTP 502 from xflux")
         out = self.doctor(now=at("2026-11-22", 5, 0), door=self.good_door())
-        self.assertIn("PROBLEM - night steps: failed: 11-22 x_research: HTTP 502 from xflux", out)
-        self.assertIn("PROBLEM - approval list: today's list was not sent", out)
+        self.assertIn("🔴 Last night's work: some of it did not finish (11-22 x_research: HTTP 502 from xflux)", out)
+        self.assertIn("🔴 Today's list: I did not send your list this morning", out)
         self.store.put("list_day", "2026-11-22")
-        self.assertNotIn("approval list: today's list was not sent", self.doctor(now=at("2026-11-22", 5, 0), door=self.good_door()))
+        self.assertNotIn("I did not send your list this morning", self.doctor(now=at("2026-11-22", 5, 0), door=self.good_door()))
 
     def test_an_ama_transcript_waiting_more_than_a_night_is_stuck(self):
         self.store.add_ama("v1", "Pixels AMA", "", "2026-11-17 22:00:00", "youtube", date_source="owner")
         tid = self.store.add_transcript(1, "x" * 300, 1, "test", now=datetime.datetime(2026, 11, 20, 10, 0, 0))
         out = self.doctor(door=self.good_door())
-        self.assertIn("PROBLEM - AMA 1 recap: the transcript has waited", out)
-        self.assertIn("PIXIN_RUN_ONCE=ama_content:N", out)
+        self.assertIn("🔴 AMA 1 recap: I have had the transcript for", out)
+        self.assertIn("PIXIN_RUN_ONCE=ama_content:2", out)
         self.store.exec("UPDATE transcripts SET used = 1 WHERE id = ?", (tid,))
         self.assertNotIn("AMA 1 recap", self.doctor(door=self.good_door()))
 
     def test_a_one_off_job_that_never_ended(self):
         self.write("run-once.json", json.dumps({"value": "ama_content", "job": "ama_content", "started": "2026-11-22 08:00:00 UTC", "status": "started"}))
-        self.assertIn("WARNING - one-off job: ama_content was started", self.doctor(door=self.good_door()))
+        self.assertIn("🟡 The extra job I was asked to run: it started", self.doctor(door=self.good_door()))
 
     def test_models_missing_old_budget_and_slow(self):
         os.remove(os.path.join(self.data, "models.json"))
-        self.assertIn("PROBLEM - models: no model chain", self.doctor(door=self.good_door()))
+        self.assertIn("🔴 My writing helpers: I have no writing helper set up", self.doctor(door=self.good_door()))
         self.set_chain([("p1", "p1-model")])
         self.write("probe_usage.json", json.dumps({"calls": {"night:p1": 30}}))
         self.write("llm-slow.json", json.dumps({"p9": NOW.timestamp() + 600}))
         out = self.doctor(door=self.good_door())
-        self.assertIn("WARNING - model budget: the night budget (30 calls) is used up for: p1", out)
-        self.assertIn("note - slow models: skipped for a while because they timed out: p9", out)
+        self.assertIn("🟡 My writing helpers: p1 used up their daily limit (30 requests)", out)
+        self.assertIn("ℹ️ My writing helpers: I am skipping p9 for a while because it was too slow", out)
         old = os.path.getmtime(os.path.join(self.data, "models.json")) + 3 * 86400
-        self.assertIn("the chain was last tested", self.doctor(now=datetime.datetime.fromtimestamp(old, UTC), door=self.good_door()))
+        self.assertIn("I last tested them", self.doctor(now=datetime.datetime.fromtimestamp(old, UTC), door=self.good_door()))
 
     def test_giveaway_without_a_prize_and_an_event_without_a_time(self):
         self.store.add_giveaway("2026-11-26")
         self.store.add_event("e", "Tournament event", "", "2026-11-23", "")
         out = self.doctor(door=self.good_door())
-        self.assertIn("WARNING - giveaway: starts in 4 day(s) and the prize is not given yet", out)
+        self.assertIn("🟡 Giveaway: it starts in 4 day(s) and I do not have the prize yet", out)
         self.assertIn("giveaway prize: <the prize>", out)
-        self.assertIn("WARNING - event 1: Tournament event is in 1 day(s) with no start time", out)
-        self.assertIn("event time 1 HH:MM", out)
+        self.assertIn("🟡 Event 1: Tournament event is in 1 day(s) and I do not know the start time", out)
+        self.assertIn("event time 1 17:00", out)
 
     def test_a_round_up_tomorrow_without_a_hub_yes(self):
         out = self.doctor(now=at("2026-12-04", 12, 0), door=self.good_door())
-        self.assertIn("WARNING - community round-up: it runs tomorrow night but the hub test never said YES", out)
+        self.assertIn("🟡 Community round-up: it is planned for tomorrow night but I could not read the community hub", out)
         self.store.put("community_read", "yes api 2026-11-20 n=131")
-        self.assertIn("note - community round-up: runs tomorrow night at about 02:00 SAST", self.doctor(now=at("2026-12-04", 12, 0), door=self.good_door()))
+        self.assertIn("ℹ️ Community round-up: I will write it tomorrow night at about 02:00", self.doctor(now=at("2026-12-04", 12, 0), door=self.good_door()))
 
     def test_problem_lines_in_his_logs_are_counted_in_the_doctor(self):
         logfile.write("night", "ama_content: part 3 of 8 could not be read by any model (no model could answer)", now=NOW.timestamp() - 3600)
         out = self.doctor(door=self.good_door())
-        self.assertIn("note - log: 1 problem line(s) in the last 24 h", out)
+        self.assertIn("ℹ️ My notes: I wrote down 1 problem(s) in the last day", out)
 
     def test_the_doctor_runs_when_nothing_exists_at_all(self):
         os.environ["PIXIN_TRACKER_DB"] = os.path.join(self.tmp, "nothing.db")
@@ -365,7 +365,7 @@ class DoctorTests(Env):
         os.remove(os.path.join(self.data, "heartbeat"))
         out = self.doctor()
         self.assertTrue(out.startswith("[Now: Sun 22 Nov 2026, 14:33 SAST]"))
-        self.assertIn("Pixin check", out)
+        self.assertIn("Hi Lizzy, it is Sunday 22 Nov", out)
 
 
 class LogFileTests(Env):
@@ -510,16 +510,16 @@ class EngineTests(Env):
         self.store.add_item(self.DAY, "daily", "post", "X", "t", "x")
         self.store.number_items(self.DAY)
         reply = eng.approvals.handle("status")
-        self.assertTrue(reply.startswith("List for Sun 22 Nov: 1 pending."), reply[:80])        # the line the old command gave
-        self.assertIn("Pixin check, ", reply)
-        self.assertIn("[Now: ", reply)
+        self.assertTrue(reply.startswith("Your list for Sunday 22 Nov: 1 waiting for your answer."), reply[:80])        # the line the old command gave
+        self.assertIn("Hi Lizzy, it is Sunday 22 Nov", reply)
+        self.assertNotIn("[Now: ", reply)
 
     def test_telegram_status_over_the_bot_end_to_end(self):
         eng = self.engine()
         os.environ["PIXIN_NIGHT_NOW"] = T.at(self.DAY, 12, 0).isoformat()
         self.tg["inject"](nf.TG_CHAT, "status")
         eng.poll_once(timeout=0)
-        self.assertTrue(any("Pixin check, " in m["text"] for m in self.tg["sent"]))
+        self.assertTrue(any("Hi Lizzy, it is Sunday 22 Nov" in m["text"] and "Your list for" in m["text"] for m in self.tg["sent"]))
 
 
 if __name__ == "__main__":

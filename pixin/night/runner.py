@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 
-from . import ama as ama_mod, ama_content, approvals, article_content, article_share, docx as docx_mod, creator_feed, creators as creators_mod, calendar, community_roundup, events as events_mod, logfile, giveaways as giveaways_mod, intake as intake_mod, facts as facts_mod, llm, ready, rules, sources, store as store_mod, telegram, voice, writer, xflux as xflux_mod
+from . import ama as ama_mod, ama_content, approvals, article_content, article_share, docx as docx_mod, creator_feed, creators as creators_mod, calendar, community_roundup, events as events_mod, logfile, giveaways as giveaways_mod, intake as intake_mod, facts as facts_mod, llm, ready, rules, sources, store as store_mod, telegram, voice, words, writer, xflux as xflux_mod
 from .calendar import SAST
 import status as status_mod
 
@@ -209,51 +209,51 @@ class Engine:
             except (TypeError, ValueError):
                 row = None
             if not row:
-                return "A transcript was sent from the site for an AMA I do not know any more (%s), so I did not use it." % str(it.get("title"))[:80], 0
+                return "You sent a transcript from the site for an AMA I no longer know (%s), so I did not use it. Nothing to do unless you meant another AMA: type ama list." % str(it.get("title"))[:80], 0
             self.store.add_chunk("transcript", row["n"], text, "site /admin", self.intake.now())
-            reply = self.intake.finish(row, "site /admin") + " (sent from the site)"
+            reply = self.intake.finish(row, "site /admin")
             self.write_ama_file()
             return reply, 1
         if kind == "ama_date":
             try:
                 n = int(it.get("ref"))
             except (TypeError, ValueError):
-                return "A date was sent from the site for an AMA I do not know (%s), so I did not use it." % str(it.get("title"))[:80], 0
+                return "You sent a date from the site for an AMA I do not know (%s), so I did not use it. Type ama list to see the AMAs I know." % str(it.get("title"))[:80], 0
             day = text.strip()
             why = ama_mod.date_problem(day, self.intake.now())
             if why or not self.store.ama(n):
-                return "The air date sent from the site was not used: %s" % (why or "I have no AMA number %d." % n), 0
-            return self.ama_set_date(n, day, "the site") + " (sent from the site)", 1
+                return "I did not use the air date from the site. %s" % (why or "I do not have AMA number %d. Type ama list to see them." % n), 0
+            return self.ama_set_date(n, day, "the site"), 1
         if kind == "voice":
             posts = [p.strip() for p in re.split(r"\n\s*\n", text) if len(p.strip()) >= 10]
             before = len(voice.examples(self.store))
             for p in posts:
                 voice.add_example(self.store, p)
             total = len(voice.examples(self.store))
-            line = "Voice examples received ✅: %d new post(s), %d saved in total" % (total - before, total)
+            line = "Got your posts ✅ (%d new, %d saved in total)" % (total - before, total)
             if total < voice.MIN_EXAMPLES:
-                line += " (I need at least %d to write the voice guide)." % voice.MIN_EXAMPLES
+                line += ". I need at least %d to learn how you write." % voice.MIN_EXAMPLES
             elif not os.path.exists(writer.VOICE_FILE) and self.store.get("voice_guide_drafted") != "yes":
-                line += ". The voice guide is drafted tonight and comes in the 04:30 list."
+                line += ". Tonight I will write up your style, and it will be in your list at 04:30."
             else:
                 line += "."
             return line, 1
         if kind == "posted":
             reply = self.approvals.posted("all")
-            return ("Button \"Mark all as posted\" (site): " + reply), 1
+            return ("You pressed \"Mark all as posted\" on the site. " + reply), 1
         if kind == "article":
             return self.receive_article(it), 1
         if kind == "creators":
             handles, bad = creators_mod.parse_list(text)
             creators_mod.save(self.store, handles)
             self.store.put("inbox_sig_creators", "")                       # publish the cleaned list back to the page
-            return "Creator list saved ✅ (%d creator%s)%s." % (len(handles), "" if len(handles) == 1 else "s", (", ignored: " + ", ".join(bad[:5])) if bad else ""), 1
+            return "Creator list saved ✅ (%d creator%s)%s." % (len(handles), "" if len(handles) == 1 else "s", (". I skipped these because they do not look like handles: " + ", ".join(bad[:5])) if bad else ""), 1
         if kind == "note":
             n = int(it.get("ref"))
             res = self.approvals._note(n, text)
             self.store.put("inbox_sig_open_questions", "")
-            return ("Answer noted ✅ for question %d." % n) if res.startswith("Thanks") else res, 1
-        return "Something arrived from the site that I do not understand (%s); it was discarded." % str(kind)[:30], 0
+            return ("Thanks ✅ I noted your answer to number %d." % n) if res.startswith("Thanks") else res, 1
+        return "Something came from the site that I did not understand, so I ignored it. Nothing to do. If it was important, send it again."  % (), 0
 
     def receive_article(self, it):
         """An article from the site's Pixin tab: its text (typed or from the Word file) and its pictures are stored; the editing follows (process_articles)."""
@@ -264,10 +264,10 @@ class Engine:
                 try:
                     doc = docx_mod.to_text(self.door.inbox_file(f["id"]))
                 except ValueError as err:
-                    return "Article NOT received: I could not read the Word file (%s). Save it again as .docx, or paste the text." % str(err)[:80]
+                    return "I could not read your Word file, so I did not receive the article. Save it again as .docx, or paste the text on the site."
                 text = (doc + ("\n\n" + text if text else "")).strip()
         if len(text) < 200:
-            return "Article NOT received: there is too little text (%d characters)." % len(text)
+            return "There is too little text to make an article (only %d characters), so I did not receive it. Please send the full text." % len(text)
         level = next((l for l in article_content.LEVELS if l.lower() == str(it.get("ref") or "").strip().lower()), "")            # the Level chosen on the site's form
         videos = [{"id": str(f.get("name") or ""), "where": (f.get("where") or "").strip(), "caption": (f.get("caption") or "").strip()}
                   for f in files if f.get("mime") == "video/youtube" and re.fullmatch(r"[A-Za-z0-9_-]{11}", str(f.get("name") or ""))]          # only the 11-character video ID
@@ -457,7 +457,7 @@ class Engine:
             log("article %d is published: %d share item(s) made for the %s list" % (a["id"], len(ids), day))
             if self.bot:
                 try:
-                    self.bot.send("Article published ✅ \"%s\": the X thread and the Facebook post are in the next list. Say 'share %d' to have them now." % (a["result"].get("title", "")[:80], a["id"]))
+                    self.bot.send("Your article is published ✅ \"%s\". The X thread and Facebook post will be in your next list. Want them now? Type: share %d" % (a["result"].get("title", "")[:80], a["id"]))
                 except telegram.TelegramError as err:
                     log("could not send: %s" % err)
         return made
@@ -476,12 +476,12 @@ class Engine:
         """Telegram 'share N': the X thread and the Facebook post for article N, right now, numbered so 'yes N' works at once. -> the reply text"""
         art = self.store.article(n)
         if not art:
-            return "I have no article number %d." % n
+            return "I do not have article number %d." % n
         if art["status"] != "done" or not art["result"]:
-            return "Article %d has no draft yet (it is %s)." % (n, art["status"])
+            return "Article %d is not ready yet. Try again in a few minutes." % n
         if self.bot:
             try:
-                self.bot.send("Making the X thread and the Facebook post for \"%s\" now (about a minute)..." % art["result"].get("title", "")[:70])
+                self.bot.send("Making the X thread and Facebook post for \"%s\" now. This takes about a minute." % art["result"].get("title", "")[:70])
             except telegram.TelegramError:
                 pass
         day = self.store.get("list_day") or calendar.day_str(calendar.now_sast(clock()))
@@ -502,9 +502,9 @@ class Engine:
             parts.append(approvals.render_item(it))
         dropped = [i["text"] for i in self.store.items_for(day) if i["status"] == "dropped" and i["slot"] in ("article_x_%d" % art["id"], "article_fb_%d" % art["id"])]
         if not parts and not dropped:
-            return "Nothing was made."
-        tail = "Reply: yes %s (approve; it goes to 'Ready to post')." % " / yes ".join(str(numbers[i]) for i in ids) if ids else ""
-        warn = "" if published else "\nThe article is still a DRAFT: post these only after you publish it."
+            return "I could not make anything this time. Type share %d again in a few minutes." % art["id"]
+        tail = "Happy with them? Type: yes %s" % " or yes ".join(str(numbers[i]) for i in ids) if ids else ""
+        warn = "" if published else "\nThe article is not published yet. Post these only after you publish it."
         return "\n\n".join(parts + dropped) + ("\n\n" + tail if tail else "") + warn
 
     def process_articles_throttled(self, every=30):
@@ -565,8 +565,8 @@ class Engine:
             return
         if len(notes) < 3:
             self.store.exec("UPDATE transcripts SET used = 1 WHERE id = ?", (tr["id"],))
-            self.store.add_item(day, slot, "question", "—", "AMA recap " + title, "I read the transcript of \"%s\" but found fewer than 3 things the team clearly confirmed, so I wrote nothing "
-                                "(plans without a date, hopes and ideas are left out on purpose). Tell me what to cover: reply note N: <what to say>, or ama redo %d to try again tomorrow." % (title, row["n"]))
+            self.store.add_item(day, slot, "question", "—", "AMA recap " + title, "I read the transcript of \"%s\" but did not find 3 things the team clearly confirmed, so I wrote nothing. "
+                                "(Plans without a date and hopes are left out on purpose.) Tell me what to cover by typing: note N: <what to say>. Or type: ama redo %d to try again tomorrow." % (title, row["n"]))
             return
         hosts = ama_content.hosts_in(self.store, tr["text"])
         notes_flags = []
@@ -639,14 +639,14 @@ class Engine:
         she deletes it there; the old thread is not to be posted). A recap she rejected is left alone. -> the reply."""
         row = self.store.ama(n)
         if not row:
-            return "I have no AMA number %d." % n
+            return "I do not have AMA number %d. Type ama list to see them." % n
         old_day = ama_mod.sast_day(row)
         old_text, new_text = ama_mod.set_date(self.store, n, day)
-        parts = ["AMA %d: the air date is now %s (it was %s; set via %s)." % (n, new_text, old_text, via)]
+        parts = ["AMA %d now has the date %s (it was %s)." % (n, new_text, old_text)]
         new_title = ama_mod.retitle(row["title"], old_day, day)
         if new_title != row["title"]:
             self.store.set_ama(n, title=new_title)
-            parts.append("Its title said the old date, so it is now \"%s\"." % new_title)
+            parts.append("Its title had the old date, so it is now \"%s\"." % new_title)
         slot = "ama_recap_%d" % n
         made = self.store.all("SELECT id, status FROM items WHERE slot = ? AND status IN ('pending', 'dropped', 'answered', 'approved', 'posted')", (slot,))
         if made and self.store.all("SELECT id FROM transcripts WHERE ama_n = ?", (n,)):
@@ -655,11 +655,11 @@ class Engine:
             for i in kept:
                 self.store.exec("UPDATE items SET slot = ? WHERE id = ?", ("%s_olddate%d" % (slot, i["id"]), i["id"]))
             self.store.exec("UPDATE transcripts SET used = 0 WHERE ama_n = ?", (n,))
-            parts.append("The recap thread and the wiki recap draft are made again with the new date tonight at 02:30 (or right now: PIXIN_RUN_ONCE=ama_content).")
+            parts.append("I will write the recap thread and the wiki draft again with the new date tonight at 02:30.")
             if kept:
-                parts.append("The recap you already approved stays as it was: delete its wiki draft in /admin and do not post its thread (they say the old date).")
+                parts.append("You already approved the old recap, so it stays. It has the old date: delete its wiki draft in the admin page and do not post its thread.")
         elif not self.store.all("SELECT id FROM transcripts WHERE ama_n = ?", (n,)):
-            parts.append("There is no transcript yet: the recap will use this date.")
+            parts.append("There is no transcript yet. The recap will use this date.")
         self.store.put("inbox_sig_amas_waiting", "")                       # the site's list is published again with the new date
         self.write_ama_file()
         log("ama_date: AMA %d %s -> %s (%s)" % (n, old_text, new_text, via))
@@ -674,7 +674,7 @@ class Engine:
         if not row or (row.get("date_source") or "") == "owner" or ama_mod.sast_day(row) != "2026-11-16":
             log("data fix: AMA 1 needs no date correction")
             return
-        self.alert("AMA 1 had the date the stream was scheduled (the YouTube feed). It aired on 18 Nov 2026, so I corrected it. " + self.ama_set_date(1, "2026-11-18", "a one-time correction"))
+        self.alert("AMA 1 had the wrong date (the day it was scheduled, not the day it aired). I fixed it to 18 Nov 2026. " + self.ama_set_date(1, "2026-11-18", "a one-time correction"))
 
     def write_ama_file(self):
         try:
@@ -754,8 +754,7 @@ class Engine:
             log("voice_guide: %d posts from xflux and %d pasted examples (%s); not enough yet" % (len(posts), len(pasted), problem or "no posts found"))
             if not self.store.get("voice_asked"):
                 self.store.put("voice_asked", "yes")
-                self.alert("I could not read the Pixels Dojo X posts through xflux. To write the voice guide please paste at least %d example posts of yours, one per message, "
-                           "each starting with: voice: <the post text>" % voice.MIN_EXAMPLES)
+                self.alert("I could not read your X posts, so I cannot learn how you write yet. Please send me at least %d of your own posts, one per message, like this: voice: <your post>" % voice.MIN_EXAMPLES)
             return
         res = voice.draft_guide(total, log)
         flags = [] if len(total) >= 30 else ["based on only %d posts" % len(total)]
@@ -777,11 +776,10 @@ class Engine:
                                    flags=draft["flags"] + ([spec["note"]] if spec.get("note") else []), payload=payload, idea_id=spec.get("idea_id"))
         return item, draft
 
-    def drop(self, day, slot, topic, reason, idea_id=None):
+    def drop(self, day, slot, topic, reason, idea_id=None, plain=None):
         """The one-line note for a draft that failed the checks twice. Status 'dropped': never numbered, never approvable, and the slot is not redone."""
-        line = "item dropped, reason: %s (%s)" % (str(reason)[:200], str(topic)[:60])
-        log("slot %s: %s" % (slot, line))
-        item_id = self.store.add_item(day, slot, "dropped", "—", topic, line, idea_id=idea_id)
+        log("slot %s: item dropped, reason: %s (%s)" % (slot, str(reason)[:200], str(topic)[:60]))
+        item_id = self.store.add_item(day, slot, "dropped", "—", topic, plain or words.dropped_line(topic, reason, retry=str(slot).startswith("ama_retry")), payload={"reason": str(reason)[:300]}, idea_id=idea_id)
         self.store.set_status(item_id, "dropped")
 
     def build_article(self, spec):
@@ -844,11 +842,10 @@ class Engine:
                 if spec.get("news_key"):
                     self.store.mark_seen("news-used", spec["news_key"])
                 self.store.add_item(day, slot, "question", "—", "too basic: " + spec["topic"],
-                                    "I skipped '%s': it is beginner material, and posts are for mid to advanced players. Give me an advanced angle (reply note N: <angle>), "
-                                    "or leave it and I will pick something else tomorrow." % spec["topic"], idea_id=spec.get("idea_id"))
+                                    "I skipped \"%s\" because it is too basic for your readers. If you want it, type: note N: <a more advanced angle>. If not, do nothing and I will pick something else tomorrow." % spec["topic"], idea_id=spec.get("idea_id"))
             except llm.LLMUnavailable as err:
                 log("slot %s: no model could write it (%s); a question goes to the owner instead" % (slot, str(err)[:120]))
-                self.store.add_item(day, slot, "question", "—", "could not write " + slot, "No model was available tonight to write the %s post. Say 'list' again later, or write it yourself." % slot)
+                self.store.add_item(day, slot, "question", "—", "could not write " + slot, "My writing helpers were all busy or offline tonight, so I could not write one of your posts. Type list again later, or write it yourself.")
             except Exception as err:
                 log("slot %s failed: %s %s" % (slot, type(err).__name__, str(err)[:160]))
                 raise
@@ -861,7 +858,7 @@ class Engine:
 
         def fallback(reason):
             log("community round-up: %s; the hints post runs instead" % reason)
-            self.drop(day, "community_roundup", topic, reason)
+            self.drop(day, "community_roundup", topic, reason, plain="I could not use the community hub this time, so I wrote my normal Saturday post instead. You do not need to do anything.")
             return False
         try:
             data = community_roundup.fetch(self.store, day, log=log)
@@ -927,15 +924,14 @@ class Engine:
                 self.store.set_giveaway(g["n"], reminded=1)
                 when = "a week away" if days == 7 else ("today" if days == 0 else "%d days away" % days)
                 if g["prize"]:
-                    todo = "The prize is saved (%s): I am drafting the giveaway post for your yes." % g["prize"][:120]
+                    todo = "I have the prize (%s) and I am writing the giveaway post for your yes." % g["prize"][:120]
                 else:
-                    todo = ("Please get the prize details ready and send them in Telegram: giveaway prize: <the prize, usually an NFT>   giveaway runnerups: <the runner-up prizes>   "
-                            "(optional: giveaway ends YYYY-MM-DD). When the prize is here I draft the giveaway post for your yes.")
-                self.store.add_item(day, "giveaway", "giveaway", "X", "giveaway reminder " + g["date"], "The monthly X giveaway is %s (%s). %s" % (when, g["date"], todo))
+                    todo = ("Please send me the prize by typing: giveaway prize: <the prize>. Runner-up prizes work the same way: giveaway runnerups: <the prizes>. Then I will write the giveaway post for your yes.")
+                self.store.add_item(day, "giveaway", "giveaway", "X", "giveaway reminder " + g["date"], "The monthly X giveaway is %s (%s). %s" % (when, giveaways_mod.pretty(g["date"]), todo))
             self.giveaway_posts(day, g, today)
             return
         if today.day <= 3 and not self.store.one("SELECT id FROM items WHERE kind = 'question' AND topic = 'giveaway date' AND day >= ?", ((today - datetime.timedelta(days=25)).isoformat(),)):
-            self.store.add_item(day, "giveaway", "question", "—", "giveaway date", "When is this month's X giveaway? Reply: giveaway YYYY-MM-DD. I will remind you a week ahead.")
+            self.store.add_item(day, "giveaway", "question", "—", "giveaway date", "When is this month's X giveaway? Type the date like this: giveaway 2026-12-12. I will remind you a week before.")
 
     def giveaway_posts(self, day, g, today):
         """The night's automatic drafts (each once per giveaway; a rejected or dropped one is only remade on the owner's command)."""
@@ -966,29 +962,29 @@ class Engine:
         giveaways_mod.sync_meta(self.store)
         g = giveaways_mod.current(self.store, today)
         if not g:
-            return "I do not know the giveaway date yet. Tell me first: giveaway 2026-12-12"
+            return "I do not know the giveaway date yet. Type the date like this: giveaway 2026-12-12"
         if not g["prize"]:
-            return "I need the prize first: giveaway prize: <the prize>"
+            return "I need the prize first. Type: giveaway prize: <the prize>"
         if which == "winners":
             which = "winner"
             if not any(p == 1 for p, _ in giveaways_mod.winners_of(self.store, g)):
-                return "Tell me the winner first: winner @handle  (and runner-ups: runnerup @handle)"
+                return "Tell me the winner first. Type: winner @name  (and runner-ups: runnerup @name)"
         slot = "giveaway_%s_%d" % (which, g["n"])
         if self.store.one("SELECT id FROM items WHERE slot = ? AND status IN ('approved', 'posted')", (slot,)):
-            return "That post is already approved (see 'Ready to post'). I do not make a second one."
+            return "That post is already approved. It is in your 'Ready to post' file, so I will not make a second one."
         self.store.exec("DELETE FROM items WHERE slot = ? AND status IN ('pending', 'dropped', 'rejected', 'answered')", (slot,))
         if self.bot:
             try:
-                self.bot.send("Drafting the giveaway %s now (about a minute)..." % ("post" if which == "post" else "winner post"))
+                self.bot.send("Writing the giveaway %s now. This takes about a minute." % ("post" if which == "post" else "winner post"))
             except telegram.TelegramError:
                 pass
         self.store.put("list_day", day)
         try:
             iid = self.make_giveaway_item(day, g, which)
         except llm.LLMUnavailable as err:
-            return "No model could write it right now (%s). Try again in a few minutes." % str(err)[:100]
+            return "My writing helpers are busy right now, so nothing was written. Type the same command again in a few minutes."
         if iid is None:
-            return "\n".join(i["text"] for i in self.store.items_for(day) if i["slot"] == slot and i["status"] == "dropped") or "Nothing was made."
+            return "\n".join(i["text"] for i in self.store.items_for(day) if i["slot"] == slot and i["status"] == "dropped") or "I could not make the post this time. Type the same command again in a few minutes."
         n = self.store.append_numbers(day, [iid])[iid]
         it = self.store.item(iid)
         it["number"] = n

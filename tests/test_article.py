@@ -67,7 +67,7 @@ class ArticleTests(T.Env):
         self.receive(text="", files=[{"id": 7, "name": "guide.docx", "mime": "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "size": 100}])
         self.assertTrue(self.store.article(1)["source"].startswith("# Farming guide\n\nMy guide to farming"))
         self.receive(text="")                                                               # nothing at all: not received, still acknowledged
-        self.assertTrue(any("NOT received" in s for s in self.sent()))
+        self.assertTrue(any("did not receive" in s for s in self.sent()))
 
     def test_the_article_is_edited_into_a_draft_the_link_goes_to_telegram_and_the_share_post_to_the_next_list(self):
         self.receive(text=TEXT, title="Farm guide")
@@ -206,7 +206,7 @@ class ArticleTests(T.Env):
         self.assertIn("(version 2)", msgs[1])
         self.assertIn("earlier draft stays", msgs[1])
         # "article redo 1 full" edits the text again
-        self.assertIn("from scratch", it.handle(dict(msg, text="article redo 1 full")))
+        self.assertIn("from the start", it.handle(dict(msg, text="article redo 1 full")))
         self.assertIsNone(self.store.article(1)["edited"])
 
     def test_youtube_videos_are_placed_with_the_same_rules_as_pictures_and_listed_in_the_draft_message(self):

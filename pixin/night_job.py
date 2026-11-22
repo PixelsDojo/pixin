@@ -123,7 +123,7 @@ def job_ama_content(eng, day):
         out("item %s: %s [%s] flags=%d written=%s checked=%s" % (it["number"] or "-", it["slot"], it["status"], len(it["flags"]), it["writer"], it["checker"] or "-"))
     notes = [it for it in eng.store.items_for(day) if it["slot"].startswith("ama_retry")]
     for it in notes:
-        out("NOTE ON THE LIST: " + it["text"])
+        out("NOTE ON THE LIST: " + ((it.get("payload") or {}).get("reason") or it["text"]))
     if not waiting:
         out("NOTHING WAS MADE: no transcript is waiting. ('ama list' in Telegram: the AMA must say [got]; a transcript already used makes the recap only once, 'ama redo N' makes it again.)")
         return 1
@@ -295,7 +295,7 @@ def job_telegram_test(eng, day):
     try:
         me = eng.bot._call("getMe", {})
         out("the bot is @%s" % me.get("username"))
-        eng.bot.send("Pixin test: your Telegram is connected. From tomorrow your list arrives at 04:30 SAST. Reply 'help' to see what you can answer.")
+        eng.bot.send("Hi Lizzy, this is a test from Pixin. Your Telegram is connected ✅ From tomorrow your list arrives at 04:30 (South African time). Type help to see what you can say.")
         out("a test message was sent to chat %s" % eng.bot.chat_id)
         return 0
     except telegram.TelegramError as err:

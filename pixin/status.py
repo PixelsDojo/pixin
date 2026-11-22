@@ -17,7 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 import sys  # noqa: E402
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
-from night import calendar, logfile  # noqa: E402  (both standard library only, no side effects)
+from night import calendar, logfile, words  # noqa: E402  (all standard library only, no side effects)
 
 SECTIONS = ("doctor", "now", "ama", "queue", "calendar", "events", "giveaway", "roundup", "lastrun", "models", "errors", "versions", "jobs", "variables")
 SAST = calendar.SAST
@@ -90,7 +90,7 @@ class Tracker:
         self.con = None
         self.error = ""
         if not os.path.exists(self.path):
-            self.error = "the tracker does not exist yet (nothing has run on this volume)"
+            self.error = "I have no notebook yet (nothing has run on this volume)"
             return
         try:
             self.con = sqlite3.connect("file:%s?mode=ro" % self.path, uri=True, timeout=5)
@@ -431,25 +431,25 @@ def run_checks(ctx):
     # 1. is the night engine alive
     hb = heartbeat_seconds(ctx)
     if hb is None:
-        out.append(check("warn", "night engine", "no sign of life found yet (the service may have just started)", "wait 2 minutes and ask again; if it stays, redeploy the pixin service and read the deploy log, filter 'pixin-night'"))
+        out.append(check("warn", "My night work", "I cannot tell yet if I am running (I may have just started)", "Wait 2 minutes and type status again. If it still says this, redeploy the pixin service in Railway"))
     elif hb > HEARTBEAT_STALE_S:
-        out.append(check("fail", "night engine", "silent for %s: it is not running" % ago(now - datetime.timedelta(seconds=hb), now), "Railway > pixin service > deploy log, filter 'pixin-night'; redeploy the pixin service. Check PIXIN_TELEGRAM_BOT_TOKEN and PIXIN_TELEGRAM_CHAT_ID are set (without them it idles)"))
+        out.append(check("fail", "My night work", "I have not been running for %s" % ago(now - datetime.timedelta(seconds=hb), now).replace(" ago", ""), "Redeploy the pixin service in Railway. If it stays stopped, send this to Claude: the pixin deploy log with 'pixin-night' in the filter"))
     else:
-        out.append(check("ok", "night engine", "running"))
+        out.append(check("ok", "My night work", "running"))
     # 2. Telegram variables
     if info:
         if "PIXIN_TELEGRAM_BOT_TOKEN" not in names or "PIXIN_TELEGRAM_CHAT_ID" not in names:
-            out.append(check("fail", "Telegram", "PIXIN_TELEGRAM_BOT_TOKEN or PIXIN_TELEGRAM_CHAT_ID is not set: the engine stays idle and sends nothing", "set both on the pixin service (Railway > Variables)"))
+            out.append(check("fail", "Telegram", "I am missing my Telegram login details, so I cannot send you anything", "In Railway, on the pixin service, set PIXIN_TELEGRAM_BOT_TOKEN and PIXIN_TELEGRAM_CHAT_ID"))
         else:
-            out.append(check("ok", "Telegram", "variables set"))
+            out.append(check("ok", "Telegram", "set up"))
     # 3. the website's door
     door = ctx.get("door")
     if door:
         try:
             h = door.health()
-            out.append(check("ok", "website door", "answers (site commit %s)" % (h.get("commit") or "unknown")))
+            out.append(check("ok", "The website link", "working (site version %s)" % (h.get("commit") or "unknown")))
         except Exception as err:
-            out.append(check("fail", "website door", "does not answer (%s)" % clip(scrub(err), 90), "PIXIN_WIKI_TOKEN must be the same value on the site and the pixin service; PIXIN_WIKI_BASE_URL must be right; is the site deploy healthy?"))
+            out.append(check("fail", "The website link", "I cannot reach the website, so I cannot save wiki drafts", "Open pixelsdojo.xyz to see if the site is up. If it is, the PIXIN_WIKI_TOKEN must be the same on the site and on the pixin service in Railway (%s)" % clip(scrub(err), 60)))
     # 4. last nights
     today = now.strftime("%Y-%m-%d")
     yest = (now - datetime.timedelta(days=1)).strftime("%Y-%m-%d")
@@ -458,68 +458,68 @@ def run_checks(ctx):
         for r in t.all("SELECT step, status, detail FROM runs WHERE day = ? AND status != 'done'", (day,)):
             failed.append("%s %s: %s" % (day[5:], r["step"], clip(r["detail"], 80)))
     if failed:
-        out.append(check("fail", "night steps", "failed: " + "; ".join(failed[:4]), "read the deploy log, filter 'pixin-night', for the reason; `list` in Telegram shows what was still made; PIXIN_RUN_ONCE=night_now:N runs it all again"))
+        out.append(check("fail", "Last night's work", "some of it did not finish (" + "; ".join(failed[:4]) + ")", "Type list to see what I did make. To run it all again, set PIXIN_RUN_ONCE=night_now:2 in Railway"))
     else:
-        out.append(check("ok", "night steps", "no failed step today or yesterday"))
+        out.append(check("ok", "Last night's work", "finished fine"))
     if (now.hour, now.minute) >= (4, 40) and t.con and t.get("list_day") != today and t.all("SELECT 1 FROM runs WHERE day = ?", (today,)):
-        out.append(check("fail", "approval list", "today's list was not sent", "Telegram `list` asks for it again; check Telegram variables and the deploy log"))
+        out.append(check("fail", "Today's list", "I did not send your list this morning", "Type list and I will send it now"))
     # 5. AMA transcripts
     for r in t.all("SELECT t.id, t.ama_n, t.got, a.title FROM transcripts t LEFT JOIN amas a ON a.n = t.ama_n WHERE t.used = 0"):
         got = utc(r["got"])
         if got and (now - got) > datetime.timedelta(hours=26):
-            out.append(check("fail", "AMA %s recap" % r["ama_n"], "the transcript has waited %s without a recap" % ago(got, now).replace(" ago", ""),
-                             "PIXIN_RUN_ONCE=ama_content:N (a NEW value) and read the deploy log, filter 'pixin-run-once'; it carries on from the parts already read"))
+            out.append(check("fail", "AMA %s recap" % r["ama_n"], "I have had the transcript for %s but no recap came out" % ago(got, now).replace(" ago", ""),
+                             "In Railway, set PIXIN_RUN_ONCE=ama_content:2 (a new number each time). I carry on from where I stopped"))
     waiting = t.all("SELECT n, title FROM amas WHERE status = 'waiting'")
     if waiting:
-        out.append(check("info", "AMA transcripts", "waiting for a transcript: " + "; ".join("%d %s" % (r["n"], clip(r["title"], 35)) for r in waiting[:3]), "paste it in /admin > Pixin or send it in Telegram"))
+        out.append(check("info", "AMA transcripts", "I am waiting for the transcript of " + "; ".join("%d %s" % (r["n"], clip(r["title"], 35)) for r in waiting[:3]), "Send it in Telegram, or on the site in the admin page, Pixin tab"))
     # 6. one-off jobs
     mark = read_json("run-once.json", {}) or {}
     if mark.get("status") == "started":
         st = utc((mark.get("started") or "").replace(" UTC", ""))
         if st and (now - st) > datetime.timedelta(minutes=70):
-            out.append(check("warn", "one-off job", "%s was started %s and never reported an end (stopped?)" % (mark.get("job"), ago(st, now)), "read the deploy log, filter 'pixin-run-once'; run again with a new value (%s:2)" % mark.get("job")))
+            out.append(check("warn", "The extra job I was asked to run", "it started %s and never said it finished" % ago(st, now), "Run it again with a new number in Railway: PIXIN_RUN_ONCE=%s:2" % mark.get("job")))
     # 7. models
     cfg = read_json("models.json", {}) or {}
     if not (cfg.get("selection") or {}).get("primary"):
-        out.append(check("fail", "models", "no model chain", "check at least one provider key is set (section variables); read the deploy log, filter 'pixin-probe'"))
+        out.append(check("fail", "My writing helpers", "I have no writing helper set up", "Check that at least one AI key is set in Railway (ask me: show the variables)"))
     else:
-        out.append(check("ok", "models", "chain of %d model(s), first %s" % (1 + len(cfg["selection"].get("fallbacks") or []), cfg["selection"]["primary"].get("provider"))))
+        out.append(check("ok", "My writing helpers", "%d ready, first choice %s" % (1 + len(cfg["selection"].get("fallbacks") or []), cfg["selection"]["primary"].get("provider"))))
         try:
             age_h = (now.timestamp() - os.path.getmtime(os.path.join(data_dir(), "models.json"))) / 3600.0
             if age_h > 48:
-                out.append(check("warn", "models", "the chain was last tested %d h ago" % age_h, "PIXIN_RUN_ONCE=probe:N tests the providers now"))
+                out.append(check("warn", "My writing helpers", "I last tested them %d hours ago" % age_h, "To test them now, set PIXIN_RUN_ONCE=probe:2 in Railway"))
         except OSError:
             pass
     cap = int((info.get("values") or {}).get("PIXIN_NIGHT_DAILY_CALLS") or 30)
     calls = ((read_json("probe_usage.json", {}) or {}).get("calls") or {})
     spent = [k[6:] for k, v in calls.items() if k.startswith("night:") and v >= cap]
     if spent:
-        out.append(check("warn", "model budget", "the night budget (%d calls) is used up for: %s" % (cap, ", ".join(spent)), "the next provider in the chain answers; it resets at midnight UTC"))
+        out.append(check("warn", "My writing helpers", "%s used up their daily limit (%d requests). The next one takes over, and it resets at 02:00 South African time" % (", ".join(spent), cap), ""))
     slow = [p for p, u in (read_json("llm-slow.json", {}) or {}).items() if isinstance(u, (int, float)) and u > now.timestamp()]
     if slow:
-        out.append(check("info", "slow models", "skipped for a while because they timed out: " + ", ".join(slow)))
+        out.append(check("info", "My writing helpers", "I am skipping %s for a while because it was too slow" % ", ".join(slow)))
     # 8. xflux
     if info and "XFLUX_API_KEY" not in names:
-        out.append(check("info", "X research", "XFLUX_API_KEY is not set: no X reading"))
+        out.append(check("info", "Reading X", "I cannot read X posts because that key is not set"))
     # 9. disk and tracker
     try:
         free = shutil.disk_usage(data_dir() if os.path.isdir(data_dir()) else "/").free / 1048576.0
         if free < 100:
-            out.append(check("fail", "disk", "only %d MB free on the volume" % free, "Railway > pixin service > Volume: make it bigger; old logs rotate on their own"))
+            out.append(check("fail", "Storage space", "only %d MB is left" % free, "In Railway, make the pixin volume bigger"))
         elif free < 300:
-            out.append(check("warn", "disk", "%d MB free on the volume" % free, "Railway > Volume: consider a bigger one"))
+            out.append(check("warn", "Storage space", "%d MB is left" % free, "Think about making the pixin volume bigger in Railway"))
     except OSError:
         pass
     qc = t.quick_check()
     if t.con and qc != "ok":
-        out.append(check("fail", "tracker", "the database check says: %s" % clip(qc, 80), "this needs a Claude Code session (see the manual); do not delete the volume"))
+        out.append(check("fail", "My memory", "my notebook may be damaged (%s)" % clip(qc, 80), "Do not delete the volume. Ask Claude for help and say this"))
     # 10. giveaway
     g = t.one("SELECT date, prize FROM giveaways ORDER BY date DESC LIMIT 1")
     if g:
         try:
             days = (datetime.date.fromisoformat(g["date"]) - now.date()).days
             if 0 <= days <= 7 and not g["prize"]:
-                out.append(check("warn", "giveaway", "starts in %d day(s) and the prize is not given yet" % days, "Telegram: giveaway prize: <the prize>   giveaway runnerups: <the prizes>"))
+                out.append(check("warn", "Giveaway", "it starts in %d day(s) and I do not have the prize yet" % days, "Type: giveaway prize: <the prize>"))
         except ValueError:
             pass
     # 11. events
@@ -529,41 +529,43 @@ def run_checks(ctx):
         except ValueError:
             continue
         if 0 <= d <= 2:
-            out.append(check("warn", "event %d" % e["n"], "%s is in %d day(s) with no start time: no reminder will come" % (clip(e["title"], 35), d), "Telegram: event time %d HH:MM" % e["n"]))
+            out.append(check("warn", "Event %d" % e["n"], "%s is in %d day(s) and I do not know the start time, so I cannot remind you" % (clip(e["title"], 35), d), "Type: event time %d 17:00" % e["n"]))
     # 12. round-up
     tomorrow = now.date() + datetime.timedelta(days=1)
     if calendar.community_saturday(tomorrow) or calendar.community_saturday(now.date()):
         res = t.get("community_read") or ""
         if not res.startswith("yes"):
-            out.append(check("warn", "community round-up", "it runs %s but the hub test never said YES (last: %s)" % ("tonight" if calendar.community_saturday(now.date()) else "tomorrow night", res or "never run"), "PIXIN_RUN_ONCE=community_roundup_check:N"))
+            out.append(check("warn", "Community round-up", "it is planned for %s but I could not read the community hub the last time I tried" % ("tonight" if calendar.community_saturday(now.date()) else "tomorrow night"), "To test it, set PIXIN_RUN_ONCE=community_roundup_check:4 in Railway"))
         else:
-            out.append(check("info", "community round-up", "runs %s at about 02:00 SAST" % ("tonight" if calendar.community_saturday(now.date()) else "tomorrow night")))
+            out.append(check("info", "Community round-up", "I will write it %s at about 02:00" % ("tonight" if calendar.community_saturday(now.date()) else "tomorrow night")))
     # 13. problems in his logs
     count, found = recent_problems(24, now, 3)
     if count:
-        out.append(check("info", "log", "%d problem line(s) in the last 24 h; newest: %s" % (count, clip(found[0][1], 110)), "ask me for section errors"))
+        out.append(check("info", "My notes", "I wrote down %d problem(s) in the last day. The newest: %s" % (count, clip(found[0][1], 110)), "Ask me: what went wrong lately?"))
     # 14. old pending decisions
     old = t.one("SELECT COUNT(*) AS c FROM items WHERE status = 'pending' AND day < ?", ((now - datetime.timedelta(days=2)).strftime("%Y-%m-%d"),))
     if old and old["c"]:
-        out.append(check("info", "approvals", "%d item(s) from earlier days still wait for a yes or no" % old["c"], "`list` in Telegram, or reject what is old"))
+        out.append(check("info", "Old items", "%d thing(s) from earlier days still wait for your yes or no" % old["c"], "Type list to see them, or say no to the old ones"))
     return out
 
 
 def doctor_text(ctx):
+    """The health check in plain words: a greeting with the weekday and date, one line saying how things are, then each thing that needs a look with what to do."""
     checks = run_checks(ctx)
     order = {"fail": 0, "warn": 1, "info": 2, "ok": 3}
     checks.sort(key=lambda c: order[c["level"]])
     nf, nw = sum(1 for c in checks if c["level"] == "fail"), sum(1 for c in checks if c["level"] == "warn")
-    head = "Pixin check, %s: %s" % (stamp(ctx["now"]), "everything looks fine." if not nf and not nw else "%d problem%s, %d warning%s." % (nf, "" if nf == 1 else "s", nw, "" if nw == 1 else "s"))
+    todo = nf + nw
+    head = "Hi Lizzy, it is %s. %s" % (words.weekday_date(ctx["now"]), "Everything looks fine ✅" if not todo else ("I found %d thing%s to look at." % (todo, "" if todo == 1 else "s")))
     lines = [head]
     for c in checks:
         if c["level"] == "ok":
             continue
-        mark = {"fail": "PROBLEM", "warn": "WARNING", "info": "note"}[c["level"]]
-        lines.append("%s - %s: %s.%s" % (mark, c["label"], c["msg"].rstrip("."), (" What to do: " + c["fix"] + ".") if c["fix"] else ""))
+        mark = {"fail": "🔴", "warn": "🟡", "info": "ℹ️"}[c["level"]]
+        lines.append("%s %s: %s.%s" % (mark, c["label"], c["msg"].rstrip("."), (" " + c["fix"].rstrip(".") + ".") if c["fix"] else ""))
     oks = [c["label"] for c in checks if c["level"] == "ok"]
     if oks:
-        lines.append("OK: " + ", ".join(oks) + ".")
+        lines.append("All good: " + ", ".join(oks) + ".")
     return "\n".join(lines)
 
 

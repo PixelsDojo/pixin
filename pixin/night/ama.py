@@ -8,7 +8,7 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
-from . import sources, calendar
+from . import sources, calendar, words
 
 CHANNEL_ID = os.environ.get("PIXIN_YT_CHANNEL_ID", "UCGWT4IEdvQNO8ttikHiuJLA")          # @pixels_xyz
 FEED_URL = os.environ.get("PIXIN_YT_FEED_URL") or "https://www.youtube.com/feeds/videos.xml?channel_id=" + CHANNEL_ID
@@ -81,7 +81,7 @@ def date_hint(row):
     """A line for the reminder when the date may be wrong: the YouTube feed gives the day the stream was SCHEDULED, which can be earlier than the day it aired."""
     if (row.get("date_source") or "") in ("owner", "page"):
         return ""
-    return "The date comes from the %s: it may be the day it was scheduled. If it aired on another day: ama date %d YYYY-MM-DD" % ("YouTube feed" if (row.get("date_source") or "feed") == "feed" else "announcement post", row["n"])
+    return "I am not sure of this date. It comes from %s and may be the day it was scheduled. If it aired on another day, type: ama date %d 2026-11-18" % ("YouTube" if (row.get("date_source") or "feed") == "feed" else "the announcement post", row["n"])
 
 
 # the stream's own page knows when it really started (a scheduled stream's feed entry only has the day it was created)
@@ -118,12 +118,12 @@ def date_problem(day, now_ts):
     try:
         d = datetime.date.fromisoformat(day)
     except ValueError:
-        return "%s is not a real day. Use YYYY-MM-DD, for example 2026-11-18." % day
+        return "%s is not a real day. Type it like this: 2026-11-18" % day
     today = (datetime.datetime.fromtimestamp(now_ts, calendar.SAST)).date()
     if d > today + datetime.timedelta(days=1):
-        return "%s is in the future: an AMA that already aired cannot have that date." % day
+        return "%s is in the future, so it cannot be the day an AMA aired. Check the date and try again." % day
     if d < today - datetime.timedelta(days=400):
-        return "%s is more than a year ago: I do not trust that." % day
+        return "%s is more than a year ago, so I do not trust it. Check the date and try again." % day
     return ""
 
 
@@ -261,13 +261,13 @@ def due(row, now):
 
 
 def reminder_text(rows):
-    lines = ["AMA transcript should be out: paste it."]
+    lines = ["Hi %s, the AMA transcript should be out now. Please send it to me." % words.OWNER]
     for r in rows:
-        lines.append("%d. %s | stream: %s%s" % (r["n"], r["title"], when_text(r), (" | " + r["link"]) if r["link"] else ""))
+        lines.append("%d. %s (aired %s)%s" % (r["n"], r["title"], when_text(r), (" " + r["link"]) if r["link"] else ""))
         if date_hint(r):
             lines.append("   (" + date_hint(r) + ")")
-    lines.append("Easiest from a laptop: the site's /admin page, \"Send transcript to Pixin\". The list is also in the WebUI file \"AMA waiting.md\". Or here in Telegram: a .txt file, or messages starting with transcript: <text> (then: transcript done); with several AMAs waiting, transcript 2: <text>. "
-                 "I remind you every day until it is here. Already covered: ama done %d. Not needed: ama skip %d." % (rows[0]["n"], rows[0]["n"]))
+    lines.append("Easiest: on the site, in the admin page, use \"Send transcript to Pixin\". Or send the file here. The list of waiting AMAs is also in the WebUI file \"AMA waiting.md\". I ask again every day until I have it.")
+    lines.append("Already covered it? Type: ama done %d. Not needed? Type: ama skip %d." % (rows[0]["n"], rows[0]["n"]))
     return "\n".join(lines)
 
 

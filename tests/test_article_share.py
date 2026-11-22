@@ -82,7 +82,7 @@ class ShareTests(T.Env):
         self.assertEqual((fb["kind"], fb["platform"]), ("post", "Facebook"))
         self.assertEqual(rules.fb_check(fb["text"], LINK), [])
         self.assertTrue(fb["text"].endswith(LINK) and 3 <= len(set(w.lower() for w in __import__("re").findall(r"#\w+", fb["text"]))) <= 5)
-        self.assertTrue(any(s.startswith("Article published ✅") and "share 1" in s for s in self.sent()))
+        self.assertTrue(any(s.startswith("Your article is published ✅") and "share 1" in s for s in self.sent()))
         self.assertEqual(self.check(), 0)                                                                      # once only
         self.assertEqual(len(self.shares("2026-11-19")), 2)
 
@@ -94,7 +94,7 @@ class ShareTests(T.Env):
         self.store.number_items("2026-11-19")
         a = approvals.Approvals(self.store, self.door, day_fn=lambda: "2026-11-19")
         reply = a.handle("yes all")
-        self.assertIn("Ready to post: 2 items", reply)
+        self.assertIn("(2 items)", reply)
         text = open(ready.FILE).read()
         self.assertIn(" · Facebook post · ", text)
         self.assertIn("Paste this into Facebook", text)
@@ -109,16 +109,16 @@ class ShareTests(T.Env):
         it = runner.intake_mod.Intake(self.store, self.eng.bot, now_fn=lambda: 1.0, on_share=self.eng.share_now)
         with contextlib.redirect_stdout(io.StringIO()):
             reply = it.handle({"update_id": 1, "chat": nf.TG_CHAT, "text": "share 1", "caption": "", "document": None, "photos": []})
-        self.assertTrue(any(s.startswith("Making the X thread and the Facebook post") for s in self.sent()))      # an acknowledgement first
-        self.assertIn("2. Thread · X", reply)                                                                  # numbered after item 1, which keeps its number
-        self.assertIn("3. Post · Facebook", reply)
-        self.assertIn("Reply: yes 2 / yes 3", reply)
-        self.assertIn("still a DRAFT", reply)                                                                  # not published yet: a warning
+        self.assertTrue(any(s.startswith("Making the X thread and Facebook post") for s in self.sent()))      # an acknowledgement first
+        self.assertIn("2. X thread", reply)                                                                  # numbered after item 1, which keeps its number
+        self.assertIn("3. Facebook post", reply)
+        self.assertIn("Type: yes 2 or yes 3", reply)
+        self.assertIn("not published yet", reply)                                                                  # not published yet: a warning
         self.assertEqual(self.store.by_number(self.DAY, 1)["slot"], "daily")
         a = approvals.Approvals(self.store, self.door, day_fn=lambda: self.DAY)
-        self.assertIn("Ready to post: 2 items", a.handle("yes 2 3"))
+        self.assertIn("(2 items)", a.handle("yes 2 3"))
         self.assertEqual(self.check(), 0)                                                                      # share N marks it shared: no second round when she publishes
-        self.assertIn("I have no article number 9", self.eng.share_now(9))
+        self.assertIn("I do not have article number 9", self.eng.share_now(9))
 
     def test_a_thread_with_the_wrong_length_is_rewritten_and_one_that_keeps_failing_is_dropped_with_a_reason(self):
         self.make_article(TEXT + " THREADBAD")
@@ -134,8 +134,8 @@ class ShareTests(T.Env):
         self.check()
         notes = {i["slot"]: i for i in self.shares("2026-11-19")}
         self.assertEqual({k: v["status"] for k, v in notes.items()}, {"article_x_1": "dropped", "article_fb_1": "dropped"})
-        self.assertIn("item dropped, reason: X:", notes["article_x_1"]["text"])
-        self.assertIn("item dropped, reason: Facebook:", notes["article_fb_1"]["text"])
+        self.assertIn("X:", notes["article_x_1"]["payload"]["reason"])
+        self.assertIn("Facebook:", notes["article_fb_1"]["payload"]["reason"])
 
 
 if __name__ == "__main__":

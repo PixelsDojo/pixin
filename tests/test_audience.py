@@ -111,8 +111,8 @@ class EngineTests(T.Env):
             again = it.handle(msg("share 1 redo"))
             third = it.handle(msg("share 1 again"))
         for r in (first, again, third):
-            self.assertIn("Thread · X", r)
-            self.assertIn("Post · Facebook", r)
+            self.assertIn("X thread", r)
+            self.assertIn("Facebook post", r)
         day = self.store.get("list_day")
         pending = [i for i in self.store.items_for(day) if i["slot"] in ("article_x_1", "article_fb_1") and i["status"] == "pending"]
         self.assertEqual(len(pending), 2)                                                                  # the redo replaced the undecided ones: no duplicates

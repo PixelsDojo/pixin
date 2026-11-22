@@ -213,3 +213,15 @@ Method D (Gemini video) is parked: the code stays, off by default.
 
 ## AMA dates (decided 20 Nov)
 - The YouTube feed gives the day a stream was scheduled, not the day it aired: use the stream page's real start where available (flagged "from the feed" when not); the owner can set the real date with Telegram `ama date N YYYY-MM-DD` or the /admin Pixin form (a field next to the transcript box + an AMA date form for any AMA). A changed date updates the title (if it names the old date) and makes the recap thread + wiki draft again (an approved one stays; she deletes the old wiki draft). AMA 1 was corrected to Wed 18 Nov 2026.
+
+## How Pixin talks to Lizzy (decided 22 Nov, built in the checker + plain-language release)
+Lizzy has ADHD and no shell, so every message from Pixin must be easy to read. These rules apply to Telegram, the WebUI chat (SOUL.md), the doctor / `status` and every template in the code. The words live in one place (`pixin/night/words.py`).
+- **Greeting.** A short, friendly hello with the weekday and the date ("Hi Lizzy, it is Monday 23 Nov.").
+- **Plain words.** Everyday words and short sentences. No internal terms the owner never needs: "facts", "checker", "item dropped", "thread:", job names, slot names, raw error text.
+- **Errors.** Say what happened, whether Lizzy has to do anything ("You do not need to do anything" when she does not), and the ONE exact thing to type or press when she does.
+- **The daily list.** At most 6 lines before the items. Items are numbered, one plain line each ("1. X post - gm Pixels..."). The list ends with "Type help for all commands." and carries NO command menu. A skipped idea is one plain sentence ("I skipped 1 idea ... You do not need to do anything.").
+- **Help.** The long command menu appears ONLY on `help`, split into groups: Daily list, AMAs, Events, Giveaways, Articles. `help daily` (or amas, events, giveaways, articles) shows one group. A message Pixin does not understand gets one line ("Sorry, I did not get that. Type help to see what you can say."), never the menu.
+- **Technical reasons** appear only in `show N` (who wrote it, who checked it, what was flagged), `show dropped` (why an idea was skipped) and the logs. The raw reason is kept in the item, so nothing is lost.
+- **Say what you did and did not do** (also in SOUL.md).
+- **Checker and thread numbering.** Numbers that only count the tweets of a thread (1/5, 1/, 1., 1), (1/5), [1/5], Part 1, Tweet 2, 1 of 5, number emojis) are not facts and are never checked. A real number in the text (12 new quests) is still checked against the facts.
+- **Audience (SOUL.md).** For Pixin's own topic picks the readers are mid-to-advanced players (no basics like Clayum or first-day tasks). Lizzy's articles, AMAs and news are always shared.

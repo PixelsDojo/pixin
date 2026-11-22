@@ -97,13 +97,13 @@ def winner_spec(g, winners):
 def status_text(store, today):
     g = current(store, today)
     if not g:
-        return "No giveaway is set up. Tell me the date: giveaway 2026-12-12"
+        return "No giveaway is set up yet. Type the date like this: giveaway 2026-12-12"
     w = winners_of(store, g)
-    lines = ["Giveaway %d: %s%s" % (g["n"], pretty(g["date"]), (", ends " + pretty(g["ends"])) if g.get("ends") else ""),
-             "Prize: %s" % (g["prize"] or "not given yet (giveaway prize: <the prize>)"),
-             "Runner-up prizes: %s" % (g["runner_prizes"] or "not given (giveaway runnerups: <the prizes>)"),
-             "Entry: " + "; ".join(RULES) + ". Winners are drawn by you (random wheel); I never pick.",
-             "Result: %s" % (", ".join("%s @%s" % ("winner" if p == 1 else "runner-up %d" % (p - 1), h) for p, h in w) or "not told yet (winner @handle, runnerup @handle)")]
+    lines = ["Giveaway: %s%s" % (pretty(g["date"]), (", ends " + pretty(g["ends"])) if g.get("ends") else ""),
+             "Prize: %s" % (g["prize"] or "not given yet. Type: giveaway prize: <the prize>"),
+             "Runner-up prizes: %s" % (g["runner_prizes"] or "none yet. Type: giveaway runnerups: <the prizes>"),
+             "How to enter: " + "; ".join(RULES) + ". You spin the wheel and pick the winner. I never pick.",
+             "Winner: %s" % (", ".join("%s @%s" % ("winner" if p == 1 else "runner-up %d" % (p - 1), h) for p, h in w) or "not told yet. Type: winner @name")]
     return "\n".join(lines)
 
 
@@ -116,18 +116,18 @@ def handle_command(store, cmd, today):
         return status_text(store, today)
     g = current(store, today)
     if not g:
-        return "I do not know the giveaway date yet. Tell me first: giveaway 2026-12-12"
+        return "I do not know the giveaway date yet. Type the date like this: giveaway 2026-12-12"
     if kind == "giveaway_prize":
         store.set_giveaway(g["n"], prize=cmd[1][:300])
-        return "Prize saved: %s.%s" % (cmd[1][:300], " I will draft the giveaway post for your yes (tonight, or now: giveaway post)." if 0 <= (day_of(g) - today).days <= REMIND_DAYS else
-                                      " I draft the post for your yes from %s on (or now: giveaway post)." % pretty((day_of(g) - datetime.timedelta(days=REMIND_DAYS)).isoformat()))
+        return "Prize saved: %s.%s" % (cmd[1][:300], " I will write the giveaway post for your yes tonight. Want it now? Type: giveaway post" if 0 <= (day_of(g) - today).days <= REMIND_DAYS else
+                                      " I will write the post for your yes from %s. Want it now? Type: giveaway post" % pretty((day_of(g) - datetime.timedelta(days=REMIND_DAYS)).isoformat()))
     if kind == "giveaway_runner":
         none = re.match(r"(?i)^(none|no|-)$", cmd[1].strip())
         store.set_giveaway(g["n"], runner_prizes="" if none else cmd[1][:300])
-        return "Runner-up prizes %s." % ("cleared (the post will not mention any)" if none else "saved: " + cmd[1][:300])
+        return "Runner-up prizes %s." % ("removed. The post will not mention any" if none else "saved: " + cmd[1][:300])
     if kind == "giveaway_end":
         store.set_giveaway(g["n"], ends=cmd[1])
-        return "The giveaway ends %s. The post will say so." % pretty(cmd[1])
+        return "Got it. The giveaway ends %s and the post will say so." % pretty(cmd[1])
     d = store.draw_for(g["n"], "manual", create=True)
     ws, out = d["winners"], []
     for h in cmd[1]:
@@ -135,15 +135,15 @@ def handle_command(store, cmd, today):
         if kind == "winner_remove":
             if any(w["handle"].lower() == low for w in ws):
                 ws = [w for w in ws if w["handle"].lower() != low]
-                out.append("@%s removed from the result." % h)
+                out.append("Removed @%s." % h)
             else:
-                out.append("@%s is not in the result." % h)
+                out.append("@%s was not on the list." % h)
         elif any(w["handle"].lower() == low for w in ws):
-            out.append("@%s is already in the result." % h)
+            out.append("@%s is already on the list." % h)
         elif kind == "winner":
             first = [w for w in ws if w["place"] == 1]
             if first:
-                out.append("I already have a winner (@%s). To change it: winner remove @%s" % (first[0]["handle"], first[0]["handle"]))
+                out.append("I already have a winner (@%s). To change it, type: winner remove @%s" % (first[0]["handle"], first[0]["handle"]))
                 break
             ws.append({"place": 1, "handle": h})
             out.append("Winner @%s saved." % h)
@@ -153,5 +153,5 @@ def handle_command(store, cmd, today):
     ws.sort(key=lambda w: w["place"])
     store.set_draw_winners(d["id"], ws)
     if kind != "winner_remove" and any(w["place"] == 1 for w in ws):
-        out.append("When the result is complete: giveaway winners (I draft the winner post now), or I draft it tonight.")
+        out.append("When you have everyone, type: giveaway winners and I will write the winner post. Or I write it tonight.")
     return "\n".join(out)

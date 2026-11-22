@@ -5,50 +5,113 @@ import datetime
 import os
 import re
 
-from . import calendar, community_roundup, giveaways, ready, rules, telegram, writer
+from . import calendar, community_roundup, giveaways, ready, rules, telegram, words, writer
 
-KIND = {"post": "Post", "news": "News post", "wiki_article": "Wiki article + share", "alert": "Alert", "voice_guide": "Voice guide", "question": "Question for you",
-        "thread": "Thread", "giveaway": "Giveaway reminder", "dropped": "Dropped"}
-HELP = ("Reply with:\n  yes 1 3  (approve those)   yes all\n  no 2  (reject)\n  edit 2: shorter  (I rewrite it and send it back)\n"
-        "  show 2  (full text and checks)   list  (today's list again)\n  note 4: <your input>  (for a question)\n  giveaway 2026-12-12  (this month's giveaway date)   giveaway prize: <prize>   giveaway runnerups: <prizes>   giveaway ends 2026-12-19   giveaway   giveaway post  (draft the giveaway post now)\n  winner @handle   runnerup @handle   winner remove @handle   giveaway winners  (draft the winner post now)\n  voice: <post text>  (an example of your voice, one post per message)\n"
-        "  basic 2  (too basic: reject it and never use that topic again)   basic: clayum  (add a topic to the never-post list)\n"
-        "  posted 14  (you posted it: it leaves 'Ready to post')   posted all  (everything waiting)\n  share N  (the X thread + Facebook post for your article N, made right away; 'share N redo' makes them again)   handle luke @name  (an AMA host's X handle)   ama redo N  (make the thread + wiki draft again)\n  event list   event time 3 17:00  (start time in SAST; with a date: event time 3 2026-11-21 17:00)   event skip 3\n  ama list   ama date 1 2026-11-18  (the day it really aired: YouTube's date can be the day it was scheduled; the recap is made again with it)   ama done 1 2  (already covered, stop reminding)   ama skip 3  (not needed)   transcript: <text> ... transcript done\n"
-        "Approved posts are collected in the WebUI file 'Ready to post'.")
+KIND = words.KIND_WORDS
+
+# The command menu is long, so it is shown ONLY when she types "help" (all groups) or "help daily" / "help amas" / ... (one group). Everything else ends with one line:
+# "Type help for all commands."
+HELP_LINE = "Type help for all commands."
+GROUPS = [
+    ("daily", "Daily list", [
+        "yes 1 3  (approve those)    yes all",
+        "no 2  (reject it)",
+        "show 2  (read it in full)    list  (the list again)",
+        "edit 2: shorter  (I rewrite it and send it back)",
+        "note 4: <your answer>  (when I ask you a question)",
+        "basic 2  (too basic: reject it and never use that topic again)    basic: clayum  (never post about a topic)",
+        "posted 14  (you posted it)    posted all",
+        "voice: <your post>  (an example of your writing; one per message)",
+        "status  (is everything OK?)    show dropped  (why I skipped something)"]),
+    ("amas", "AMAs", [
+        "ama list  (all AMAs I know about)",
+        "transcript: <text>  then  transcript done  (or send the file)",
+        "ama date 1 2026-11-18  (the day it really aired)",
+        "ama done 1 2  (already covered)    ama skip 3  (not needed)",
+        "ama redo 1  (make the thread and wiki draft again)",
+        "handle luke @name  (an AMA host's X handle)    handles  (see them)"]),
+    ("events", "Events", [
+        "event list  (what is coming up)",
+        "event time 3 17:00  (start time, South African time)    event time 3 2026-11-21 17:00",
+        "event skip 3  (not needed)"]),
+    ("giveaways", "Giveaways", [
+        "giveaway 2026-12-12  (the date)    giveaway ends 2026-12-19",
+        "giveaway prize: <prize>    giveaway runnerups: <prizes>",
+        "giveaway  (how it stands)    giveaway post  (draft the post now)",
+        "winner @name    runnerup @name    winner remove @name",
+        "giveaway winners  (draft the winner post now)"]),
+    ("articles", "Articles", [
+        "share 5  (make the X thread and Facebook post for your article 5 now)    share 5 redo",
+        "article redo 5  (make the draft again)    article redo 5 full"]),
+]
+
+
+def help_text(which=""):
+    """'help' -> every group; 'help daily' (or amas, events, giveaways, articles) -> one group."""
+    which = (which or "").strip().lower()
+    chosen = [g for g in GROUPS if which and (g[0] == which or g[1].lower() == which)]
+    if which and not chosen:
+        return "I do not know that group. Type help, or help daily, help amas, help events, help giveaways or help articles."
+    out = []
+    for key, title, lines in (chosen or GROUPS):
+        out.append("%s (help %s)" % (title, key))
+        out += ["  " + l for l in lines]
+        out.append("")
+    out.append("Approved posts wait in your 'Ready to post' file in the WebUI.")
+    return "\n".join(out)
+
+
+HELP = help_text()
 
 
 def label(item):
+    """What an item is, in everyday words: 'X post', 'Facebook post', 'X thread', 'Question for you' ..."""
+    if item["kind"] == "post":
+        return "%s post" % item["platform"] if item["platform"] in ("X", "Facebook") else "Post"
+    if item["kind"] == "thread":
+        return "%s thread" % item["platform"] if item["platform"] in ("X", "Facebook") else "Thread"
     return KIND.get(item["kind"], item["kind"].title())
 
 
 def render_item(it, full=False):
-    flag = "  ⚠ " + "; ".join(it["flags"][:3]) if it["flags"] else ""
-    head = "%d. %s · %s%s" % (it["number"], label(it), it["platform"], " ⚠" if it["flags"] else "")
+    """'show N': the whole draft, then the technical details (who wrote it, who checked it, what was flagged)."""
+    head = "%d. %s" % (it["number"], label(it))
     body = it["text"] if full or len(it["text"]) < 900 else it["text"][:880] + "…"
     lines = [head, body]
     if it["link"] and it["link"] not in it["text"]:
         lines.append(it["link"])
     if it["writer"]:
-        lines.append("(written by %s%s)" % (it["writer"], (", checked by %s" % it["checker"]) if it["checker"] else ", NOT checked by a second model"))
+        lines.append("Details: written by %s%s" % (it["writer"], (", checked by %s" % it["checker"]) if it["checker"] else ", NOT checked by a second model"))
     if it["flags"]:
-        lines.append("⚠ " + "; ".join(it["flags"]))
+        lines.append("Worth a look: " + "; ".join(it["flags"]))
     return "\n".join(lines)
 
 
+def render_line(it):
+    """One plain line for the daily list: number, what it is, the first words."""
+    return "%d. %s - %s%s" % (it["number"], label(it), words.preview(it["text"], 80 if it["kind"] == "question" else 60), " ⚠" if it["flags"] else "")
+
+
 def render_list(store, day, header_extra=""):
+    """The daily list: greeting with weekday and date, at most 6 lines before the items, one numbered plain line per item, and the one closing line. No command menu."""
     items = store.number_items(day)
-    dropped = [it["text"] for it in store.items_for(day) if it["status"] == "dropped"]
-    title = "Pixin: your list for %s" % calendar.pretty(day)
+    dropped = [it for it in store.items_for(day) if it["status"] == "dropped"]
+    head = [words.greeting(day)]
+    if header_extra:
+        head.append(header_extra)
     if not items:
-        return title + "\nNothing needs your yes today.\n" + ("\n".join(dropped) + "\n" if dropped else "") + HELP
-    parts = [title + ((" " + header_extra) if header_extra else ""), "%d items" % len(items), ""]
+        head.append("Nothing needs your yes today. ✅")
+    else:
+        head.append("I have %s for you." % words.plural(len(items), "thing"))
+        if any(it["flags"] for it in items):
+            head.append("A ⚠ means it is worth a closer look.")
+        head.append("Type show 1 to read one in full, or yes 1 to approve it.")
+    parts = head + [""]
     for it in items:
-        parts.append(render_item(it))
-        parts.append("")
-    for line in dropped:
-        parts.append(line)                                    # one unnumbered line each: not a post, nothing to approve
+        parts.append(render_line(it))
     if dropped:
-        parts.append("")
-    parts.append(HELP)
+        parts += ["", "I skipped %s that did not come out right (type show dropped to see why). You do not need to do anything." % words.plural(len(dropped), "idea")]
+    parts += ["", HELP_LINE]
     return "\n".join(parts)
 
 
@@ -63,6 +126,17 @@ class Approvals:
     def list_day(self):
         return self.store.get("list_day") or self.day_fn()
 
+    def _show_dropped(self):
+        """The technical reasons behind the skipped ideas of today (the plain list only says that something was skipped)."""
+        rows = [it for it in self.store.items_for(self.list_day()) if it["status"] == "dropped"]
+        if not rows:
+            return "Nothing was skipped today."
+        out = ["Skipped today (the technical reason after each one):"]
+        for it in rows:
+            raw = (it.get("payload") or {}).get("reason") or it["text"]
+            out.append("- %s: %s" % (words.preview(it["topic"], 60), str(raw)[:240]))
+        return "\n".join(out)
+
     def _pick(self, numbers):
         day = self.list_day()
         if numbers == "all":
@@ -76,8 +150,12 @@ class Approvals:
     def handle(self, text):
         """-> reply text (one string, possibly long: the bot splits it)."""
         cmd = telegram.parse_reply(text)
-        if cmd[0] == "help" or cmd[0] == "unknown":
-            return ("I did not understand that.\n" if cmd[0] == "unknown" else "") + HELP
+        if cmd[0] == "help":
+            return help_text(cmd[1] if len(cmd) > 1 else "")
+        if cmd[0] == "unknown":
+            return "Sorry, I did not get that. Type help to see what you can say."
+        if cmd[0] == "showdropped":
+            return self._show_dropped()
         if cmd[0] == "list":
             return render_list(self.store, self.list_day())
         if cmd[0] == "status":
@@ -86,24 +164,26 @@ class Approvals:
             c = {}
             for it in items:
                 c[it["status"]] = c.get(it["status"], 0) + 1
-            first = "List for %s: %s." % (calendar.pretty(day), ", ".join("%d %s" % (n, s) for s, n in sorted(c.items())) or "empty")
+            first = "Your list for %s: %s." % (words.weekday_date(day), ", ".join("%d %s" % (n, words.STATUS_WORDS.get(s, s).replace("already ", "").replace("still ", "")) for s, n in sorted(c.items())) or "empty")
             try:                                                                  # the doctor: what is wrong and what to do (read-only)
                 import status as status_mod
-                return first + "\n\n" + status_mod.section("doctor", door=self.door, tracker_path=self.store.path)
+                doc = status_mod.section("doctor", door=self.door, tracker_path=self.store.path)
+                return first + "\n\n" + "\n".join(l for l in doc.split("\n") if not l.startswith("[Now:"))
             except Exception as err:
-                return first + "\n\n(the doctor could not run: %s)" % type(err).__name__
+                self.log("status could not run: %s" % type(err).__name__)
+                return first + "\n\nI could not check my own health just now. Try status again in a minute."
         if cmd[0] == "giveaway":
             self.store.put("giveaway_date", cmd[1])
             giveaways.sync_meta(self.store)
-            return "Got it: the giveaway is on %s. I will remind you a week ahead. Send the prize when you have it: giveaway prize: <the prize>  and  giveaway runnerups: <the runner-up prizes>  (optional: giveaway ends YYYY-MM-DD)." % cmd[1]
+            return "Got it: the giveaway is on %s. I will remind you a week before. When you know the prize, type: giveaway prize: <the prize>" % words.weekday_date(cmd[1])
         if cmd[0] in ("giveaway_prize", "giveaway_runner", "giveaway_end", "giveaway_status", "winner", "runnerup", "winner_remove"):
             return giveaways.handle_command(self.store, cmd, datetime.date.fromisoformat(self.day_fn()))
         if cmd[0] in ("giveaway_post", "giveaway_winners"):
-            return self.on_giveaway(cmd[0][len("giveaway_"):]) if self.on_giveaway else "Drafting the giveaway post is not available."
+            return self.on_giveaway(cmd[0][len("giveaway_"):]) if self.on_giveaway else "I cannot draft the giveaway post right now."
         if cmd[0] == "voice":
             from . import voice
             n = voice.add_example(self.store, cmd[1])
-            return "Saved example %d for the voice guide%s." % (n, "" if n >= voice.MIN_EXAMPLES else " (I need at least %d; keep pasting, one per message, as: voice: <post>)" % voice.MIN_EXAMPLES)
+            return "Saved example %d of how you write%s." % (n, "" if n >= voice.MIN_EXAMPLES else ". I need at least %d. Keep sending them, one per message, like this: voice: <your post>" % voice.MIN_EXAMPLES)
         if cmd[0] == "posted":
             return self.posted(cmd[1])
         if cmd[0] in ("yes", "no", "show"):
@@ -112,7 +192,7 @@ class Approvals:
             return self._basic(cmd[1])
         if cmd[0] == "basicterm":
             self.store.add_too_basic(cmd[1], "owner, by Telegram")
-            return "Added '%s' to the too-basic list. I will not post it or suggest it again." % cmd[1]
+            return "Done. I will never post or suggest \"%s\" again." % cmd[1]
         if cmd[0] == "edit":
             return self._edit(cmd[1][0], cmd[2])
         if cmd[0] == "note":
@@ -123,19 +203,19 @@ class Approvals:
         replies = []
         items = self._pick(numbers)
         if not items:
-            return "I do not have those numbers on today's list. Send list to see it."
+            return "Those numbers are not on today's list. Type list to see it."
         asked = numbers if numbers != "all" else [it["number"] for it in items]
         ready_texts, ready_ids = [], []
         for n, it in zip(asked, items) if numbers != "all" else [(it["number"], it) for it in items]:
             if not it:
-                replies.append("%s is not on today's list." % n)
+                replies.append("Number %s is not on today's list." % n)
             elif action == "show":
                 replies.append(render_item(it, full=True))
             elif it["status"] != "pending":
-                replies.append("%d is already %s." % (n, it["status"]))
+                replies.append("Number %d is %s." % (n, words.STATUS_WORDS.get(it["status"], it["status"])))
             elif action == "no":
                 self.store.set_status(it["id"], "rejected")
-                replies.append("%d rejected. I will not use it." % n)
+                replies.append("Done. Number %d is rejected and I will not use it." % n)
             else:
                 msg, is_post = self._approve(n, it)
                 if is_post:                                               # a post: it goes to the 'Ready to post' file, one short line covers all of them
@@ -148,36 +228,36 @@ class Approvals:
             if os.environ.get("PIXIN_SEND_FINAL_TEXT", "yes").lower() not in ("no", "0", "off", "false"):
                 for t in ready_texts:                                     # until the WebUI file is confirmed to show up: the final text here too, ready to copy
                     replies.append("Final text (copy and post):\n" + t)
-                replies.append("When you have posted: send  posted %s  (or: posted all). It leaves 'Ready to post' and is logged so I know it went out." % " ".join(str(i) for i in ready_ids))
+                replies.append("After you post, type: posted %s  (or: posted all). Then it leaves your 'Ready to post' file." % " ".join(str(i) for i in ready_ids))
         left = [i for i in self.store.items_for(self.list_day(), "pending")]
         if action != "show" and not left:
-            replies.append("That is everything on today's list.")
+            replies.append("That was everything on today's list. 🎉")
         return "\n\n".join(replies)
 
     def _approve(self, n, it):
         if it["kind"] == "question":
-            return "%d is a question for you, not something to approve. Answer with: note %d: <your input>" % (n, n), False
+            return "Number %d is a question, not a post. Answer it like this: note %d: <your answer>" % (n, n), False
         extra = ""
         if it["slot"] in ("community_x", "community_fb"):                      # the thread / Facebook post link to the site page: it is updated FIRST, or nothing is approved
             extra = self._publish_community(it)
             if extra.startswith("The community page"):
-                return "%d NOT approved yet: %s" % (n, extra), False
+                return "Number %d is NOT approved yet. %s" % (n, extra), False
         if it["kind"] == "wiki_article":
             extra = self._create_wiki_draft(it)
             if extra.startswith("The wiki"):
-                return "%d NOT approved yet: %s" % (n, extra), False
+                return "Number %d is NOT approved yet. %s" % (n, extra), False
         if it["kind"] == "voice_guide":
             os.makedirs(os.path.dirname(writer.VOICE_FILE), exist_ok=True)
             with open(writer.VOICE_FILE, "w", encoding="utf-8") as fh:
                 fh.write(it["text"].strip() + "\n")
-            extra = "The voice guide is saved and will be used for every draft from tonight."
+            extra = "I saved your writing style and will use it from tonight."
         self.store.set_status(it["id"], "approved")
         lid = self.store.add_ledger(self.list_day(), it["platform"], it["link"], it["topic"], item_id=it["id"])
         if it.get("idea_id"):
             self.store.mark_idea_covered(it["idea_id"], lid)
         if it["kind"] in ("alert", "giveaway", "voice_guide"):
-            return "%d approved.%s" % (n, (" " + extra) if extra else ""), False
-        return ("%d approved. %s" % (n, extra) if extra else ""), True
+            return "Done. Number %d is approved.%s" % (n, (" " + extra) if extra else ""), False
+        return ("Done. Number %d is approved. %s" % (n, extra) if extra else ""), True
 
     def _publish_community(self, it):
         """Approving a community round-up item: push the approved snapshot to the site's /community-requests page through the wiki door (replaces the page's list), then keep the
@@ -185,11 +265,12 @@ class Approvals:
         payload = it.get("payload") or {}
         snap = payload.get("snapshot")
         if not snap or not self.door:
-            return "The community page cannot be updated (the snapshot is missing or the wiki door is not available), so nothing was approved."
+            return "The community page cannot be updated right now, so I approved nothing. Try again in a few minutes. If it keeps happening, type status."
         try:
             self.door.publish_state(community_roundup.STATE_KEY, snap)
         except Exception as err:
-            return "The community page was refused or unreachable (nothing was approved, try again): %s" % str(err)[:120]
+            self.log("community page not updated: %s" % str(err)[:160])
+            return "The community page did not update, so I approved nothing. Try the same yes again in a few minutes."
         community_roundup.commit(self.store, payload)
         return "The community requests page is updated: %s" % community_roundup.PAGE_URL
 
@@ -205,17 +286,18 @@ class Approvals:
         got = {d["id"] for d in done}
         out = []
         if done:
-            out.append("Marked as posted ✅ (%d): %s. They left 'Ready to post' and are logged in the tracker." % (len(done), "; ".join("#%d %s" % (d["id"], (d["topic"] or d["kind"])[:40]) for d in done)))
+            out.append("Marked as posted ✅ (%d): %s. They left your 'Ready to post' file." % (len(done), "; ".join("#%d %s" % (d["id"], (d["topic"] or d["kind"])[:40]) for d in done)))
         missing = [i for i in ids if i not in got]
         if missing and arg != "all":
-            out.append("Not marked: %s (not an approved item that is waiting; the number is the one after # in the file's heading)." % ", ".join("#%d" % i for i in missing))
+            out.append("I could not find %s waiting to be posted. Use the number after the # in the file's heading." % ", ".join("#%d" % i for i in missing))
         stale = len(ready.ready_ids(self.store, include_stale=True)) - len(ready.ready_ids(self.store))
         if arg == "all" and stale:
-            out.append("%d older approved item%s stay in 'Not posted' (not deleted): use  posted <number>  for any you did post." % (stale, "" if stale == 1 else "s"))
+            out.append("%d older approved item%s stay in 'Not posted' (nothing is deleted). For any you did post, type: posted <number>" % (stale, "" if stale == 1 else "s"))
         try:
             ready.write(self.store, self.ready_path)
         except OSError as err:
-            out.append("I could not rewrite the 'Ready to post' file (%s)." % str(err)[:80])
+            self.log("could not rewrite the Ready to post file: %s" % str(err)[:80])
+            out.append("I could not update your 'Ready to post' file just now. It will be right at the next list.")
         return "\n".join(out) or "Nothing was marked."
 
     def _ready_line(self, texts):
@@ -223,61 +305,63 @@ class Approvals:
         try:
             ready.write(self.store, self.ready_path)
         except OSError as err:
-            return "Approved, but I could not write the 'Ready to post' file (%s). Final text:\n%s" % (str(err)[:80], "\n\n".join(texts))
-        return "Ready to post: %d item%s in the WebUI" % (len(texts), "" if len(texts) == 1 else "s")
+            self.log("could not write the Ready to post file: %s" % str(err)[:80])
+            return "Approved, but I could not save your 'Ready to post' file. Here is the final text to copy:\n%s" % "\n\n".join(texts)
+        return "Saved in your 'Ready to post' file in the WebUI (%d item%s)." % (len(texts), "" if len(texts) == 1 else "s")
 
     def _basic(self, numbers):
         out = []
         for n in numbers:
             it = self.store.by_number(self.list_day(), n)
             if not it:
-                out.append("%d is not on today's list." % n)
+                out.append("Number %d is not on today's list." % n)
                 continue
             term = re.sub(r"(?i)^wiki tip\s+", "", it["topic"]).strip()
             self.store.add_too_basic(term, "owner: marked too basic on %s" % self.list_day())
             if it["status"] == "pending":
                 self.store.set_status(it["id"], "rejected")
-            out.append("%d rejected as too basic. '%s' is on the never-post list now." % (n, term))
+            out.append("Done. Number %d is rejected as too basic, and I will never use \"%s\" again." % (n, term))
         return "\n".join(out)
 
     def _create_wiki_draft(self, it):
         art = (it.get("payload") or {}).get("article")
         if not art or not self.door:
-            return "The wiki article draft is missing or the wiki door is not available, so nothing was saved."
+            return "The wiki cannot take the article right now, so nothing was saved. Try the same yes again in a few minutes."
         body = dict(art)
         body["idempotency_key"] = "pixin-item-%d" % it["id"]
         try:
             res = self.door.create_draft(body)
         except Exception as err:
             probs = getattr(err, "problems", None) or []
-            return "The wiki refused the article draft (nothing was saved): %s %s" % (str(err)[:120], "; ".join(probs[:3]))
-        return "Wiki DRAFT saved (not public): %s. Publish it in /admin when you are happy." % res.get("slug")
+            self.log("wiki refused the draft: %s %s" % (str(err)[:120], "; ".join(probs[:3])))
+            return "The wiki did not accept the article, so nothing was saved. Try again in a few minutes. If it keeps happening, type status."
+        return "Saved as a wiki draft (nobody can see it yet): %s. When you like it, publish it in the admin page." % res.get("slug")
 
     def _edit(self, n, instruction):
         it = self.store.by_number(self.list_day(), n)
         if not it:
-            return "%d is not on today's list." % n
+            return "Number %d is not on today's list." % n
         it = self.store._decode(it) if isinstance(it.get("flags"), str) else it
         if it["status"] != "pending":
-            return "%d is already %s." % (n, it["status"])
+            return "Number %d is %s." % (n, words.STATUS_WORDS.get(it["status"], it["status"]))
         if it["kind"] in ("question", "voice_guide", "alert"):
-            return "%d cannot be edited with an instruction: %s" % (n, "answer it with: note %d: <your input>" % n if it["kind"] == "question" else "reject it and tell me what to change")
+            return "I cannot rewrite number %d. %s" % (n, "Answer it like this: note %d: <your answer>" % n if it["kind"] == "question" else "Type no %d and tell me what to change." % n)
         try:
             out = writer.edit(it["text"], instruction, self.facts_for(it) if self.facts_for else "", basic_terms=self.store.too_basic_terms())
         except Exception as err:
-            return "I could not rewrite %d right now (%s). Try again in a minute." % (n, str(err)[:100])
+            self.log("edit %d failed: %s" % (n, str(err)[:100]))
+            return "I could not rewrite number %d just now. Nothing changed. Type the same edit again in a minute." % n
         self.store.revise(it["id"], out["text"], writer=out["writer"], flags=out["flags"])
         it = self.store.item(it["id"])
-        return "%d edited (revision %d). Final text:\n%s%s\nReply yes %d to approve." % (n, it["revision"], it["text"],
-                                                                                          ("\n⚠ " + "; ".join(out["flags"])) if out["flags"] else "", n)
+        return "Number %d is rewritten. Here it is:\n%s%s\nType yes %d to approve it." % (n, it["text"], ("\n⚠ Worth a look: " + "; ".join(out["flags"])) if out["flags"] else "", n)
 
     def _note(self, n, text):
         it = self.store.by_number(self.list_day(), n)
         if not it:
-            return "%d is not on today's list." % n
+            return "Number %d is not on today's list." % n
         if it.get("idea_id"):
             old = self.store.one("SELECT notes FROM ideas WHERE id = ?", (it["idea_id"],))
             self.store.exec("UPDATE ideas SET notes = ?, needs = NULL WHERE id = ?", ((((old or {}).get("notes") or "") + " " + text).strip(), it["idea_id"]))
         self.store.set_status(it["id"], "answered")
         self.store.put("note_" + self.list_day() + "_" + str(n), text)
-        return "Thanks, noted for %d. I will use it tonight." % n
+        return "Thanks, I noted that for number %d and will use it tonight."  % n

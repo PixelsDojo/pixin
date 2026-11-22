@@ -120,7 +120,9 @@ class PipelineTests(T.Env):
         self.run_step()
         it = [i for i in self.store.items_for(self.DAY) if i["slot"] == "ama_recap_1"][0]
         self.assertEqual(it["status"], "dropped")
-        self.assertIn("item dropped, reason: the thread:", it["text"])
+        self.assertIn("the thread:", it["payload"]["reason"])                                   # the technical reason is kept for 'show dropped' and the logs
+        self.assertTrue(it["text"].startswith("I skipped"))
+        self.assertNotIn("the thread:", it["text"])                                                    # the plain line has no raw reason
 
     def test_a_bad_article_is_rewritten_and_a_failing_one_leaves_the_thread_with_a_flag(self):
         self.store.exec("UPDATE transcripts SET text = ? WHERE id = ?", (BODY + " AMAARTBAD", self.tid))
@@ -134,7 +136,7 @@ class PipelineTests(T.Env):
         self.store.number_items(self.DAY)
         a = approvals.Approvals(self.store, self.door, day_fn=lambda: self.DAY)
         reply = a.handle("yes 1")
-        self.assertIn("Wiki DRAFT saved", reply)
+        self.assertIn("Saved as a wiki draft", reply)
         self.assertEqual(len(self.door_state["drafts"]), 1)
         self.assertIn("Final text (copy and post)", reply)
         self.assertIn("@pixels_online", open(runner.ready.FILE).read())

@@ -59,7 +59,7 @@ class Giveaway(T.Env):
     # ---- the data the owner gives ----
     def test_date_prize_runnerups_end_and_status(self):
         r = self.say("giveaway " + self.G)
-        self.assertIn(self.G, r)
+        self.assertIn("Monday 23 Nov", r)
         self.assertIn("giveaway prize:", r)
         self.assertIn("Prize saved: a Pixels Land NFT", self.say("giveaway prize: a Pixels Land NFT"))
         self.assertIn("saved: 500 coins", self.say("giveaway runnerups: 500 coins each for two players"))
@@ -67,7 +67,7 @@ class Giveaway(T.Env):
         st = self.say("giveaway")
         for want in ("Mon 23 Nov", "ends Mon 30 Nov", "a Pixels Land NFT", "500 coins each for two players", "like this post", "follow @pixelsdojo", "I never pick", "not told yet"):
             self.assertIn(want, st)
-        self.assertIn("cleared", self.say("giveaway runnerups: none"))
+        self.assertIn("removed", self.say("giveaway runnerups: none"))
         self.assertEqual(self.store.giveaways()[0]["runner_prizes"], "")
 
     def test_nothing_works_before_the_date_is_known(self):
@@ -172,7 +172,7 @@ class Giveaway(T.Env):
         r = self.say("runnerup @Builder_Bob @pixel_pal")
         self.assertIn("Runner-up @Builder_Bob saved", r)
         self.assertIn("Runner-up @pixel_pal saved", r)
-        self.assertIn("already in the result", self.say("runnerup @pixel_pal"))
+        self.assertIn("already on the list", self.say("runnerup @pixel_pal"))
         st = self.say("giveaway")
         self.assertIn("winner @FarmQueen, runner-up 1 @Builder_Bob, runner-up 2 @pixel_pal", st)
         out = self.say("giveaway winners")
@@ -203,7 +203,7 @@ class Giveaway(T.Env):
         self.say("giveaway prize: an NFT")
         self.say("winner remove @a")
         self.assertIn("winner first", self.say("giveaway winners"))
-        self.assertIn("not in the result", self.say("winner remove @zzz"))
+        self.assertIn("was not on the list", self.say("winner remove @zzz"))
 
     # ---- P5: the data is ready ----
     def test_the_tables_p5_will_use_exist_and_a_manual_draw_is_recorded(self):

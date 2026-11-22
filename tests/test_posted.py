@@ -56,9 +56,9 @@ class PostedTests(T.Env):
                          [(self.DAY, "X", "topic daily", "https://www.pixelsdojo.xyz/pages/a", first)])                  # date, platform, topic, link
         self.assertTrue(self.store.covered("topic daily"))                                                 # Pixin knows it went out
         again = self.a.handle("posted %d" % first)
-        self.assertIn("Not marked: #%d" % first, again)                                                    # twice does nothing
+        self.assertIn("I could not find #%d" % first, again)                                                    # twice does nothing
         self.assertEqual(len(self.store.all("SELECT id FROM ledger WHERE source = 'posted'")), 1)
-        self.assertIn("Not marked: #99999", self.a.handle("posted 99999"))
+        self.assertIn("I could not find #99999", self.a.handle("posted 99999"))
 
     def test_posted_several_and_posted_all(self):
         out = self.a.handle("posted %d %d" % (self.ids["daily"], self.ids["fb"]))
@@ -74,7 +74,7 @@ class PostedTests(T.Env):
 
     def test_a_pending_or_rejected_item_cannot_be_marked_posted(self):
         pid = self.store.add_item(self.DAY, "x", "post", "X", "pending one", "gm @pixels_online pending")
-        self.assertIn("Not marked: #%d" % pid, self.a.handle("posted %d" % pid))
+        self.assertIn("I could not find #%d" % pid, self.a.handle("posted %d" % pid))
         self.assertEqual(self.store.item(pid)["status"], "pending")
 
     def test_approved_items_older_than_7_days_move_to_not_posted_and_are_not_deleted(self):
@@ -110,7 +110,7 @@ class PostedTests(T.Env):
             eng.sync_inbox()
             eng.sync_inbox()
         self.assertEqual(self.store.approved_posts(), [])
-        self.assertTrue(any(m["text"].startswith('Button "Mark all as posted"') and "Marked as posted ✅ (4)" in m["text"] for m in self.tg["sent"]), [m["text"] for m in self.tg["sent"]])
+        self.assertTrue(any(m["text"].startswith('You pressed "Mark all as posted"') and "Marked as posted ✅ (4)" in m["text"] for m in self.tg["sent"]), [m["text"] for m in self.tg["sent"]])
         self.assertEqual(self.door_state["states"]["ready_posts"], [])                                     # the page shows nothing waiting any more
         self.assertEqual(len(self.store.all("SELECT id FROM ledger WHERE source = 'posted'")), 4)
 

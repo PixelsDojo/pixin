@@ -112,8 +112,12 @@ def parse_reply(text):
         return ("unknown",)
     cmd, rest = m.group(1).lower(), m.group(2).strip()
     cmd = {"y": "yes", "n": "no"}.get(cmd, cmd)
-    if cmd in ("list", "status", "help"):
+    if cmd == "help":
+        return ("help", rest.lower().rstrip("?.! ")) if rest else ("help",)
+    if cmd in ("list", "status"):
         return (cmd,)
+    if cmd == "show" and re.fullmatch(r"(?i)dropped|skipped", rest):
+        return ("showdropped",)
     if cmd == "voice":
         post = re.sub(r"^[:\-]\s*", "", rest).strip()
         return ("voice", post) if post else ("unknown",)

@@ -408,7 +408,7 @@ class Engine(T.Env):
             raise RuntimeError("door down")
         self.eng.approvals.door.publish_state = boom
         reply = self.eng.approvals.handle("yes 1")
-        self.assertIn("1 NOT approved yet", reply)
+        self.assertIn("Number 1 is NOT approved yet", reply)
         self.assertEqual(self.store.item(self.items("community_x")[0]["id"])["status"], "pending")
         self.assertIsNone(self.store.get(cr.STATE_META))                                                # nothing remembered either
         self.assertIsNone(self.store.get(cr.FEATURED_META))
@@ -421,7 +421,8 @@ class Engine(T.Env):
         self.assertEqual(self.items("community_x") + self.items("community_fb"), [])
         note = [i for i in self.store.items_for(DAY) if i["slot"] == "community_roundup"]
         self.assertEqual((len(note), note[0]["status"]), (1, "dropped"))
-        self.assertIn("could not be read", note[0]["text"])
+        self.assertIn("could not be read", note[0]["payload"]["reason"])
+        self.assertIn("community hub", note[0]["text"])
         self.assertTrue([i for i in self.store.items_for(DAY) if i["slot"] == "hints_or_board"])        # the normal Saturday post ran instead
         n = len(hits)
         self.eng.step_slots(DAY)                                                                         # a restart: the hub is not asked again
@@ -431,7 +432,7 @@ class Engine(T.Env):
     def test_too_few_usable_requests_falls_back(self):
         self.hub(routes(hot=hot_list()[:2], progress=[], funded=[]))
         self.assertFalse(self.eng.community_roundup(DAY))
-        self.assertIn("only 2 usable requests", [i for i in self.store.items_for(DAY) if i["slot"] == "community_roundup"][0]["text"])
+        self.assertIn("only 2 usable requests", [i for i in self.store.items_for(DAY) if i["slot"] == "community_roundup"][0]["payload"]["reason"])
 
     def test_a_normal_saturday_never_calls_the_hub(self):
         hits = self.hub()
@@ -457,7 +458,7 @@ class Engine(T.Env):
         self.hub(routes(hot=h))
         self.eng.community_roundup(DAY)
         dropped = [i for i in self.store.items_for(DAY) if i["status"] == "dropped"]
-        self.assertTrue(any("item dropped, reason" in d["text"] for d in dropped) or self.items("community_x"))
+        self.assertTrue(any(d["text"].startswith("I skipped") for d in dropped) or self.items("community_x"))
 
 
 class JobTests(T.Env):

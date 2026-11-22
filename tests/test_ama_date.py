@@ -86,9 +86,9 @@ class Detect(T.Env):
         row = self.store.ama(1)
         self.assertEqual((row["published"], row["date_source"]), ("2026-11-16 15:00:00", "feed"))
         text = ama.reminder_text([row])
-        self.assertIn("The date comes from the YouTube feed: it may be the day it was scheduled", text)
-        self.assertIn("ama date 1 YYYY-MM-DD", text)
-        self.assertIn("ama date 1 YYYY-MM-DD", open(ama.write_waiting_file(self.store, os.path.join(self.tmp, "w.md"))).read())
+        self.assertIn("I am not sure of this date. It comes from YouTube and may be the day it was scheduled", text)
+        self.assertIn("ama date 1 2026-11-18", text)
+        self.assertIn("ama date 1 2026-11-18", open(ama.write_waiting_file(self.store, os.path.join(self.tmp, "w.md"))).read())
 
     def test_the_default_never_reaches_the_real_youtube_in_tests(self):
         self.assertTrue(os.environ["PIXIN_YOUTUBE_BASE"].startswith("http://127.0.0.1"))
@@ -115,15 +115,15 @@ class Engine(T.Env):
         self.eng.poll_once(timeout=0)
         row = self.store.ama(1)
         self.assertEqual((row["date_source"], ama.when_text(row, False), row["title"]), ("owner", "Wed 18 Nov 2026", "Pixels AMA with the team - Nov 18"))
-        reply = [s for s in self.sent() if s.startswith("AMA 1:")][0]
-        self.assertIn("the air date is now Wed 18 Nov 2026 (it was Mon 16 Nov 2026", reply)
-        self.assertIn("Its title said the old date", reply)
+        reply = [s for s in self.sent() if s.startswith("AMA 1 now has the date")][0]
+        self.assertIn("AMA 1 now has the date Wed 18 Nov 2026 (it was Mon 16 Nov 2026", reply)
+        self.assertIn("Its title had the old date", reply)
         self.assertIn("no transcript yet", reply.lower())
         self.assertEqual(ama.date_hint(row), "")
         self.assertIn("Stream: Wed 18 Nov 2026", open(ama.waiting_file()).read())                  # the WebUI file shows it too, without an invented time
 
     def test_bad_commands_are_explained_and_change_nothing(self):
-        for text, want in (("ama date 1 18 Nov", "Say it like this"), ("ama date x", "Say it like this"), ("ama date 9 2026-11-18", "no AMA number 9"), ("ama date 1 2026-02-30", "not a real day"),
+        for text, want in (("ama date 1 18 Nov", "Type it like this"), ("ama date x", "Type it like this"), ("ama date 9 2026-11-18", "do not have AMA number 9"), ("ama date 1 2026-02-30", "not a real day"),
                            ("ama date 1 2026-12-30", "future"), ("ama date 1 2024-01-01", "more than a year")):
             self.tg["inject"](nf.TG_CHAT, text)
             self.eng.poll_once(timeout=0)
@@ -148,7 +148,7 @@ class Engine(T.Env):
         first = [i for i in self.store.items_for("2026-11-18") if i["slot"] == "ama_recap_1"][0]
         self.assertIn("Mon 16 Nov 2026", first["payload"]["facts"])
         reply = self.eng.ama_set_date(1, "2026-11-18")
-        self.assertIn("made again with the new date tonight", reply)
+        self.assertIn("again with the new date tonight", reply)
         self.assertEqual([i for i in self.store.items_for("2026-11-18") if i["slot"] == "ama_recap_1"], [])      # the pending one is gone
         self.assertEqual(self.store.transcript(tid)["used"], 0)
         self.make_recap_again("2026-11-19")
@@ -167,8 +167,8 @@ class Engine(T.Env):
         item = [i for i in self.store.items_for("2026-11-18") if i["slot"] == "ama_recap_1"][0]
         self.store.set_status(item["id"], "approved")
         reply = self.eng.ama_set_date(1, "2026-11-18")
-        self.assertIn("already approved stays as it was", reply)
-        self.assertIn("delete its wiki draft in /admin", reply)
+        self.assertIn("already approved the old recap", reply)
+        self.assertIn("delete its wiki draft in the admin page", reply)
         old = self.store.item(item["id"])
         self.assertEqual((old["status"], old["slot"]), ("approved", "ama_recap_1_olddate%d" % item["id"]))      # kept, out of the way
         self.make_recap_again("2026-11-19")
@@ -188,7 +188,7 @@ class Engine(T.Env):
         self.door_state["inbox"].append({"id": 5, "kind": "ama_date", "ref": "1", "title": "Pixels AMA with the team - Nov 16", "text": "2026-11-18"})
         self.assertEqual(self.eng.sync_inbox(), 1)
         self.assertEqual(self.store.ama(1)["date_source"], "owner")
-        self.assertTrue(any("sent from the site" in s and "air date is now Wed 18 Nov 2026" in s for s in self.sent()), self.sent())
+        self.assertTrue(any("AMA 1 now has the date Wed 18 Nov 2026" in s for s in self.sent()), self.sent())
         self.assertEqual(self.door_state["acked"], [5])
         self.eng.sync_inbox()
         listed = self.door_state["amas"][0]
@@ -199,14 +199,14 @@ class Engine(T.Env):
         self.door_state["inbox"].append({"id": 7, "kind": "ama_date", "ref": "99", "title": "x", "text": "2026-11-18"})
         self.eng.sync_inbox()
         self.assertEqual(self.store.ama(1)["date_source"], "feed")
-        self.assertTrue(any("was not used" in s and "future" in s for s in self.sent()))
-        self.assertTrue(any("was not used" in s and "no AMA number 99" in s for s in self.sent()))
+        self.assertTrue(any("did not use the air date" in s and "future" in s for s in self.sent()))
+        self.assertTrue(any("did not use the air date" in s and "do not have AMA number 99" in s for s in self.sent()))
 
     def test_ama_1_is_corrected_once_and_only_if_it_has_the_scheduled_date(self):
         self.eng.data_fixes()
         row = self.store.ama(1)
         self.assertEqual((ama.when_text(row, False), row["date_source"]), ("Wed 18 Nov 2026", "owner"))
-        self.assertTrue(any(s.startswith("🔔 AMA 1 had the date the stream was scheduled") for s in self.sent()))
+        self.assertTrue(any(s.startswith("🔔 AMA 1 had the wrong date") for s in self.sent()))
         self.assertEqual(self.store.get("fix_ama1_date_v1"), "yes")
         n = len(self.sent())
         self.store.set_ama(1, published="2026-11-16 15:00:00", date_source="feed")                   # even if it were wrong again, the one-time fix does not run twice

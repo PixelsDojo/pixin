@@ -114,14 +114,14 @@ class InboxSyncTests(T.Env):
         self.assertEqual(row["status"], "got")
         self.assertEqual(self.store.transcript(row["transcript_id"])["text"], LONG.strip())
         sent = [m["text"] for m in self.tg["sent"]]
-        self.assertTrue(any(s.startswith("Transcript received ✅ (AMA Mon 16 Nov 2026)") and "sent from the site" in s for s in sent), sent)
+        self.assertTrue(any(s.startswith("Got the transcript ✅") and "Mon 16 Nov 2026" in s for s in sent), sent)
         self.assertEqual(self.door_state["acked"], [5])                                                              # deleted on the site only after it was stored
         self.assertIn("transcript received", open(os.environ["PIXIN_AMA_FILE"]).read())
 
     def test_a_transcript_for_an_ama_that_is_gone_is_reported_and_removed(self):
         self.door_state["inbox"].append({"id": 6, "ref": "77", "title": "Ghost AMA", "text": LONG})
         self.assertEqual(self.eng.sync_inbox(), 0)
-        self.assertTrue(any("do not know any more" in m["text"] for m in self.tg["sent"]))
+        self.assertTrue(any("no longer know" in m["text"] for m in self.tg["sent"]))
         self.assertEqual(self.door_state["acked"], [6])
 
     def test_a_failing_door_is_logged_once_and_never_stops_the_clock(self):
@@ -160,7 +160,7 @@ class AdminTabInboxTests(T.Env):
         self.eng.sync_inbox()
         from night import voice
         self.assertEqual(len(voice.examples(self.store)), 5)
-        self.assertTrue(any(s.startswith("Voice examples received ✅: 5 new post(s), 5 saved in total. The voice guide is drafted tonight") for s in self.sent()), self.sent())
+        self.assertTrue(any(s.startswith("Got your posts ✅ (5 new, 5 saved in total). Tonight I will write up your style") for s in self.sent()), self.sent())
         self.assertEqual(self.door_state["acked"], [1])
 
     def test_the_creator_list_is_cleaned_saved_and_published_back_to_the_page(self):
@@ -168,7 +168,7 @@ class AdminTabInboxTests(T.Env):
         self.eng.sync_inbox()
         from night import creators
         self.assertEqual(creators.get(self.store), ["FarmQueen", "BuilderBob", "pixels_fan"])
-        self.assertTrue(any(s.startswith("Creator list saved ✅ (3 creators), ignored: not a handle!!") for s in self.sent()), self.sent())
+        self.assertTrue(any(s.startswith("Creator list saved ✅ (3 creators). I skipped these because they do not look like handles: not a handle!!") for s in self.sent()), self.sent())
         self.eng.sync_inbox()
         self.assertEqual(self.door_state["states"]["creators"], ["FarmQueen", "BuilderBob", "pixels_fan"])
 
@@ -182,7 +182,7 @@ class AdminTabInboxTests(T.Env):
         self.put(3, "note", "12 December", ref="1")
         self.eng.sync_inbox()
         self.assertEqual(self.store.get("note_%s_1" % self.DAY), "12 December")
-        self.assertTrue(any(s == "Answer noted ✅ for question 1." for s in self.sent()), self.sent())
+        self.assertTrue(any(s == "Thanks ✅ I noted your answer to number 1." for s in self.sent()), self.sent())
         self.eng.sync_inbox()
         self.assertEqual(self.door_state["states"]["open_questions"], [])                 # answered: gone from the page
 
@@ -191,7 +191,7 @@ class AdminTabInboxTests(T.Env):
         self.put(5, "weird", "x")
         self.eng.sync_inbox()
         self.assertEqual(self.door_state["acked"], [5])
-        self.assertTrue(any("do not understand" in s for s in self.sent()))
+        self.assertTrue(any("did not understand" in s for s in self.sent()))
 
 
 class ReminderTests(T.Env):
@@ -204,8 +204,8 @@ class ReminderTests(T.Env):
         self.assertEqual(ama.send_reminders(self.store, bot, "2026-11-17", now=datetime.datetime(2026, 11, 17, 16, 0)), 0)  # once a day
         self.assertEqual(ama.send_reminders(self.store, bot, "2026-11-18", now=NOW), 1)                         # next day: again
         sent = [m["text"] for m in self.tg["sent_fn"]()] if "sent_fn" in self.tg else [m["text"] for m in self.tg["sent"]]
-        self.assertTrue(all(t.startswith("AMA transcript should be out: paste it.") for t in sent) and len(sent) == 2, sent)
-        self.assertIn("Pixels AMA with the team - November | stream: Mon 16 Nov 2026, 17:00 SAST | https://www.youtube.com/watch?v=AAA11111111", sent[0])
+        self.assertTrue(all(t.startswith("Hi Lizzy, the AMA transcript should be out now") for t in sent) and len(sent) == 2, sent)
+        self.assertIn("Pixels AMA with the team - November (aired Mon 16 Nov 2026, 17:00 SAST) https://www.youtube.com/watch?v=AAA11111111", sent[0])
         self.assertIn("AMA waiting.md", sent[0])
         n = self.store.amas()[0]["n"]
         self.store.set_ama(n, status="skipped")
@@ -232,18 +232,18 @@ class IntakeTests(T.Env):
     def test_a_txt_file_is_the_whole_transcript(self):
         m = self.doc("ama.txt", LONG)
         reply = self.it.handle(m)
-        self.assertIn("Transcript received", reply)
+        self.assertIn("Got the transcript", reply)
         row = self.store.amas()[0]
         self.assertEqual(row["status"], "got")
         self.assertEqual(self.store.transcript(row["transcript_id"])["text"], LONG.strip())
 
     def test_several_messages_are_joined_in_order_and_finish_on_done_or_after_ten_quiet_minutes(self):
         cut = LONG.rfind(" ", 0, 300)                                         # a long paste is cut by the app between words
-        self.assertIn("Piece 1 saved", self.it.handle(self.msg("transcript: " + LONG[:cut])))
-        self.assertIn("Piece 2 saved", self.it.handle(self.msg("transcript: " + LONG[cut:])))
+        self.assertIn("Got piece 1", self.it.handle(self.msg("transcript: " + LONG[:cut])))
+        self.assertIn("Got piece 2", self.it.handle(self.msg("transcript: " + LONG[cut:])))
         self.assertEqual(self.store.amas()[0]["status"], "waiting")
         reply = self.it.handle(self.msg("transcript done"))
-        self.assertIn("2 pieces", reply)
+        self.assertIn("Got the transcript", reply)
         self.assertEqual(" ".join(self.store.transcript(self.store.amas()[0]["transcript_id"])["text"].split()), " ".join(LONG.split()))
         # the quiet-time route
         self.store.add_ama("manual:2", "Second AMA", "", "", "manual")
@@ -253,13 +253,13 @@ class IntakeTests(T.Env):
         self.t[0] += 601
         out = self.it.flush_quiet()
         self.assertEqual(len(out), 1)
-        self.assertIn("Transcript received", out[0])
+        self.assertIn("Got the transcript", out[0])
 
     def test_with_two_ama_waiting_it_asks_which_one(self):
         self.store.add_ama("manual:2", "Second AMA", "", "", "manual")
-        self.assertIn("Say which one", self.it.handle(self.msg("transcript: " + LONG)))
+        self.assertIn("Which one is this", self.it.handle(self.msg("transcript: " + LONG)))
         self.assertIn("1.", self.it.handle(self.msg("ama list")))
-        self.assertIn("Transcript received", self.it.handle(self.doc("x.txt", LONG, caption="transcript 2")))
+        self.assertIn("Got the transcript", self.it.handle(self.doc("x.txt", LONG, caption="transcript 2")))
         self.assertEqual(self.store.ama(2)["status"], "got")
 
     def test_a_word_document_is_read(self):
@@ -271,26 +271,27 @@ class IntakeTests(T.Env):
             z.writestr("word/document.xml", '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>%s</w:body></w:document>' % body)
         self.assertIn("welcome everyone", docx.to_text(buf.getvalue()))
         reply = self.it.handle(self.doc("ama.docx", buf.getvalue().hex(), hex=True))
-        self.assertIn("Transcript received", reply)
+        self.assertIn("Got the transcript", reply)
 
     def test_too_short_and_skip_and_unrelated_messages(self):
         self.assertIn("too short", self.it.handle(self.msg("transcript: tiny")) and self.it.handle(self.msg("transcript done")))
         self.assertIsNone(self.it.handle(self.msg("yes 1")))                       # approval commands are not taken
-        self.assertIn("skipped (not needed)", self.it.handle(self.msg("ama skip 1")))
+        self.assertIn("I skipped AMA 1", self.it.handle(self.msg("ama skip 1")))
         self.assertEqual(self.store.amas()[0]["status"], "skipped")
 
     def test_ama_done_and_skip_take_several_numbers_and_done_is_logged_in_the_tracker(self):
         for i in (2, 3):
             self.store.add_ama("manual:%d" % i, "Extra AMA number %d" % i, "https://www.youtube.com/watch?v=x%d" % i, "", "manual")
         out = self.it.handle(self.msg("ama done 1 2"))
-        self.assertIn("AMA 1 marked done", out)
-        self.assertIn("AMA 2 marked done", out)
+        self.assertIn("AMA 1 (", out)
+        self.assertIn("marked as covered", out)
+        self.assertIn("AMA 2 (", out)
         self.assertEqual([r["status"] for r in self.store.amas()], ["done", "done", "waiting"])
         self.assertTrue(self.store.covered("Extra AMA number 2"))                          # in the ledger: never suggested again
-        self.assertIn("skipped (not needed)", self.it.handle(self.msg("ama skip 3")))
+        self.assertIn("I skipped AMA 3", self.it.handle(self.msg("ama skip 3")))
         self.assertEqual(self.store.amas("waiting"), [])
         self.assertIn("already done", self.it.handle(self.msg("ama done 1")))
-        self.assertIn("no AMA number 9", self.it.handle(self.msg("ama skip 9")))
+        self.assertIn("do not have AMA number 9", self.it.handle(self.msg("ama skip 9")))
         self.assertEqual(ama.send_reminders(self.store, self.bot_, "2026-11-20", now=NOW + datetime.timedelta(days=3)), 0)
 
     def test_the_engine_routes_files_and_messages_and_still_answers_approval_commands(self):
@@ -301,7 +302,7 @@ class IntakeTests(T.Env):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(eng.poll_once(timeout=1), 2)
         sent = [m["text"] for m in self.tg["sent"]]
-        self.assertTrue(any("Transcript received" in s for s in sent), sent)
+        self.assertTrue(any("Got the transcript" in s for s in sent), sent)
         self.assertEqual(self.store.amas()[0]["status"], "got")
 
 

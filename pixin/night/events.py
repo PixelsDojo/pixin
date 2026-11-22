@@ -107,18 +107,18 @@ def line(row):
     head = "Event %d: %s" % (row["n"], row["title"])
     link = (" " + row["link"]) if row.get("link") else ""
     if row.get("status") == "skipped":
-        return "%s [skipped]" % head
+        return "%s (skipped)" % head
     if row.get("day") and row.get("hm"):
         when = when_text(row)
-        sure = (" (read from the text: %s)" % row["got"]) if row.get("got") else " (set by you)"
-        return "%s%s\n   %s%s. I remind you at the start. Wrong? event time %d YYYY-MM-DD HH:MM  (SAST)" % (head, link, when, sure, row["n"])
+        sure = " (I read this from the announcement)" if row.get("got") else " (you set this)"
+        return "%s%s\n   %s%s. I will remind you when it starts. Wrong? Type: event time %d 2026-11-21 17:00" % (head, link, when, sure, row["n"])
     if row.get("day"):
-        return "%s%s\n   %s: the start time is not in the announcement (or its time zone is missing). Reply: event time %d HH:MM  (SAST). No time = no reminder on the day." % (head, link, when_text(row), row["n"])
-    return "%s%s\n   No clear date in the announcement. Reply: event time %d YYYY-MM-DD HH:MM  (SAST). No date and time = only this alert, no reminder on the day." % (head, link, row["n"])
+        return "%s%s\n   %s. The announcement has no clear start time. To get a reminder, type: event time %d 17:00  (South African time)" % (head, link, when_text(row), row["n"])
+    return "%s%s\n   The announcement has no clear date. To get a reminder, type: event time %d 2026-11-21 17:00  (South African time)" % (head, link, row["n"])
 
 
 def alert_text(rows):
-    return "New event%s announced:\n%s\n(skip one: event skip N   all events: event list)" % ("" if len(rows) == 1 else "s", "\n".join(line(r) for r in rows))
+    return "New event%s:\n%s\nNot needed? Type: event skip N" % ("" if len(rows) == 1 else "s", "\n".join(line(r) for r in rows))
 
 
 def detect(store, feed, today, log=print):
@@ -167,7 +167,7 @@ def remind_due(store, bot, now, log=print):
             continue
         if not bot:
             continue
-        bot.send("⏰ %s: %s%s%s" % ("Starting now" if late < 5 else "Started %d minutes ago" % late, r["title"], (" (%s SAST)" % r["hm"]), (" " + r["link"]) if r["link"] else ""))
+        bot.send("⏰ %s: %s%s" % ("Starting now" if late < 5 else "Started %d minutes ago" % late, r["title"], (" " + r["link"]) if r["link"] else ""))
         store.set_event(r["n"], reminded=1)
         sent += 1
     return sent
@@ -185,8 +185,8 @@ def upcoming(store, today, days=7):
 def list_text(store, today):
     rows = [r for r in store.events("open") if not r["day"] or datetime.date.fromisoformat(r["day"]) >= today - datetime.timedelta(days=1)]
     if not rows:
-        return "No open events. I look in the Pixels Post and the @pixels_online posts every night."
-    return "Events:\n" + "\n".join(line(r) for r in rows)
+        return "No events coming up. I check the Pixels Post and @pixels_online every night."
+    return "Events coming up:\n" + "\n".join(line(r) for r in rows)
 
 
 def handle(store, text, today, now):
@@ -200,15 +200,15 @@ def handle(store, text, today, now):
     kind, n, rest = m.group(1).lower(), int(m.group(2)), m.group(3).strip()
     row = store.event(n)
     if not row:
-        return "I have no event number %d. Send: event list" % n
+        return "I do not have event number %d. Type event list to see them." % n
     if kind == "skip":
         store.set_event(n, status="skipped")
-        return "Event %d skipped: \"%s\". No reminder." % (n, row["title"])
+        return "Done. I skipped \"%s\" and will not remind you." % row["title"]
     day, hm = row["day"], row["hm"]
     if kind == "date":
         d = valid_day(rest)
         if not d:
-            return "I need the date as YYYY-MM-DD, for example: event date %d 2026-11-21" % n
+            return "I need the date like this: event date %d 2026-11-21" % n
         day = d.isoformat()
     else:
         tm = re.match(r"^(\d{4}-\d{2}-\d{2})\s+(\S+)$", rest)
@@ -216,21 +216,21 @@ def handle(store, text, today, now):
             d = valid_day(tm.group(1))
             hm_new = parse_hm(tm.group(2))
             if not d or not hm_new:
-                return "I need the day and the time like this: event time %d 2026-11-21 17:00  (SAST)" % n
+                return "I need the day and the time like this: event time %d 2026-11-21 17:00  (South African time)" % n
             day, hm = d.isoformat(), hm_new
         else:
             hm_new = parse_hm(rest)
             if not hm_new:
-                return "I need the time as HH:MM in SAST, for example: event time %d 17:00" % n
+                return "I need the time like this: event time %d 17:00  (South African time)" % n
             hm = hm_new
     store.set_event(n, day=day, hm=hm, reminded=0, alerted=1, got="")
     row = store.event(n)
     start = start_of(row)
     if not day:
-        return "Event %d: start time %s SAST saved. I still need the date: event date %d YYYY-MM-DD." % (n, hm, n)
+        return "Saved the start time (%s, South African time). I still need the date. Type: event date %d 2026-11-21" % (hm, n)
     if not hm:
-        return "Event %d: date %s saved. I still need the start time: event time %d HH:MM  (SAST)." % (n, calendar.pretty(datetime.date.fromisoformat(day)), n)
+        return "Saved the date (%s). I still need the start time. Type: event time %d 17:00  (South African time)" % (calendar.pretty(datetime.date.fromisoformat(day)), n)
     if now >= start + datetime.timedelta(minutes=LATE_MIN):
         store.set_event(n, reminded=2)
-        return "Event %d: %s is already in the past, so no reminder will be sent." % (n, when_text(row))
-    return "Reminder set for \"%s\": %s. I will message you at the start." % (row["title"], when_text(row))
+        return "That time (%s) has already passed, so I will not send a reminder." % when_text(row)
+    return "Reminder set for \"%s\" on %s. I will message you when it starts." % (row["title"], when_text(row))

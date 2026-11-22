@@ -110,9 +110,10 @@ class NoSilentStops(Env):
         self.assertIn("too many parts could not be read", out)
         note = self.items("ama_retry_1")
         self.assertEqual((len(note), note[0]["status"]), (1, "dropped"))
-        self.assertIn("no model could read 8 of 8 parts", note[0]["text"])
-        self.assertIn("retry tomorrow night", note[0]["text"])
-        self.assertIn("ama_content:2", note[0]["text"])
+        self.assertIn("no model could read 8 of 8 parts", note[0]["payload"]["reason"])               # the technical reason is kept
+        self.assertIn("try again tomorrow night", note[0]["text"])                                   # the plain line says what happens next
+        self.assertIn("You do not need to do anything", note[0]["text"])
+        self.assertNotIn("PIXIN_RUN_ONCE", note[0]["text"])
         self.assertEqual(self.store.transcript(self.tid)["used"], 0)               # kept for the next run
         self.assertEqual(self.items("ama_recap"), [])
         # tomorrow the models answer: the note does not block the recap
@@ -128,8 +129,8 @@ class NoSilentStops(Env):
             ama_content.make_thread = real
         note = self.items("ama_retry_1")
         self.assertEqual(len(note), 1)
-        self.assertIn("no model could write the thread", note[0]["text"])
-        self.assertIn("ama_content:2", note[0]["text"])
+        self.assertIn("no model could write the thread", note[0]["payload"]["reason"])
+        self.assertIn("try again tomorrow night", note[0]["text"])
         self.assertEqual(self.store.transcript(self.tid)["used"], 0)
 
     def test_an_unexpected_error_is_a_note_on_the_list_not_a_silent_stop(self):
@@ -141,9 +142,9 @@ class NoSilentStops(Env):
             ama_content.hosts_in = real
         self.assertIn("ama_content: FAILED: RuntimeError boom", out)
         note = self.items("ama_retry_1")
-        self.assertIn("RuntimeError: boom", note[0]["text"])
-        self.assertIn("Transcript kept", note[0]["text"])
-        self.assertIn("ama_content:2", note[0]["text"])
+        self.assertIn("RuntimeError: boom", note[0]["payload"]["reason"])
+        self.assertIn("I kept everything", note[0]["text"])
+        self.assertIn("try again tomorrow night", note[0]["text"])
 
     def test_if_condensing_fails_the_first_notes_are_used_and_the_recap_is_still_made(self):
         real = ama_content.condense
@@ -186,7 +187,7 @@ class JobOutcome(Env):
             llm.complete = real
         self.assertEqual(code, 1)
         self.assertIn("NO RECAP WAS MADE", out)
-        self.assertIn("NOTE ON THE LIST: item dropped, reason: no model could read", out)
+        self.assertIn("NOTE ON THE LIST: no model could read", out)
 
 
 class TimeLimit(unittest.TestCase):

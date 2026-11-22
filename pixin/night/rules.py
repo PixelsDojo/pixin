@@ -173,10 +173,29 @@ def _numbers(text):
     return out
 
 
+KEYCAP_RE = re.compile("[0-9]\ufe0f?\u20e3|\U0001F51F")
+LEAD_RE = re.compile(
+    r"(?im)^[ \t]*(?:\U0001F9F5[ \t]*)?(?:"
+    r"(?:tweet|part|post)[ \t]*\d+(?:[ \t]*(?:/|of)[ \t]*\d+)?[:.)\-\u2013\u2014]?"
+    r"|[(\[][ \t]*\d+[ \t]*(?:/|of)[ \t]*\d*[ \t]*[)\]]"
+    r"|\d+[ \t]*/[ \t]*\d*"
+    r"|\d+[ \t]+of[ \t]+\d+"
+    r"|\d+[.):](?=[ \t])"
+    r")")
+
+
+def strip_numbering(text):
+    """Thread numbering is not a fact: 1/5, 1/, 1., 1), (1/5), [1/5], Part 1, Tweet 2, 1 of 5 at the start of a post or line, keycap digits, and n/N anywhere.
+    A real number in the text (12 new quests) is kept."""
+    t = KEYCAP_RE.sub(" ", text or "")
+    t = LEAD_RE.sub(" ", t)
+    return re.sub(r"\b\d+\s*/\s*\d+\b", " ", t)
+
+
 def unsupported_facts(text, facts):
     """Numbers and @handles in the draft that are NOT in the facts (the deterministic half of the fact-check; names are judged by the checker model).
     Thread markers like 1/3 are ignored. -> list of plain sentences."""
-    draft = re.sub(r"(?m)\b\d+\s*/\s*\d+\b", " ", URL_RE.sub(" ", text or ""))
+    draft = strip_numbering(URL_RE.sub(" ", text or ""))
     draft = re.sub(r"\b(\d+)(?:st|nd|rd|th)\b", r"\1", draft)
     have = _numbers(re.sub(r"\b(\d+)(?:st|nd|rd|th)\b", r"\1", facts or ""))
     bad = sorted(n for n in _numbers(draft) if n not in have)

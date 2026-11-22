@@ -92,7 +92,7 @@ class Flow(T.Env):
         self.assertIn("Halloween", a)
         self.assertIn("Wed 25 Nov, 16:00 SAST", a)
         self.assertIn("Farming Festival", a)
-        self.assertIn("No clear date", a)
+        self.assertIn("no clear date", a)
         self.assertNotIn("AMA", a)                                                         # AMAs have their own flow
         self.assertNotIn("Old tournament", a)                                              # past
         self.assertEqual(len(self.store.events()), 2)
@@ -134,7 +134,7 @@ class Flow(T.Env):
         eng.events_tick()
         reminders = [t for t in self.sent() if t.startswith("⏰")]
         self.assertEqual(len(reminders), 1)                                                # once, however often the clock ticks
-        self.assertIn("Starting now: Farming Festival (17:00 SAST) https://x/f", reminders[0])
+        self.assertIn("Starting now: Farming Festival https://x/f", reminders[0])
 
     def test_a_reminder_missed_by_a_restart_is_late_but_sent_and_after_an_hour_it_is_dropped(self):
         eng = self.engine()
@@ -167,15 +167,15 @@ class Flow(T.Env):
         self.assertIn("Sat 21 Nov, 17:00 SAST", H("event date %d 2026-11-21" % n))
         self.assertIn("Reminder set", H("event time %d 2026-11-22 18:30" % n))
         self.assertEqual((self.store.event(n)["day"], self.store.event(n)["hm"]), ("2026-11-22", "18:30"))
-        self.assertIn("HH:MM", H("event time %d soon" % n))
-        self.assertIn("YYYY-MM-DD", H("event date %d tomorrow" % n))
-        self.assertIn("no event number 99", H("event time 99 17:00"))
-        self.assertIn("already in the past", H("event time %d 2026-11-18 08:00" % n))
+        self.assertIn("event time %d 17:00" % n, H("event time %d soon" % n))
+        self.assertIn("event date %d 2026-11-21" % n, H("event date %d tomorrow" % n))
+        self.assertIn("do not have event number 99", H("event time 99 17:00"))
+        self.assertIn("already passed", H("event time %d 2026-11-18 08:00" % n))
         self.assertEqual(self.store.event(n)["reminded"], 2)
         self.assertIn("Farming Festival", H("event list"))
         self.assertIn("Farming Festival", H("events"))
         self.assertIn("skipped", H("event skip %d" % n))
-        self.assertIn("No open events", H("event list"))
+        self.assertIn("No events coming up", H("event list"))
         self.assertIsNone(H("events are fun"))                                             # not a command: other handlers get it
 
     def test_the_week_ahead_post_gets_the_events_with_a_date(self):

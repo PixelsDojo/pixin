@@ -492,13 +492,13 @@ check "with the wiki tools on, every model request carried exactly the ten tools
 R=$(ask_pixin "GATE-NOW what day is it today?")
 check "pixin_now through the real tool path: the answer starts with today's date in South Africa ('$R')" "$(echo "$R" | grep -q "\[Now: .* $(TZ=Africa/Johannesburg date +%Y), " && echo yes || echo no)"
 R=$(ask_pixin "GATE-STATUS how are you, is anything wrong?")
-check "pixin_status (section doctor) through the real tool path: today's date, then 'Pixin check', read-only ('$R')" "$(echo "$R" | grep -q '\[Now: ' && echo "$R" | grep -q 'Pixin check' && echo yes || echo no)"
+check "pixin_status (section doctor) through the real tool path: today's date, then the plain health check, read-only ('$R')" "$(echo "$R" | grep -q '\[Now: ' && echo "$R" | grep -q 'Hi Lizzy, it is' && echo yes || echo no)"
 check "the status tool's output holds no token and no key (the door token, the WebUI password, any provider key)" "$(python3 - "$WORK/calls.jsonl" "$DOOR_TOKEN" "$PASS_WEB" <<'EOF'
 import json, sys
 rows = [json.loads(l) for l in open(sys.argv[1])]
 text = " ".join(r.get("last_tool_text") or "" for r in rows)
 bad = [k for k in sys.argv[2:] if k and k in text] + [k for k in ("gate-or-key", "gate-a-key", "gate-b-key", "gate-q-key") if k in text]
-print("yes" if "Pixin check" in text and not bad else "no")
+print("yes" if "Hi Lizzy, it is" in text and not bad else "no")
 EOF
 )"
 check "his own log files are on the volume (pixin-night.log), every line has a time, and they hold no key" "$(docker exec $CTN sh -c 'ls /opt/data/pixin/logs/pixin-night.log >/dev/null 2>&1 && head -3 /opt/data/pixin/logs/pixin-night.log | grep -Eq "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z " && ! cat /opt/data/pixin/logs/*.log | grep -Eq "gate-(or|a|b|q)-key|bearer "' && echo yes || echo no)"
@@ -949,11 +949,19 @@ TGS=$(curl -s $TGB/_state)
 check "the approval list reached Telegram (a numbered list for the owner's chat)" "$(echo "$TGS" | python3 -c '
 import json, sys
 st = json.load(sys.stdin)
-print("yes" if any("your list for" in m["text"] and "1" in m["text"] and str(m["chat"]) == "4242" for m in st["sent"]) else "no")')"
+print("yes" if any("Hi Lizzy, it is" in m["text"] and "1." in m["text"] and str(m["chat"]) == "4242" for m in st["sent"]) else "no")')"
+check "the daily list is plain language: a greeting with the weekday and date, numbered one-line items, ends 'Type help for all commands.', and carries NO command menu and no 'not in the facts'" "$(echo "$TGS" | python3 -c '
+import json, sys
+st = json.load(sys.stdin)
+lists = [m["text"] for m in st["sent"] if "Hi Lizzy, it is" in m["text"] and "1." in m["text"] and str(m["chat"]) == "4242"]
+ok = bool(lists)
+for t in lists:
+    ok = ok and t.rstrip().endswith("Type help for all commands.") and "yes all" not in t and "ama list" not in t and "giveaway prize" not in t and "not in the facts" not in t and "item dropped" not in t
+print("yes" if ok else "no")')"
 curl -s -X POST -d "chat=9999&text=yes 1" $TGB/_inject >/dev/null
 curl -s -X POST -d "chat=4242&text=yes 1" $TGB/_inject >/dev/null
 curl -s -X POST -d "chat=4242&text=edit 2: shorter" $TGB/_inject >/dev/null
-for i in $(seq 1 45); do curl -s $TGB/_state | grep -q '2 edited' && break; sleep 2; done
+for i in $(seq 1 45); do curl -s $TGB/_state | grep -q 'Number 2 is rewritten' && break; sleep 2; done
 curl -s -X POST -d "chat=4242&text=yes 2" $TGB/_inject >/dev/null
 for i in $(seq 1 45); do docker exec $CTN cat "/opt/data/workspace/Ready to post.md" 2>/dev/null | grep -q 'short edit' && break; sleep 2; done
 TGS=$(curl -s $TGB/_state)
@@ -965,16 +973,16 @@ check "a reply from the owner's chat is answered (a short approval line); a stra
 import json, sys
 st = json.load(sys.stdin)
 mine = [m for m in st["sent"] if str(m["chat"]) == "4242"]
-print("yes" if any(m["text"].startswith(("1 approved", "Ready to post: ")) for m in mine) and not any(str(m["chat"]) == "9999" for m in st["sent"]) else "no")')"
+print("yes" if any(m["text"].startswith(("Done. Number 1", "Saved in your")) for m in mine) and not any(str(m["chat"]) == "9999" for m in st["sent"]) else "no")')"
 check "'edit 2: shorter' sends back a new text" "$(echo "$TGS" | python3 -c '
 import json, sys
 st = json.load(sys.stdin)
-print("yes" if any("2 edited" in m["text"] for m in st["sent"]) else "no")')"
-check "approving a post answers with the short line 'Ready to post: N item(s) in the WebUI' first, then the final text of each approved post" "$(echo "$TGS" | python3 -c '
+print("yes" if any("Number 2 is rewritten" in m["text"] for m in st["sent"]) else "no")')"
+check "approving a post answers with one short line (Saved in your Ready to post file in the WebUI, N items) first, then the final text of each approved post" "$(echo "$TGS" | python3 -c '
 import json, sys
 st = json.load(sys.stdin)
-lines = [m["text"] for m in st["sent"] if m["text"].startswith("Ready to post")]
-print("yes" if lines and all(l.split("\n\n")[0] in ("Ready to post: 1 item in the WebUI", "Ready to post: 2 items in the WebUI") and "Final text (copy and post):" in l for l in lines) else "no")')"
+lines = [m["text"] for m in st["sent"] if m["text"].startswith("Saved in your")]
+print("yes" if lines and all(l.split("\n\n")[0] in ("Saved in your 'Ready to post' file in the WebUI (1 item).", "Saved in your 'Ready to post' file in the WebUI (2 items).") and "Final text (copy and post):" in l for l in lines) else "no")')"
 RP=$(docker exec $CTN cat "/opt/data/workspace/Ready to post.md" 2>&1)
 check "the WebUI file 'Ready to post.md' exists: the approved (edited) text in its own box, no numbers or notes inside the box" "$(echo "$RP" | python3 -c '
 import re, sys
@@ -988,11 +996,11 @@ check "the queue backup file exists in the WebUI workspace (Markdown)" "$(docker
 check "an AMA on the YouTube channel feed is found at night, and the owner gets 'AMA transcript should be out: paste it'" "$(echo "$TGS" | python3 -c '
 import json, sys
 st = json.load(sys.stdin)
-print("yes" if any(m["text"].startswith("AMA transcript should be out: paste it.") and "gate test" in m["text"] for m in st["sent"]) else "no")')"
+print("yes" if any(m["text"].startswith("Hi Lizzy, the AMA transcript should be out") and "gate test" in m["text"] for m in st["sent"]) else "no")')"
 check "the waiting list is also a WebUI file 'AMA waiting.md' (date in SAST, link)" "$(docker exec $CTN sh -c 'grep -q "SAST" "/opt/data/workspace/AMA waiting.md" && grep -q "GATEAMA0001" "/opt/data/workspace/AMA waiting.md" && echo yes || echo no')"
 curl -s -X POST --data-urlencode "chat=4242" --data-urlencode "name=ama.txt" --data-urlencode "content=$(python3 -c 'print("Luke: welcome to the gate AMA with Heidi and AlRicky. " + "Heidi: the Neon Zone update is live with 12 new quests, speed boots cost 450 coins and the Farming Festival starts on 20 Nov. AlRicky: thanks Luke. " * 8)')" $TGB/_inject_doc >/dev/null
-for i in $(seq 1 45); do curl -s $TGB/_state | grep -q 'Transcript received' && break; sleep 2; done
-check "a transcript sent as a .txt file in Telegram is received and saved for that AMA" "$(curl -s $TGB/_state | grep -q 'Transcript received' && curl -s $TGB/_state | grep -q 'gate test' && echo yes || echo no)"
+for i in $(seq 1 45); do curl -s $TGB/_state | grep -q 'Got the transcript' && break; sleep 2; done
+check "a transcript sent as a .txt file in Telegram is received and saved for that AMA" "$(curl -s $TGB/_state | grep -q 'Got the transcript' && curl -s $TGB/_state | grep -q 'gate test' && echo yes || echo no)"
 # P3a-2b: the thread + wiki draft are made from the transcript that just arrived (the night does it at 02:30 SAST; the job does it now) and come in the list
 docker rm -f "$CTN" >/dev/null 2>&1
 start_container "${ALL_KEYS[@]}" "${RO_VARS[@]}" "${NIGHT_ENV[@]/PIXIN_RUN_ONCE=night_now/PIXIN_RUN_ONCE=ama_content}"

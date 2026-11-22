@@ -78,7 +78,7 @@ class Facts:
             return {"ok": True, "topic": "wiki tip " + p["title"], "link": "%s/pages/%s" % (SITE, slug), "slug": slug,
                     "facts": "Wiki page: %s\nAddress: %s/pages/%s\n%s" % (p["title"], SITE, slug, text[:1800]),
                     "instruction": "Write ONE useful tip for Pixels players taken from this wiki page. End with the page address.", "audience": "advanced"}
-        return {"ok": False, "topic": "wiki tip", "ask": "I ran out of mid-to-advanced wiki pages I have not already used for tips (beginner pages are never used). Which advanced topic should the next tips cover? reply note N: <topic>"}
+        return {"ok": False, "topic": "wiki tip", "ask": "I have used up all the advanced wiki pages for tips. Which advanced topic should I cover next? Type: note N: <topic>"}
 
     def beginner_tip(self):
         """The weekly Beginner tip: a beginner-level wiki page (these are the ones the other slots never use). The too-basic list does not apply: basics are the point."""
@@ -95,7 +95,7 @@ class Facts:
             return {"ok": True, "topic": "beginner tip " + p["title"], "link": "%s/pages/%s" % (SITE, slug), "slug": slug, "audience": "beginner",
                     "facts": "Wiki page: %s\nAddress: %s/pages/%s\n%s" % (p["title"], SITE, slug, text[:1800]),
                     "instruction": "Write ONE friendly, simple tip for players who are NEW to Pixels, taken from this wiki page. Plain words, one clear step or fact. End with the page address."}
-        return {"ok": False, "topic": "beginner tip", "ask": "I ran out of beginner wiki pages I have not already used for a Beginner tip. Which beginner topic should the next ones cover? reply note N: <topic>"}
+        return {"ok": False, "topic": "beginner tip", "ask": "I have used up all the beginner wiki pages for tips. Which beginner topic should I cover next? Type: note N: <topic>"}
 
     def daily(self):
         news = self.fresh_news()
@@ -126,7 +126,7 @@ class Facts:
             return {"ok": True, "topic": topic + " " + week, "link": SITE + "/companion",
                     "facts": "The Pixels Dojo Companion answers Pixels questions from the game's own data.\nExample question: %s\nIts answer: %s\nSources: %s\nAddress: %s/companion" % (q, r.get("answer", "")[:600], src, SITE),
                     "instruction": "Write ONE post promoting the Companion, using this real example question and answer. End with the Companion address.", "audience": "any"}
-        return {"ok": False, "topic": "Companion promo", "ask": "I could not get a fresh example answer from the Companion. Send me a question to show off: reply note N: <question>"}
+        return {"ok": False, "topic": "Companion promo", "ask": "I could not get a fresh example answer from the Companion. Send me a question to show off. Type: note N: <question>"}
 
     def nft_promo(self):
         week = "%s-W%02d" % calendar.datetime.date.fromisoformat(self.day).isocalendar()[:2]
@@ -146,7 +146,7 @@ class Facts:
         recent = self.store.all("SELECT topic, date FROM ledger WHERE date >= ? ORDER BY id DESC LIMIT 5", ((now - datetime.timedelta(days=7)).strftime("%Y-%m-%d"),))
         lines += ["- we covered: %s" % r["topic"] for r in recent]
         if not lines:
-            return {"ok": False, "topic": "week ahead", "ask": "I have no events or news for the week-ahead post. What is happening this week? reply note N: <events>"}
+            return {"ok": False, "topic": "week ahead", "ask": "I have no events or news for the week-ahead post. What is happening this week? Type: note N: <what is on>"}
         return {"ok": True, "topic": "week ahead " + self.day, "link": SITE,
                 "facts": "Events and news from the Pixels Post and our own coverage (the news page is %s):\n" % NEWS_PAGE + "\n".join(lines),
                 "instruction": "Write ONE 'week ahead' post: what is coming up and what is new. Only use the items listed.", "audience": "any"}
@@ -156,9 +156,9 @@ class Facts:
         from . import creator_feed, creators as creators_mod
         ask_tail = "Which creator post was the best this week? reply note N: <handle and link>"
         if not self.xf or not self.xf.key:
-            return {"ok": False, "topic": "creator spotlight", "ask": "I cannot read X (no XFLUX_API_KEY). " + ask_tail}
+            return {"ok": False, "topic": "creator spotlight", "ask": "I cannot read X right now, so I cannot find a creator to spotlight. " + ask_tail}
         if not creators_mod.get(self.store):
-            return {"ok": False, "topic": "creator spotlight", "ask": "My creator list is empty. Add creators (X handles) in the site's /admin, Pixin tab, then I read their timelines. " + ask_tail}
+            return {"ok": False, "topic": "creator spotlight", "ask": "My creator list is empty. Add creators (their X handles) in the admin page, Pixin tab, and I will read their posts. " + ask_tail}
         best = None
         for r in self.store.creator_posts(days=8):
             if r["text"].startswith("@") or self.store.covered("creator spotlight " + r["tid"]):
@@ -166,7 +166,7 @@ class Facts:
             best = r
             break
         if not best:
-            return {"ok": False, "topic": "creator spotlight", "ask": "None of the %d creators on my list has a new post I can spotlight yet (their timelines are read a few each night). " % len(creators_mod.get(self.store)) + ask_tail}
+            return {"ok": False, "topic": "creator spotlight", "ask": "None of the %d creators on my list has a new post I can spotlight yet. " % len(creators_mod.get(self.store)) + ask_tail}
         handle, url = best["handle"], best["url"] or ("https://twitter.com/%s/status/%s" % (best["handle"], best["tid"]))
         return {"ok": True, "topic": "creator spotlight " + best["tid"], "link": SITE, "creator": handle,
                 "facts": "Creator: @%s\nTheir post (%s): %s\nLikes: %s" % (handle, url, best["text"][:400], best["likes"]),
@@ -198,9 +198,9 @@ class Facts:
                 facts.append("From the owner: " + idea["notes"])
             body = "\n\n".join(facts)
             if len(body) < MIN_FACTS:
-                return {"ok": False, "topic": idea["text"], "idea_id": idea["id"], "ask": "For the '%s' article I have too few facts. Send what you know: reply note N: <facts>" % topic}
+                return {"ok": False, "topic": idea["text"], "idea_id": idea["id"], "ask": "For the \"%s\" article I do not have enough information. Send me what you know. Type: note N: <what you know>" % topic}
             return {"ok": True, "topic": idea["text"], "idea_id": idea["id"], "facts": body, "link": "", "article_topic": topic, "audience": "advanced"}
-        return {"ok": False, "topic": "wiki article", "ask": "No wiki article idea is ready. Give me a topic: reply note N: <topic>"}
+        return {"ok": False, "topic": "wiki article", "ask": "I have no wiki article idea ready. Give me a topic. Type: note N: <topic>"}
 
     def for_slot(self, slot):
         return {"daily": self.daily, "companion_promo": self.companion_promo, "nft_promo": self.nft_promo, "week_ahead": self.week_ahead,
