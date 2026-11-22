@@ -448,9 +448,9 @@ class ToolTests(Env):
     def call(self, name, args=None):
         return pixin_mcp.call_tool(self.Door(), name, args or {})
 
-    def test_pixin_now_and_pixin_status_are_the_two_new_read_only_tools(self):
+    def test_pixin_status_is_the_one_read_only_self_knowledge_tool_and_the_date_is_not_a_tool(self):
         names = [t["name"] for t in pixin_mcp.tool_definitions()]
-        self.assertIn("pixin_now", names)
+        self.assertNotIn("pixin_now", names)                                                                  # the date comes from the pixin-clock plugin on every turn
         self.assertIn("pixin_status", names)
         status_def = [t for t in pixin_mcp.tool_definitions() if t["name"] == "pixin_status"][0]
         self.assertEqual(status_def["inputSchema"]["properties"]["section"]["enum"], list(status.SECTIONS))      # the only argument: a section from a fixed list
@@ -459,7 +459,7 @@ class ToolTests(Env):
             self.assertNotRegex(n, r"write|delete|publish|exec|run|shell|file")
 
     def test_the_tool_results_start_with_the_date(self):
-        text, err = self.call("pixin_now")
+        text, err = self.call("pixin_status", {"section": "now"})
         self.assertFalse(err)
         self.assertRegex(text, r"^\[Now: \w{3} \d+ \w{3} \d{4}, \d\d:\d\d SAST\]\nToday is ")
         text, err = self.call("pixin_status", {"section": "calendar"})

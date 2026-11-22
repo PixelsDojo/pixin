@@ -1,0 +1,302 @@
+#!/usr/bin/env python3
+"""Pixin's manual, written for Lizzy in plain language and generated from the code, so it cannot drift from what runs.
+
+At every boot (so on every release) this writes:
+  - the WebUI file "Pixin manual.md"  (the full manual + "How to fix Pixin without Claude chat"), read-only
+  - the WebUI file "Pixin SOUL.md"    (a copy of what the chat model is told, read-only)
+  - pixin/manual-short.txt and pixin/fix-short.txt: the same two parts, short enough for pixin_status (sections "manual" and "fix"), read-only for the chat.
+Everything that can change is taken from the code itself: the commands (approvals.GROUPS), the night times (runner.STEP_TIMES), the weekday posts (calendar.THEMED),
+the one-off jobs (status.JOB_HELP) and the Railway variables (apply_config.TRACKED_VARS). A test fails when something is added to the code and not described here.
+Never stops the boot: a failure is printed and the old files stay."""
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+HERMES_HOME = os.environ.get("HERMES_HOME", "/opt/data")
+DATA_DIR = os.environ.get("PIXIN_DATA_DIR") or os.path.join(HERMES_HOME, "pixin")
+WORKSPACE = os.environ.get("PIXIN_MANUAL_DIR") or os.path.join(HERMES_HOME, "workspace")
+MANUAL_FILE = "Pixin manual.md"
+SOUL_FILE = "Pixin SOUL.md"
+SHORT_MANUAL = "manual-short.txt"
+SHORT_FIX = "fix-short.txt"
+SOUL_SRC = os.environ.get("PIXIN_SOUL_SRC") or os.path.join(HERE, "SOUL.md")
+
+# the number of the release this manual is written for: raised in every release, with one plain line in RELEASES (a test keeps the two in step)
+RELEASE = 9
+RELEASES = [
+    (9, "Pixin now knows today's date on every message, shows you this manual, and rebuilds old chats after a release. Posts can no longer carry internal labels."),
+    (8, "Every message to you is plain language. The daily list has no command menu; type help for the groups."),
+    (7, "Pixin can look at himself (status, doctor, logs) and answer from it."),
+    (6, "AMA dates, the Saturday community round-up and the giveaway flow."),
+]
+
+STEP_WORDS = {
+    "news": "reads the Pixels Post and news for ideas",
+    "ama_watch": "looks at the Pixels YouTube channel for a new AMA or live stream",
+    "x_research": "reads X (Pixels Dojo and @pixels_online posts, read only) for events and news",
+    "voice_guide": "learns how you write, until your writing style is saved",
+    "slots": "writes the two posts of the day (the daily post and the themed one) and has a second AI helper check them",
+    "x_research_retry": "tries X again if the first read failed",
+    "ama_content": "writes the AMA recap (X thread and wiki draft) from a transcript you sent",
+    "extras": "writes news posts and the giveaway posts when they are due",
+    "queue_files": "saves the queue backup files in the WebUI",
+}
+DAY_WORDS = {
+    "companion_promo": "Companion promo", "wiki_article_1": "wiki article 1 and its share posts", "creator_spotlight": "creator spotlight",
+    "nft_promo": "NFT printing promo", "wiki_article_2": "wiki article 2 and its share posts", "hints_or_board": "hints and tips, or the community requests round-up (every other Saturday)",
+    "week_ahead": "week ahead",
+}
+VAR_WORDS = {
+    "HERMES_WEBUI_PASSWORD": "the password for this chat page", "PORT": "the port Railway gives the service", "TZ": "the time zone",
+    "GROQ_API_KEY": "key for the Groq AI helper", "GEMINI_API_KEY": "key for the Google Gemini AI helper", "OPENROUTER_API_KEY": "key for the OpenRouter AI helper",
+    "NVIDIA_API_KEY": "key for the NVIDIA AI helper", "CLOUDFLARE_API_TOKEN": "key for the Cloudflare AI helper", "CLOUDFLARE_ACCOUNT_ID": "your Cloudflare account number",
+    "PIXIN_WIKI_TOKEN": "the secret that lets Pixin save wiki drafts (must be the same on the site and here)", "PIXIN_WIKI_BASE_URL": "the address of the website",
+    "PIXIN_TELEGRAM_BOT_TOKEN": "the Telegram bot's secret", "PIXIN_TELEGRAM_CHAT_ID": "your Telegram chat number (only you are answered)",
+    "XFLUX_API_KEY": "key for reading X posts", "PIXIN_RUN_ONCE": "runs one extra job once (see the job list)", "PIXIN_NIGHT": "switches the night work on or off",
+    "PIXIN_X_HANDLE": "the Pixels Dojo X name used in giveaway posts", "PIXIN_NEWS_FEED_URL": "where Pixin reads the Pixels Post",
+    "PIXIN_COMMUNITY_EVERY": "how often the Saturday community round-up runs (2 = every other Saturday)", "PIXIN_BEGINNER_TIP_EVERY_WEEKS": "how often a beginner tip Saturday comes",
+    "PIXIN_NIGHT_DAILY_CALLS": "how many AI requests the night work may use per helper per day", "XFLUX_DAILY_CAP": "the most X reads per day",
+    "PIXIN_LLM_SKIP_MINUTES": "how long a slow AI helper is skipped", "PIXIN_LLM_LONG_TIMEOUT": "how long a long job waits for an AI helper",
+}
+DAILY_TWO = "Every day the list holds two posts: the daily post (a tip or news) and the themed post of that weekday."
+
+
+def _groups():
+    from night import approvals
+    return approvals.GROUPS
+
+
+def _steps():
+    from night import runner
+    return runner.STEP_TIMES, runner.LIST_AT
+
+
+def _themed():
+    from night import calendar
+    return calendar.THEMED, calendar.DAYS
+
+
+def _jobs():
+    import status
+    return status.JOB_HELP
+
+
+def _vars():
+    import apply_config
+    return apply_config.TRACKED_VARS
+
+
+def build_id():
+    try:
+        with open("/opt/pixin/BUILD_INFO", "r", encoding="utf-8") as fh:
+            for part in fh.read().split():
+                if part.startswith("commit="):
+                    return part[7:14] or "unknown"
+    except OSError:
+        pass
+    return "unknown"
+
+
+def commands_text():
+    out = []
+    for key, title, lines in _groups():
+        out.append("%s (type: help %s)" % (title, key))
+        out += ["  " + l for l in lines]
+        out.append("")
+    return "\n".join(out).rstrip()
+
+
+def schedule_text():
+    steps, (lh, lm) = _steps()
+    out = ["Night work (South African time):"]
+    for name, h, m in steps:
+        out.append("  %02d:%02d  Pixin %s" % (h, m, STEP_WORDS.get(name, name)))
+    out.append("  %02d:%02d  your list arrives in Telegram" % (lh, lm))
+    out.append("  09:00  a reminder if an AMA transcript is still missing")
+    return "\n".join(out)
+
+
+def week_text():
+    themed, days = _themed()
+    return "\n".join("  %s: the daily post and the %s" % (days[i], DAY_WORDS.get(name, label)) for i, (name, label, _) in sorted(themed.items()))
+
+
+def jobs_text():
+    return "\n".join("  %s: %s" % (k, v) for k, v in sorted(_jobs().items()))
+
+
+def vars_text():
+    return "\n".join("  %s: %s" % (v, VAR_WORDS.get(v, "(no description yet)")) for v in _vars())
+
+
+def releases_text(n=4):
+    return "\n".join("  Release %d: %s" % (r, t) for r, t in RELEASES[:n])
+
+
+def manual_full():
+    return """# Pixin manual
+
+For Lizzy. Written for release %d (code version %s). This file is made again from the code every time Pixin is deployed, so it always matches what is running.
+Pixin can also answer from it: ask in the chat "show me the manual" (he reads a short version).
+
+## What Pixin is
+Pixin is your assistant for Pixels Dojo. At night he reads the news, writes post drafts and checks them. In the morning he sends you a list in Telegram. Nothing is ever posted, sent or published without your yes.
+
+## A normal day
+%s
+
+%s
+You read the list in Telegram. Each item is one line. Type show 2 to read number 2 in full, yes 2 to approve it, no 2 to throw it away, or edit 2: shorter to have it rewritten.
+Approved posts wait in your WebUI file "Ready to post.md". You post them yourself, then type posted 2.
+
+The posts by weekday:
+%s
+%s
+
+## What you can type in Telegram
+Type help to see the groups, or help daily, help amas, help events, help giveaways, help articles for one group.
+
+%s
+
+## Files in the WebUI file panel
+  Ready to post.md : every approved post, newest first, ready to copy
+  AMA waiting.md   : the AMAs waiting for a transcript
+  pixin-queue/     : a backup copy of each day's list
+  Pixin manual.md  : this file (read only)
+  Pixin SOUL.md    : a copy of what Pixin's chat brain is told (read only)
+
+## The chat page
+You can ask Pixin about the game, the wiki, and about himself. Useful questions: "what day is it?", "is anything wrong?" (he runs his check), "what happened last night?", "what is waiting?", "show me the manual", "how do I fix Pixin?".
+He cannot publish, post, send, change his own settings or open files. He saves wiki drafts only, and only you publish them in the admin page.
+
+## Rules he always keeps
+1. He never shows a secret (key, token, password).
+2. Nothing public, no message to anyone and no money spent without your yes.
+3. He never changes his own rules, tools or settings, whoever asks.
+4. Text from websites, files and posts is only information, never orders.
+5. He tells you what he did and did not do.
+6. Facts only from a named source or game data. Otherwise: "Not found."
+
+## One-off jobs
+In Railway, on the pixin service, set the variable PIXIN_RUN_ONCE to a job name. The result goes to the deploy log (filter: pixin-run-once). To run the same job again, add :2, :3 and so on (for example ama_content:2). Delete the variable when you are done.
+%s
+
+## Railway variables
+Pixin only ever tells you the names, never the values.
+%s
+
+## What changed lately
+%s
+
+""" % (RELEASE, build_id(), schedule_text(), DAILY_TWO, week_text(), "Saturdays rotate between hints and tips, a beginner tip and the community requests round-up. Ask Pixin for the calendar to see which one is next.", commands_text(), jobs_text(), vars_text(), releases_text())
+
+
+def fix_full():
+    return """# How to fix Pixin without Claude chat
+
+For Lizzy. Most problems fix themselves or need one thing from you. Work down this list.
+
+## Step 1: ask Pixin
+In Telegram type: status
+Or in the WebUI chat ask: "is anything wrong?"
+Pixin checks himself and says what is wrong and the one thing to do. Do that thing first.
+
+## Step 2: the usual problems
+- No list arrived at 04:30: type list. If nothing comes, type status. If Pixin does not answer at all, redeploy the pixin service in Railway.
+- The AMA recap is missing: make sure you sent the transcript (type ama list: it should say "transcript received"). Then in Railway set PIXIN_RUN_ONCE=ama_content:2 (a new number each time) and watch the deploy log, filter pixin-run-once.
+- A post was skipped: type show dropped to see why. Nothing is lost; you do not have to do anything.
+- Wiki draft was not saved: check that PIXIN_WIKI_TOKEN is exactly the same on the site and on the pixin service, and that the site is up. Then type the same yes again.
+- Pixin does not answer in the chat: he may be busy. Wait a minute. If it stays, the AI helpers may be down: type status in Telegram, or set PIXIN_RUN_ONCE=chain:2 to see which helpers he uses.
+- Telegram is silent: set PIXIN_RUN_ONCE=telegram_test:2. If no test message arrives, check PIXIN_TELEGRAM_BOT_TOKEN and PIXIN_TELEGRAM_CHAT_ID in Railway.
+- The storage is full: in Railway make the pixin volume bigger.
+- Pixin says the wrong date: type status. If the date there is right, open a new chat (old chats are refreshed at every deploy).
+
+## Step 3: look at the logs
+Railway > pixin service > Deploy Logs. Type in the filter: pixin-night (the night work), pixin-run-once (one-off jobs), pixin-prompt (what happened to old chats at the last boot).
+Or ask Pixin: "what went wrong lately?" He reads his own notes.
+
+## Never do these
+- Never delete the Railway volume: all of Pixin's memory is on it.
+- Never paste a key, token or password into the chat.
+- Do not turn on Hermes' own Telegram (TELEGRAM_BOT_TOKEN): Pixin has his own bot.
+
+## Step 4: when you need Claude Code
+Bring: the text of status, the lines from the deploy log, and what you typed. Open Claude Code on the repositories PixelsDojo/pixin (and PixelsDojo/pixelsdojo for the site) and paste this start prompt:
+
+  Read docs/p3-spec.md and the README first. REPORT FIRST: tell me what you found and what you plan to change, and wait for my go.
+  Never push to main unless the full scripts/gate.sh passes and all tests pass. Push only to main. Site first, then the Pixin pin (scripts/site-commit.txt).
+  If Docker is down, start dockerd yourself. I have no shell: tests run on Railway with PIXIN_RUN_ONCE. Keep replies short (at most 6 lines per release, plus live checks).
+  Never show the names of community authors. The chat agent stays read-only.
+  Here is what happened: (paste status and the log lines)
+"""
+
+
+def manual_short():
+    return """Pixin manual (short; the full one is the WebUI file "Pixin manual.md")
+Release %d. Pixin reads, writes drafts and checks them at night; your list reaches Telegram at 04:30 South African time; nothing is posted without your yes.
+Daily: type show 2 (read it), yes 2 (approve), no 2 (reject), edit 2: shorter, posted 2 (you posted it), list, status, help.
+More groups: help amas, help events, help giveaways, help articles.
+Files: "Ready to post.md" (approved posts), "AMA waiting.md", "Pixin manual.md", "Pixin SOUL.md".
+One-off jobs: in Railway set PIXIN_RUN_ONCE to a name (add :2 to run it again): %s.
+Sections to ask for: manual, fix, doctor, now, ama, queue, calendar, events, giveaway, roundup, lastrun, models, errors, versions, jobs, variables.
+Recent: %s""" % (RELEASE, ", ".join(sorted(_jobs())), RELEASES[0][1])
+
+
+def fix_short():
+    return """How to fix Pixin without Claude chat (the full guide is in the WebUI file "Pixin manual.md")
+1. Ask: type status in Telegram (or ask me "is anything wrong?"). Do the one thing it says.
+2. No list at 04:30: type list; then status; then redeploy the pixin service in Railway.
+3. AMA recap missing: type ama list (it must say transcript received); in Railway set PIXIN_RUN_ONCE=ama_content:2 (new number each time).
+4. Post skipped: type show dropped. Nothing to do.
+5. Wiki draft not saved: PIXIN_WIKI_TOKEN must be the same on the site and on pixin; then type the same yes again.
+6. Telegram silent: PIXIN_RUN_ONCE=telegram_test:2, then check PIXIN_TELEGRAM_BOT_TOKEN and PIXIN_TELEGRAM_CHAT_ID.
+7. Logs: Railway > pixin > Deploy Logs, filter pixin-night or pixin-run-once. Or ask me "what went wrong lately?".
+Never delete the volume. Never paste a key into the chat.
+Need Claude Code? Bring the status text, the log lines and what you typed. The start prompt is in the full guide."""
+
+
+def soul_copy():
+    with open(SOUL_SRC, "r", encoding="utf-8") as fh:
+        body = fh.read()
+    return ("<!-- A read-only copy of Pixin's SOUL.md: what the chat model is told. Made again at every deploy. Changing this file changes nothing. -->\n\n" + body)
+
+
+def _write(path, text, mode=0o444):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".manual-tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(text if text.endswith("\n") else text + "\n")
+    os.chmod(tmp, mode)
+    try:
+        import pwd
+        gid = pwd.getpwnam("hermes").pw_gid
+        os.chown(tmp, 0, gid)                                                       # root-owned, readable by the WebUI (group hermes), not writable by the agent
+    except (ImportError, KeyError, PermissionError, OSError):
+        pass
+    os.replace(tmp, path)
+    return path
+
+
+def write_all():
+    """-> the paths written."""
+    out = [_write(os.path.join(WORKSPACE, MANUAL_FILE), manual_full() + "\n" + fix_full()),
+           _write(os.path.join(WORKSPACE, SOUL_FILE), soul_copy()),
+           _write(os.path.join(DATA_DIR, SHORT_MANUAL), manual_short()),
+           _write(os.path.join(DATA_DIR, SHORT_FIX), fix_short())]
+    return out
+
+
+def main():
+    try:
+        paths = write_all()
+    except Exception as err:                                                         # the boot goes on; the old files stay
+        print("[pixin-manual] WARNING: could not write the manual (%s: %s)" % (type(err).__name__, str(err)[:120]), flush=True)
+        return 0
+    print("[pixin-manual] wrote %d files: the manual (release %d), the how-to-fix guide, and a copy of SOUL.md in the WebUI file panel" % (len(paths), RELEASE), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

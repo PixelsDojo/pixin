@@ -206,6 +206,28 @@ def unsupported_facts(text, facts):
     return problems
 
 
+INTERNAL_NAME_RE = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
+INTERNAL_RES = [
+    (re.compile(r"\b20\d\d-W\d{2}\b"), "a week code"),
+    (re.compile(r"(?i)\b(?:voice guide|we covered|i covered|already covered|according to the facts|the facts say|as an ai|language model|this draft|ready to post|approval list|task:|facts:)(?!\w)"), "talk about the task"),
+]
+
+
+def internal_label_problems(text):
+    """Internal labels and meta-talk must never reach a public post: week codes (2026-W47), names with underscores (nft_promo), and notes about the task ('we covered the voice
+    guide'). URLs, @handles and #hashtags are not looked at (they may have underscores). -> plain sentences."""
+    t = re.sub(r"(?<![\w])[@#]\w+", " ", URL_RE.sub(" ", text or ""))
+    problems = []
+    for rx, what in INTERNAL_RES:
+        m = rx.search(t)
+        if m:
+            problems.append("an internal label or note slipped in (%s: '%s'): posts are public text only" % (what, m.group(0)))
+    m = INTERNAL_NAME_RE.search(t)
+    if m:
+        problems.append("an internal label or note slipped in (an internal name: '%s'): posts are public text only" % m.group(0))
+    return problems
+
+
 def rule_check(text, platform="X", needs_tag=True, basic_terms=None):
     """The problems found by code in a post or thread (a list of plain sentences, empty = nothing found)."""
     problems = []
@@ -246,6 +268,7 @@ def rule_check(text, platform="X", needs_tag=True, basic_terms=None):
         problems.append("money talk (%s): never predict the price or tell anyone to buy or sell" % MONEY.search(text).group(0))
     if RUMOUR.search(text) and not re.search(r"unconfirmed", text, re.I):
         problems.append("a rumour or leak without the label 'unconfirmed'")
+    problems += internal_label_problems(text)
     return problems
 
 
@@ -295,4 +318,5 @@ def fb_check(text, link=""):
         problems.append("money talk (%s)" % MONEY.search(text).group(0))
     if RUMOUR.search(text or "") and not re.search(r"unconfirmed", text or "", re.I):
         problems.append("a rumour or leak without the label 'unconfirmed'")
+    problems += internal_label_problems(text)
     return problems

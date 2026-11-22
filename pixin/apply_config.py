@@ -32,19 +32,23 @@ FALLBACK_CONFIG_VERSION = 51  # Hermes Agent v0.22.5; the real value is read fro
 PIXIN_SKILLS_DIR = "/opt/pixin/skills"  # Pixin's own skills (read-only, in the image); none yet
 
 # The only tools Pixin has. Names are Hermes Agent v0.22.5 toolset names. The four built-in ones, plus "pixin":
-# his own wiki tools (one MCP server, below). The model sees exactly ten tools: clarify, memory, session_search
-# (the three built-in ones; "todo" was dropped to save about 340 tokens on every call), the five wiki tools and two READ-ONLY self-knowledge tools (pixin_now, pixin_status).
+# his own wiki tools (one MCP server, below). The model sees exactly nine tools: clarify, memory, session_search
+# (the three built-in ones; "todo" was dropped to save about 340 tokens on every call), the five wiki tools and one READ-ONLY self-knowledge tool (pixin_status).
+# Today's date is not a tool: the pixin-clock plugin adds it to every turn (pre_llm_call hook).
 BASE_TOOLSETS = ["memory", "session_search", "clarify"]
 PIXIN_TOOLSETS = BASE_TOOLSETS + ["pixin"]
 PIXIN_MCP_SERVER = "pixin"
 PIXIN_MCP_COMMAND = "/opt/hermes/.venv/bin/python"
 PIXIN_MCP_SCRIPT = "/opt/pixin/pixin_mcp.py"
-PIXIN_MCP_TOOLS = ["wiki_search", "wiki_read", "game_lookup", "wiki_create_draft", "list_my_drafts", "pixin_now", "pixin_status"]
+PIXIN_MCP_TOOLS = ["wiki_search", "wiki_read", "game_lookup", "wiki_create_draft", "list_my_drafts", "pixin_status"]
+PLUGINS_SRC = os.path.join(HERE, "plugins")                     # Pixin's own plugins (the date line on every turn), copied into HERMES_HOME/plugins
+PLUGINS_DEST = os.path.join(HERMES_HOME, "plugins")
+PIXIN_PLUGINS = ["pixin-clock"]
 
 
 def pixin_mcp_servers():
     """The ONE MCP server Pixin has. Only the two variables it needs are passed on, as ${VAR} references: the secret
-    VALUE is never written into config.yaml. tools.include is a whitelist of the seven tools; no resources, no prompts."""
+    VALUE is never written into config.yaml. tools.include is a whitelist of the six tools; no resources, no prompts."""
     return {PIXIN_MCP_SERVER: {
         "command": PIXIN_MCP_COMMAND,
         "args": [PIXIN_MCP_SCRIPT],
@@ -100,7 +104,8 @@ def build_config(existing, models, providers):
     cfg["platform_toolsets"] = {plat: list(PIXIN_TOOLSETS) for plat in PLATFORMS}
     cfg["toolsets"] = list(PIXIN_TOOLSETS)
     cfg["mcp_servers"] = pixin_mcp_servers()
-    cfg["memory"] = dict(cfg.get("memory") or {}, memory_enabled=True, user_profile_enabled=True)
+    cfg["memory"] = dict(cfg.get("memory") or {}, memory_enabled=True, user_profile_enabled=True, write_approval=False)       # memory ON; write_approval OFF (a staged write could only be reviewed in the CLI or dashboard, which Pixin does not have)
+    cfg["plugins"] = dict(cfg.get("plugins") or {}, enabled=list(PIXIN_PLUGINS))                                         # only Pixin's own plugin runs
     cfg["curator"] = dict(cfg.get("curator") or {}, enabled=False)
 
     # Switch off the WebUI's embedded terminal. The pinned WebUI (01af020) refuses to start it, with HTTP 400 and
@@ -114,6 +119,7 @@ def build_config(existing, models, providers):
     skills = dict(cfg.get("skills") or {})
     skills["external_dirs"] = [PIXIN_SKILLS_DIR]
     skills["project_discovery"] = False
+    skills["write_approval"] = False
     cfg["skills"] = skills
 
     tools = dict(cfg.get("tools") or {})
@@ -191,6 +197,57 @@ def install_soul(owner):
         text = fh.read()
     # root-owned and read-only: the hermes user (the agent) cannot edit it in place
     atomic_write(SOUL_DEST, text, 0o444, owner=(0, owner[1]) if owner else None)
+
+
+def install_plugins(owner, src=None, dest=None):
+    """Copy Pixin's own plugins into HERMES_HOME/plugins (root-owned, read-only for the agent). Only the plugins named in PIXIN_PLUGINS; a removed one is deleted.
+    -> the names installed."""
+    src, dest = src or PLUGINS_SRC, dest or PLUGINS_DEST
+    os.makedirs(dest, exist_ok=True)
+    done = []
+    for name in PIXIN_PLUGINS:
+        s, d = os.path.join(src, name), os.path.join(dest, name)
+        if not os.path.isdir(s):
+            continue
+        shutil.rmtree(d, ignore_errors=True)
+        for root, dirs, files in os.walk(s):
+            dirs[:] = [x for x in dirs if x != "__pycache__"]
+            rel = os.path.relpath(root, s)
+            target = d if rel == "." else os.path.join(d, rel)
+            os.makedirs(target, exist_ok=True)
+            os.chmod(target, 0o755)
+            for f in files:
+                if f.endswith(".pyc"):
+                    continue
+                with open(os.path.join(root, f), "r", encoding="utf-8") as fh:
+                    atomic_write(os.path.join(target, f), fh.read(), 0o644, owner=(0, owner[1]) if owner else None)
+        done.append(name)
+    if os.path.isdir(dest):                                                    # a plugin of an older release that is no longer listed
+        for entry in os.listdir(dest):
+            if entry.startswith("pixin-") and entry not in PIXIN_PLUGINS:
+                shutil.rmtree(os.path.join(dest, entry), ignore_errors=True)
+    return done
+
+
+def plugins_are_current(src=None, dest=None):
+    src, dest = src or PLUGINS_SRC, dest or PLUGINS_DEST
+    for name in PIXIN_PLUGINS:
+        s = os.path.join(src, name)
+        if not os.path.isdir(s):
+            continue
+        for root, dirs, files in os.walk(s):
+            dirs[:] = [x for x in dirs if x != "__pycache__"]
+            for f in files:
+                if f.endswith(".pyc"):
+                    continue
+                other = os.path.join(dest, name, os.path.relpath(os.path.join(root, f), s))
+                try:
+                    with open(os.path.join(root, f), "rb") as a, open(other, "rb") as b:
+                        if a.read() != b.read():
+                            return False
+                except OSError:
+                    return False
+    return True
 
 
 def soul_is_current():
@@ -302,7 +359,7 @@ def drifted(yaml):
     existing, models = load_inputs(yaml)
     if not os.path.exists(CONFIG_PATH) or not os.path.exists(MARKER):
         return True
-    return build_config(existing, models, providers_by_name()) != existing or not soul_is_current()
+    return build_config(existing, models, providers_by_name()) != existing or not soul_is_current() or not plugins_are_current()
 
 
 # Which variables the self-knowledge tools may report: NAMES that are set / not set (never values), and a few settings that are not secret (their values). Written at every boot,
@@ -339,6 +396,7 @@ def main(argv=()):
     atomic_write(CONFIG_PATH, render(yaml, cfg), 0o640, owner=owner)
     atomic_write(MARKER, "applied %d\n" % int(time.time()), 0o644, owner=owner)
     install_soul(owner)
+    install_plugins(owner)
     write_env_info(owner)
     moved = quarantine_bundled_skills(SKILLS_DIR, QUARANTINE_DIR, owner)
     if moved:

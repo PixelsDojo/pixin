@@ -25,6 +25,10 @@ if [ ! -s "$PIXIN_DATA_DIR/models.json" ]; then
 fi
 
 "$PY" /opt/pixin/apply_config.py || echo "[pixin] WARNING: apply_config failed; Hermes keeps its current config"
+# The manual, the how-to-fix guide and a read-only copy of SOUL.md in the WebUI file panel: made again from the code at every boot (so on every release).
+"$PY" /opt/pixin/manual.py || true
+# A release changed SOUL.md, the tools or the plugin? Then existing chats must rebuild their stored system prompt and tool list (history is kept). Runs as hermes, before any service starts.
+s6-setuidgid hermes "$PY" /opt/pixin/prompt_refresh.py || true
 # Pixin's approval bot has its OWN variables (PIXIN_TELEGRAM_BOT_TOKEN / PIXIN_TELEGRAM_CHAT_ID). Hermes' built-in Telegram stays off unless TELEGRAM_BOT_TOKEN is set.
 [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && echo "[pixin] NOTE: TELEGRAM_BOT_TOKEN is set, so Hermes' own Telegram gateway is ON as well as Pixin's approval bot. Leave the TELEGRAM_* variables unset."
 # Which models Pixin answers with, and why each other provider is out (no network, no calls)

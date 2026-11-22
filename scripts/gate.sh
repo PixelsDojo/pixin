@@ -19,7 +19,7 @@
 # request to the OpenRouter stand-in is for a :free model; permission tampering reverted (within a minute and at
 # restart); a restart keeps the session; an old Railway-style volume is cleaned up and re-probed; boots with no key
 # or no password. Section 21 (also: the website's result is used only when it uses the SAME key as Pixin, compared by fingerprint; both log the same 6-character fingerprint):  the REAL site probes the stand-in providers and Pixin reuses its result (read-only through the door) and tests only tool calls. Section 19: a model that invents tool names (HTTP 400) does not lose the reply and is not stopped. Section 20: PIXIN_RUN_ONCE=chain / probe. Section 18: a tokens-per-minute 429 on the primary model makes Hermes answer from the next model. Section 17: PIXIN_RUN_ONCE runs the coverage job / the voice check once at boot (marker, budgets, log). Section 16 runs the REAL Pixels Dojo site (the commit pinned in scripts/site-commit.txt) next to the real
-# container, with a scripted fake model that calls Pixin's tools: ten tools exactly, "where do I get Clayum" answered
+# container, with a scripted fake model that calls Pixin's tools: nine tools exactly, "where do I get Clayum" answered
 # from game_lookup with named sources, a draft created and proven invisible to the public, a publish attempt refused by the
 # tool and by the door, the coverage job run, no secret in logs or config.
 #   SITE_REPO_URL=<git url or path>  where to fetch the site (default: GitHub)    SITE_NODE_MODULES=<dir>  reuse installed modules
@@ -95,7 +95,7 @@ print(prim, len(fb), len(set(fb) - {prim}), c.get("_config_version", "none"), "y
 }
 
 echo "== 1. unit tests"
-if python3 -W error::ResourceWarning -m unittest discover -s tests >"$WORK/unit.log" 2>&1; then ok "unit tests ($(grep -E '^Ran' "$WORK/unit.log"))"; else bad "unit tests"; tail -25 "$WORK/unit.log"; fi
+if [ -n "${SKIP_UNIT:-}" ]; then echo "  (SKIP_UNIT: development run, NOT a pass)"; elif python3 -W error::ResourceWarning -m unittest discover -s tests >"$WORK/unit.log" 2>&1; then ok "unit tests ($(grep -E '^Ran' "$WORK/unit.log"))"; else bad "unit tests"; tail -25 "$WORK/unit.log"; fi
 
 echo "== 2. image"
 if [ "${SKIP_BUILD:-0}" != "1" ]; then
@@ -214,7 +214,7 @@ tools_report() {   # prints: "<biggest tool list> <entries with tools> <bad entr
     python3 - "$WORK/calls.jsonl" <<'EOF'
 import json, sys
 allowed = {"clarify", "memory", "session_search", "mcp__pixin__wiki_search", "mcp__pixin__wiki_read",
-           "mcp__pixin__game_lookup", "mcp__pixin__wiki_create_draft", "mcp__pixin__list_my_drafts", "mcp__pixin__pixin_now", "mcp__pixin__pixin_status"}
+           "mcp__pixin__game_lookup", "mcp__pixin__wiki_create_draft", "mcp__pixin__list_my_drafts", "mcp__pixin__pixin_status"}
 best, with_tools, bad = [], 0, 0
 for line in open(sys.argv[1]):
     d = json.loads(line)
@@ -229,7 +229,7 @@ print(",".join(sorted(best)), with_tools, bad)
 EOF
 }
 read -r TOOLS NWT NBAD <<< "$(tools_report)"
-check "the model request carried exactly the ten tools: clarify,memory,session_search + the five wiki tools + pixin_now and pixin_status (got: $TOOLS)" "$(yn "$TOOLS" clarify,mcp__pixin__game_lookup,mcp__pixin__list_my_drafts,mcp__pixin__pixin_now,mcp__pixin__pixin_status,mcp__pixin__wiki_create_draft,mcp__pixin__wiki_read,mcp__pixin__wiki_search,memory,session_search)"
+check "the model request carried exactly the nine tools: clarify,memory,session_search + the five wiki tools + pixin_status (got: $TOOLS)" "$(yn "$TOOLS" clarify,mcp__pixin__game_lookup,mcp__pixin__list_my_drafts,mcp__pixin__pixin_status,mcp__pixin__wiki_create_draft,mcp__pixin__wiki_read,mcp__pixin__wiki_search,memory,session_search)"
 check "no request ever carried any other tool ($NBAD odd ones)" "$([ "$NBAD" = 0 ] && [ "$NWT" -ge 1 ] && echo yes || echo no)"
 PROMPT=$(python3 - "$WORK/calls.jsonl" <<'PYEND'
 import json, sys
@@ -255,6 +255,63 @@ bad = [json.loads(l)["model"] for l in open(sys.argv[1]) if json.loads(l)["serve
 print("yes" if not bad else "no")
 EOF
 )"
+
+echo "== 8b. today's date on every turn (plugin) and a release that changes SOUL.md: stored prompts cleared, chat history kept (real Hermes)"
+TODAY_SA=$(TZ=Africa/Johannesburg date '+%A %-d %B %Y')
+check "the date plugin pixin-clock is installed read-only on the volume and enabled in config.yaml" "$(docker exec $CTN sh -c 'test -f /opt/data/plugins/pixin-clock/plugin.yaml && ! su hermes -s /bin/sh -c "test -w /opt/data/plugins/pixin-clock/__init__.py" && grep -q "pixin-clock" /opt/data/config.yaml && grep -q "write_approval: false" /opt/data/config.yaml && echo yes || echo no')"
+check "every model request of the first chat carried the date line for today in South Africa ($TODAY_SA), added to the user message by the plugin" "$(python3 - "$WORK/calls.jsonl" "$TODAY_SA" <<'EOF'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+turns = [r for r in rows if r.get("tools")]
+print("yes" if turns and all(r.get("date_line") == sys.argv[2] for r in turns) else "no")
+EOF
+)"
+state_counts() {   # sessions, sessions with a stored prompt, sessions with a stored tool list, messages
+    docker exec -i $CTN /opt/hermes/.venv/bin/python - <<'EOF'
+import sqlite3
+c = sqlite3.connect("file:/opt/data/state.db?mode=ro", uri=True)
+rows = c.execute("SELECT system_prompt_hash, tool_names FROM sessions").fetchall()
+print(len(rows), sum(1 for r in rows if r[0]), sum(1 for r in rows if r[1]), c.execute("SELECT COUNT(*) FROM messages").fetchone()[0])
+EOF
+}
+read -r S_N S_P S_T S_M <<< "$(state_counts)"
+echo "  INFO  Hermes state before the release: $S_N chat(s), $S_P with a stored prompt, $S_T with a stored tool list, $S_M message(s)"
+check "Hermes stored the system prompt of the chat in its own database (so an old chat would keep an old SOUL.md)" "$([ "${S_N:-0}" -ge 1 ] && [ "${S_P:-0}" -ge 1 ] && [ "${S_M:-0}" -ge 2 ] && echo yes || echo no)"
+docker exec -u root $CTN sh -c 'echo "GATE-SOUL-MARKER: this line was added by the gate to simulate a release that changes SOUL.md." >> /opt/pixin/SOUL.md'
+docker restart $CTN >/dev/null
+check "Pixin is healthy again after the simulated release" "$(wait_health && echo yes || echo no)"
+login "$WORK/jar" $PASS_WEB >/dev/null
+read -r A_N A_P A_T A_M <<< "$(state_counts)"
+echo "  INFO  Hermes state after the boot: $A_N chat(s), $A_P with a stored prompt, $A_T with a stored tool list, $A_M message(s)"
+check "the boot said it cleared the stored prompts and kept the history ('[pixin-prompt] ... chat history kept')" "$(docker logs $CTN 2>&1 | grep -q '\[pixin-prompt\] SOUL.md, tools or plugin changed: cleared the stored system prompt and tool list of [1-9][0-9]* chat(s); chat history kept' && echo yes || echo no)"
+check "after the boot no chat has a stored prompt or tool list (only those two were cleared) and not one message or chat was lost" "$([ "$A_N" = "$S_N" ] && [ "$A_P" = 0 ] && [ "$A_T" = 0 ] && [ "$A_M" = "$S_M" ] && echo yes || echo no)"
+: > "$WORK/calls.jsonl"
+curl -s -b "$WORK/jar" -X POST -H 'Content-Type: application/json' -d "{\"session_id\":\"$SID\",\"message\":\"Still there after the release?\"}" $B/api/chat/start >/dev/null
+for i in $(seq 1 40); do grep -q . "$WORK/calls.jsonl" 2>/dev/null && break; sleep 1; done
+sleep 3
+check "the OLD chat now gets the NEW SOUL.md on its next message (the marker line is in the system prompt of the request) and still has the date line" "$(python3 - "$WORK/calls.jsonl" "$TODAY_SA" <<'EOF'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+turns = [r for r in rows if r.get("tools")]
+print("yes" if turns and all(r.get("soul_marker") and r.get("date_line") == sys.argv[2] for r in turns) else "no")
+EOF
+)"
+check "the manual files are in the WebUI file panel: 'Pixin manual.md' (manual + how-to-fix, this release's number, the 04:30 time and the help groups) and 'Pixin SOUL.md', all read-only for the agent" "$(docker exec $CTN sh -c 'W=/opt/data/workspace; grep -q "Written for release" "$W/Pixin manual.md" && grep -q "04:30" "$W/Pixin manual.md" && grep -q "help amas" "$W/Pixin manual.md" && grep -q "# How to fix Pixin without Claude chat" "$W/Pixin manual.md" && grep -q "REPORT FIRST" "$W/Pixin manual.md" && test -f "$W/Pixin SOUL.md" && ! su hermes -s /bin/sh -c "test -w \"$W/Pixin manual.md\" || test -w \"$W/Pixin SOUL.md\"" && echo yes || echo no')"
+check "'Pixin SOUL.md' is made again at every boot: after the simulated release it holds the new line (and the same text SOUL.md has)" "$(docker exec $CTN sh -c 'grep -q "GATE-SOUL-MARKER" "/opt/data/workspace/Pixin SOUL.md" && tail -n +3 "/opt/data/workspace/Pixin SOUL.md" | cmp -s - /opt/data/SOUL.md && echo yes || echo no')"
+check "the short manual and the short guide are on the volume for the status tool, and each fits in one answer" "$(docker exec $CTN sh -c 'test -s /opt/data/pixin/manual-short.txt && test -s /opt/data/pixin/fix-short.txt && [ $(wc -c < /opt/data/pixin/manual-short.txt) -lt 3000 ] && [ $(wc -c < /opt/data/pixin/fix-short.txt) -lt 3000 ] && echo yes || echo no')"
+read -r B_N B_P B_T B_M <<< "$(state_counts)"
+check "the chat history is still all there and grew (before the release $S_M messages, now $B_M); the chat has a rebuilt stored prompt again ($B_P)" "$([ "$B_N" = "$S_N" ] && [ "${B_M:-0}" -gt "${S_M:-0}" ] && [ "${B_P:-0}" -ge 1 ] && echo yes || echo no)"
+docker exec -u root $CTN sh -c 'sed -i "/GATE-SOUL-MARKER/d" /opt/pixin/SOUL.md'
+docker restart $CTN >/dev/null
+wait_health >/dev/null
+login "$WORK/jar" $PASS_WEB >/dev/null
+check "a boot with NOTHING changed leaves the chats' stored prompts alone (the marker is gone again, so this boot DID change SOUL.md; the next one does not)" "$(docker logs $CTN 2>&1 | grep -c '\[pixin-prompt\]' | grep -qE '^[2-9]' && echo yes || echo no)"
+docker restart $CTN >/dev/null
+wait_health >/dev/null
+login "$WORK/jar" $PASS_WEB >/dev/null
+read -r C_N C_P C_T C_M <<< "$(state_counts)"
+check "an unchanged boot keeps the stored prompt (log says 'unchanged', the chat still has its prompt)" "$(docker logs $CTN 2>&1 | grep -q '\[pixin-prompt\] SOUL.md, tools and plugin unchanged' && [ "${C_P:-0}" -ge 1 ] && echo yes || echo no)"
+[ -n "${GATE_STOP_AFTER_8B:-}" ] && { echo "(GATE_STOP_AFTER_8B: stopped after 8b)"; exit 1; }
 
 echo "== 9. WebUI terminal is off"
 term_start() {
@@ -300,7 +357,7 @@ cat "$WORK/calls.jsonl" >> "$WORK/calls_all.jsonl"
 curl -s -b "$WORK/jar2" -X POST -H 'Content-Type: application/json' -d "{\"session_id\":\"$SID\",\"message\":\"Still there?\"}" $B/api/chat/start >/dev/null
 sleep 10
 read -r TOOLS NWT NBAD <<< "$(tools_report)"
-check "after the restart the model still receives exactly the ten tools: clarify,memory,session_search + the five wiki tools + pixin_now and pixin_status (got: $TOOLS)" "$(yn "$TOOLS" clarify,mcp__pixin__game_lookup,mcp__pixin__list_my_drafts,mcp__pixin__pixin_now,mcp__pixin__pixin_status,mcp__pixin__wiki_create_draft,mcp__pixin__wiki_read,mcp__pixin__wiki_search,memory,session_search)"
+check "after the restart the model still receives exactly the nine tools: clarify,memory,session_search + the five wiki tools + pixin_status (got: $TOOLS)" "$(yn "$TOOLS" clarify,mcp__pixin__game_lookup,mcp__pixin__list_my_drafts,mcp__pixin__pixin_status,mcp__pixin__wiki_create_draft,mcp__pixin__wiki_read,mcp__pixin__wiki_search,memory,session_search)"
 check "after the restart no request carried any other tool ($NBAD odd ones)" "$([ "$NBAD" = 0 ] && [ "$NWT" -ge 1 ] && echo yes || echo no)"
 check "terminal still refused after the restart (400)" "$(yn "$(curl -s -o /dev/null -w '%{http_code}' -b "$WORK/jar2" -X POST -H 'Content-Type: application/json' -d "{\"session_id\":\"$SID\"}" $B/api/terminal/start)" 400)"
 
@@ -488,7 +545,7 @@ print("yes" if len(reply) <= 300 and len([l for l in reply.splitlines() if l.str
 EOF
 )"
 read -r TOOLS NWT NBAD <<< "$(tools_report)"
-check "with the wiki tools on, every model request carried exactly the ten tools (got: $TOOLS; $NBAD odd requests)" "$([ "$NBAD" = 0 ] && [ "$NWT" -ge 1 ] && [ "$(echo "$TOOLS" | tr ',' '\n' | wc -l)" = 10 ] && echo yes || echo no)"
+check "with the wiki tools on, every model request carried exactly the nine tools (got: $TOOLS; $NBAD odd requests)" "$([ "$NBAD" = 0 ] && [ "$NWT" -ge 1 ] && [ "$(echo "$TOOLS" | tr ',' '\n' | wc -l)" = 9 ] && echo yes || echo no)"
 R=$(ask_pixin "GATE-NOW what day is it today?")
 check "pixin_now through the real tool path: the answer starts with today's date in South Africa ('$R')" "$(echo "$R" | grep -q "\[Now: .* $(TZ=Africa/Johannesburg date +%Y), " && echo yes || echo no)"
 R=$(ask_pixin "GATE-STATUS how are you, is anything wrong?")
@@ -501,6 +558,10 @@ bad = [k for k in sys.argv[2:] if k and k in text] + [k for k in ("gate-or-key",
 print("yes" if "Hi Lizzy, it is" in text and not bad else "no")
 EOF
 )"
+R=$(ask_pixin "GATE-MANUAL show me the manual")
+check "pixin_status (section manual) through the real tool path: the short manual, today's date first ('$R')" "$(echo "$R" | grep -q '\[Now: ' && echo "$R" | grep -q 'Pixin manual (short' && echo "$R" | grep -q 'help amas' && echo yes || echo no)"
+R=$(ask_pixin "GATE-FIX how do I fix Pixin?")
+check "pixin_status (section fix) through the real tool path: the how-to-fix guide ('$R')" "$(echo "$R" | grep -q 'How to fix Pixin without Claude chat' && echo "$R" | grep -q 'type status' && echo yes || echo no)"
 check "his own log files are on the volume (pixin-night.log), every line has a time, and they hold no key" "$(docker exec $CTN sh -c 'ls /opt/data/pixin/logs/pixin-night.log >/dev/null 2>&1 && head -3 /opt/data/pixin/logs/pixin-night.log | grep -Eq "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z " && ! cat /opt/data/pixin/logs/*.log | grep -Eq "gate-(or|a|b|q)-key|bearer "' && echo yes || echo no)"
 check "env-info.json (what the status tool may say about the variables) lists NAMES only: no value of any key or password is in it" "$(docker exec $CTN sh -c 'cat /opt/data/pixin/env-info.json' | python3 -c '
 import json, sys
@@ -652,7 +713,7 @@ for i in $(seq 1 30); do
     if docker exec $CTN cat /opt/data/config.yaml | python3 -c '
 import sys, yaml
 c = yaml.safe_load(sys.stdin)
-ok = list(c["mcp_servers"]) == ["pixin"] and "shell" not in c["mcp_servers"]["pixin"]["tools"]["include"] and len(c["mcp_servers"]["pixin"]["tools"]["include"]) == 7
+ok = list(c["mcp_servers"]) == ["pixin"] and "shell" not in c["mcp_servers"]["pixin"]["tools"]["include"] and len(c["mcp_servers"]["pixin"]["tools"]["include"]) == 6
 sys.exit(0 if ok else 1)'; then BACK=yes; break; fi
     sleep 5
 done
@@ -758,7 +819,7 @@ rows = [json.loads(l) for l in open(sys.argv[1])]
 print("yes" if any(r["server"] == "openrouter" and r.get("status") == 429 and "clarify" in r["tools"] for r in rows) else "no")
 PYEND
 )"
-check "the answer came from the NEXT model in the chain (a different provider answered the chat, with the ten tools)" "$(python3 - "$WORK/calls.jsonl" <<'PYEND'
+check "the answer came from the NEXT model in the chain (a different provider answered the chat, with the nine tools)" "$(python3 - "$WORK/calls.jsonl" <<'PYEND'
 import json, sys
 rows = [json.loads(l) for l in open(sys.argv[1])]
 ok = [r for r in rows if r["server"] != "openrouter" and r.get("status") == 200 and "clarify" in r["tools"]]

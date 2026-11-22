@@ -1402,7 +1402,7 @@ class SoulTests(unittest.TestCase):
             self.assertIn(word, low)
         for tool in apply_config.PIXIN_MCP_TOOLS:
             self.assertIn(tool, low)
-        self.assertIn("ten, no others", low)
+        self.assertIn("nine, no others", low)
         for word in ("no web access", "no files", "no terminal", "no code execution"):
             self.assertIn(word, low)
 

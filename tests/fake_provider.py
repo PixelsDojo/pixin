@@ -123,7 +123,7 @@ def night_reply(prompt):
         m = re.search(r"SLOT: (\w+)", prompt)
         if "FORCE-BAD" in prompt and "FIX THESE PROBLEMS" not in prompt:
             return "Don't miss out! PIXEL will pump, buy now https://x.com/a"
-        return "gm @pixels_online %s tip: water crops daily 🐰 https://www.pixelsdojo.xyz/pages/farming-basics" % (m.group(1) if m else "post")
+        return "gm @pixels_online %s tip: water crops daily 🐰 https://www.pixelsdojo.xyz/pages/farming-basics" % (m.group(1).replace("_", " ") if m else "post")
     if "TASK: CHECK" in prompt:
         if "PRICEWILLPUMP" in prompt:
             return '{"ok": false, "problems": ["states a price prediction"]}'
@@ -165,8 +165,10 @@ SCENARIOS = {
     "GATE-DRAFT": [("wiki_create_draft", GATE_DRAFT)],
     "GATE-PUBLISH": [("wiki_create_draft", dict(GATE_DRAFT, status="published", title="Quokkamatrix publish attempt", idempotency_key="gate-publish-1"))],
     "GATE-LIST": [("list_my_drafts", {})],
-    "GATE-NOW": [("pixin_now", {})],
+    "GATE-NOW": [("pixin_status", {"section": "now"})],
     "GATE-STATUS": [("pixin_status", {"section": "doctor"})],
+    "GATE-MANUAL": [("pixin_status", {"section": "manual"})],
+    "GATE-FIX": [("pixin_status", {"section": "fix"})],
 }
 
 
@@ -295,6 +297,8 @@ def make_handler(cfg):
                     fh.write(json.dumps({
                         "ts": round(time.time(), 2), "ua": self.headers.get("User-Agent", "")[:40],
                         "server": cfg["name"], "model": model, "tools": tools, "last_user": last[:200],
+                        "date_line": (re.search(r"Current date and time: ([A-Za-z]+ \d+ [A-Za-z]+ \d{4})", last) or [None, ""])[1],
+                        "soul_marker": "gate-soul-marker" in system.lower(),
                         "soul_in_system": "never expose a secret" in system.lower(),
                         "system_chars": len(system), "body_chars": len(raw_body), "tools_chars": len(json.dumps(body.get("tools") or [])),
                         "status": 429 if tpm_blocked else (400 if bad_tool else 200), "tool_result_chars": [len(t) for t in tool_texts],

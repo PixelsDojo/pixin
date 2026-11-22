@@ -1,0 +1,6 @@
+name: pixin-clock
+version: "1.0.0"
+description: "Gives every turn today's date and time in South Africa (SAST), as one line of context added to the user message. The model's own idea of the date (and the chat's 'Conversation started' line) is wrong; this line is right. Read-only: no tools, no files, no network."
+author: "Pixin"
+provides_hooks:
+  - pre_llm_call

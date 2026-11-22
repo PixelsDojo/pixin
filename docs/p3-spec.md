@@ -225,3 +225,11 @@ Lizzy has ADHD and no shell, so every message from Pixin must be easy to read. T
 - **Say what you did and did not do** (also in SOUL.md).
 - **Checker and thread numbering.** Numbers that only count the tweets of a thread (1/5, 1/, 1., 1), (1/5), [1/5], Part 1, Tweet 2, 1 of 5, number emojis) are not facts and are never checked. A real number in the text (12 new quests) is still checked against the facts.
 - **Audience (SOUL.md).** For Pixin's own topic picks the readers are mid-to-advanced players (no basics like Clayum or first-day tasks). Lizzy's articles, AMAs and news are always shared.
+
+## Date plugin, prompt refresh, manual (decided 23 Nov, built in releases 9 and 10)
+Checked against the Hermes v0.22.5 source in our image (the docs site is not reachable from the build machine).
+- **Date:** the `pixin-clock` plugin (`pre_llm_call` hook) puts today's South African date and time on every message. It replaces the `pixin_now` tool.
+- **After a SOUL.md / tools / plugin change:** Hermes reuses each chat's stored system prompt, so boot clears the stored prompts (never the history) when a fingerprint changed (`pixin/prompt_refresh.py`).
+- **Skills are not used for the manual:** the skills toolset adds three tools and an index to the prompt (inside the token budget) and `skill_manage` would let the model write its own skills. The manual is served by `pixin_status` (sections `manual` and `fix`) and as read-only files in the WebUI file panel (`Pixin manual.md`, `Pixin SOUL.md`), regenerated at every boot from the code.
+- **Memory** stays on with `write_approval` off. **Fallback and cron:** unchanged (chat uses the native `fallback_providers`; the night engine keeps its own chain and timers). **Later phases:** no Google Workspace or xurl skill in v0.22.5; build our own tools with approval when P3c / P5 come.
+- **Posts:** internal labels, week codes and notes about the task are blocked by code (`rules.internal_label_problems`) and the writer and the fact-checker are told.

@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Pixin's tools: a tiny MCP server (stdio) with EXACTLY seven tools: five go through the wiki door, two are READ-ONLY looks at himself (status.py).
+"""Pixin's tools: a tiny MCP server (stdio) with EXACTLY six tools: five go through the wiki door, one is a READ-ONLY look at himself (status.py). Today's date is not a tool: the pixin-clock plugin adds it to every turn.
 
   wiki_search        find published wiki pages
   wiki_read          read one published page
   game_lookup        ask the site's game-knowledge engine (code-written answers with named sources, no language model)
   wiki_create_draft  save a wiki DRAFT (never public; the owner approves it in /admin)
   list_my_drafts     see his own drafts and whether they were approved
-  pixin_now          today's date and time in South Africa (the chat's own idea of the date is the day the chat was opened)
   pixin_status       read-only: his jobs, queue, calendar, health, logs, versions; section "doctor" says what is wrong and what to do
 
 There is no publish, edit, delete, file, web or shell tool here, and none can be added from the chat. The agent starts
@@ -132,10 +131,6 @@ def tool_list_my_drafts(client, args):
     return "id | slug | status\n" + "\n".join(lines) + ("\n(newest 25 of %d)" % len(rows) if len(rows) > 25 else "")
 
 
-def tool_pixin_now(client, args):
-    return status.now_text()
-
-
 def tool_pixin_status(client, args):
     return status.section(args.get("section") or "doctor", door=client)
 
@@ -162,7 +157,6 @@ TOOLS = {
                                    "sources": {"type": "array", "items": {"type": "object"}},
                                    "idempotency_key": {"type": "string"}}, ["title", "summary", "category", "blocks"])),
     "list_my_drafts": (tool_list_my_drafts, "Your pages and their status (draft = waiting for the owner, published = approved).", _schema({})),
-    "pixin_now": (tool_pixin_now, "Today's date and time in South Africa (SAST). Call it for any date question: your own sense of the date is wrong.", _schema({})),
     "pixin_status": (tool_pixin_status, "Read-only look at YOUR OWN jobs and health, not wiki pages.",
                      _schema({"section": {"type": "string", "enum": list(status.SECTIONS)}})),
 }

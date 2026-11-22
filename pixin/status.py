@@ -19,33 +19,33 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 from night import calendar, logfile, words  # noqa: E402  (all standard library only, no side effects)
 
-SECTIONS = ("doctor", "now", "ama", "queue", "calendar", "events", "giveaway", "roundup", "lastrun", "models", "errors", "versions", "jobs", "variables")
+SECTIONS = ("doctor", "now", "ama", "queue", "calendar", "events", "giveaway", "roundup", "lastrun", "models", "errors", "versions", "jobs", "variables", "manual", "fix")
 SAST = calendar.SAST
 HEARTBEAT_STALE_S = 180
 MAX_OUT = 3400
 
 # what each PIXIN_RUN_ONCE value does (one line each; a test makes sure every job has one)
 JOB_HELP = {
-    "voice_check": "asks his real model the 7 fixed voice questions and prints every answer (uses free-tier calls)",
-    "voice_check_all": "the same for every model in the chain",
-    "coverage": "reads the whole wiki and saves one draft, the wiki coverage map",
+    "voice_check": "asks his AI helper the 7 voice questions and shows every answer (uses a few free requests)",
+    "voice_check_all": "the same for every AI helper he can use",
+    "coverage": "reads the whole wiki and saves one draft: the wiki coverage map",
     "transcript_test": "can this server get a YouTube transcript? (tries 4 ways, saves nothing)",
     "night_now": "runs every night step for today NOW and sends the approval list now",
-    "xflux_test": "2 calls to xflux to see that the key and paths work (uses 2 of the 25 daily calls)",
-    "tracker": "prints what the tracker holds: ledger, idea bank, today's items, xflux counter",
-    "queue": "prints today's list as it would be sent, without sending it",
-    "voice_guide": "studies the Pixels Dojo X posts and drafts the voice guide",
-    "telegram_test": "sends one test message to Lizzy's chat",
-    "ready_check": "why the WebUI file area may look empty: where Ready to post.md is, owner, permissions",
-    "ama_check": "can the Pixels YouTube feed be read from here, which videos look like AMAs, what is waiting",
-    "ama_content": "makes the AMA recap (X thread + wiki draft) from a transcript NOW and sends the list; carries on from parts already read",
-    "creators_check": "reads the creators' X timelines now and shows the best post",
+    "xflux_test": "2 test reads of X to see that the key works (uses 2 of the 25 daily reads)",
+    "tracker": "shows what Pixin's notebook holds: what you approved, the idea bank, today's items",
+    "queue": "shows today's list as it would be sent, without sending it",
+    "voice_guide": "studies the Pixels Dojo X posts and drafts your writing style",
+    "telegram_test": "sends one test message to your Telegram chat",
+    "ready_check": "why the file area in the WebUI may look empty: where Ready to post.md is and who may write it",
+    "ama_check": "can the Pixels YouTube channel be read from here, which videos look like AMAs, what is waiting",
+    "ama_content": "makes the AMA recap (X thread and wiki draft) from a transcript NOW and sends the list; carries on from where it stopped",
+    "creators_check": "reads the creators' X posts now and shows the best one",
     "events_check": "dry run: which events he can read from the Pixels Post right now (nothing saved or sent)",
     "giveaway_check": "shows the giveaway: date, prize, result, drafts",
-    "community_test": "can he read the community hub's requests? (robots.txt + 1 request) saves only the verdict",
-    "community_roundup_check": "dry run of the community round-up: 4 hub requests, prints what would be featured; saves nothing",
-    "chain": "no calls: which models he uses and why each other provider is out",
-    "probe": "tests the providers that are not in the chain now",
+    "community_test": "can he read the community hub's requests? (1 test request) saves only the answer",
+    "community_roundup_check": "dry run of the community round-up: shows what would be featured; saves nothing",
+    "chain": "which AI helpers he uses and why the others are out (no requests are made)",
+    "probe": "tests the AI helpers that are not in use now",
 }
 
 SECRET_RES = (re.compile(r"(?i)bearer\s+[A-Za-z0-9._~+/=-]{8,}"), re.compile(r"\b\d{6,}:[A-Za-z0-9_-]{20,}\b"), re.compile(r"\bxflux_[A-Za-z0-9_-]{6,}"),
@@ -573,8 +573,26 @@ def sec_doctor(ctx):
     return doctor_text(ctx)
 
 
+def _read_text_file(name, missing):
+    try:
+        with open(os.path.join(data_dir(), name), "r", encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return missing
+
+
+def sec_manual(ctx):
+    """The short manual (written at boot from the code by manual.py; the full one is the WebUI file "Pixin manual.md")."""
+    return _read_text_file("manual-short.txt", "The manual is written when the service boots; it is not there yet. Wait two minutes and ask again.")
+
+
+def sec_fix(ctx):
+    """How to fix Pixin without Claude chat (short; the full guide is in the WebUI file "Pixin manual.md")."""
+    return _read_text_file("fix-short.txt", "The how-to-fix guide is written when the service boots; it is not there yet. Wait two minutes and ask again.")
+
+
 SECTION_FUNCS = {"doctor": sec_doctor, "now": sec_now, "ama": sec_ama, "queue": sec_queue, "calendar": sec_calendar, "events": sec_events, "giveaway": sec_giveaway, "roundup": sec_roundup,
-                 "lastrun": sec_lastrun, "models": sec_models, "errors": sec_errors, "versions": sec_versions, "jobs": sec_jobs, "variables": sec_variables}
+                 "lastrun": sec_lastrun, "models": sec_models, "errors": sec_errors, "versions": sec_versions, "jobs": sec_jobs, "variables": sec_variables, "manual": sec_manual, "fix": sec_fix}
 
 
 def make_ctx(now=None, door=None, tracker_path=None):
@@ -596,7 +614,7 @@ def section(name, now=None, door=None, tracker_path=None):
     finally:
         ctx["tracker"].close()
     head = "[Now: %s]" % stamp(ctx["now"])
-    if ctx["tracker"].error and name not in ("now", "calendar", "jobs", "variables", "models", "errors", "versions"):
+    if ctx["tracker"].error and name not in ("now", "calendar", "jobs", "variables", "models", "errors", "versions", "manual", "fix"):
         body = ctx["tracker"].error + "\n" + body
     return clip_out(scrub(head + "\n" + body))
 

@@ -34,10 +34,14 @@ def system_prompt(platform="X", audience="advanced"):
     return voice() + "\n\n" + (rules.RULES_FB if platform == "Facebook" else rules.rules_for(audience))
 
 
+PUBLIC_ONLY = ("The post is public text only: never write internal labels, ids or notes about this task (no week codes like 2026-W47, no names with underscores, no words like "
+               "voice guide, facts, slot, \"we covered\"). ")
+
+
 def write_prompt(slot, instruction, facts, extra="", platform="X"):
     tail = ("Reply with the post text only: short paragraphs separated by a blank line; the hashtags near the end." if platform == "Facebook"
             else "Reply with the post text only. For a thread put each tweet on its own and separate tweets with a line containing ---.")
-    return ("TASK: WRITE\nSLOT: %s\nWhat to write: %s\n\nFACTS (use only these):\n%s\n\n%s%s" % (slot, instruction, facts[:3500], extra, tail))
+    return ("TASK: WRITE\nSLOT: %s (an internal name: never write it)\nWhat to write: %s\n\nFACTS (use only these):\n%s\n\n%s%s%s" % (slot, instruction, facts[:3500], extra, PUBLIC_ONLY, tail))
 
 
 def parse_check(text):
@@ -61,7 +65,7 @@ def ai_check(text, facts, writer_provider, limit=None, audience="advanced"):
     prompt = ("TASK: CHECK\nYou are a strict fact-checker ('Vimes'). You check a draft post before it reaches the owner. Go through the DRAFT and list every number, name, date, "
               "item, place and claim in it. EACH must appear with the SAME value in FACTS (the source article, game data or wiki text below). Anything that is not in FACTS, or is "
               "different (a changed number, a rounded number, another date, an invented name or feature), makes ok false: name it in problems. Also ok is false if the draft predicts a "
-              "price, gives buy/sell advice, treats a rumour as news, explains an exploit, or breaks the voice (hype, filler). Do NOT judge length or links: code checks those. IGNORE thread numbering (1/5, 1/, 1., 1), Part 1, Tweet 2, number emojis): it is not a fact. "
+              "price, gives buy/sell advice, treats a rumour as news, explains an exploit, or breaks the voice (hype, filler). Do NOT judge length or links: code checks those. ok is false if the draft contains an internal label, id, week code or talk about this task, the voice guide or what was covered (public text only). IGNORE thread numbering (1/5, 1/, 1., 1), Part 1, Tweet 2, number emojis): it is not a fact. "
               'Reply with JSON only: {"ok": true or false, "basic": true or false, "problems": ["..."]}. basic is true (and ok is false) if the draft is beginner material every '
               "player already knows (where to get Clayum, starter resources, first-day tasks, basic controls) instead of strategy, efficiency, hidden mechanics, "
               "numbers from the game data, or what is new or changed: the audience is mid to advanced players.\n\nFACTS:\n%s\n\nDRAFT:\n%s" % (facts[:(limit or CHECK_FACTS)], text))

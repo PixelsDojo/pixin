@@ -3,8 +3,8 @@
 Pixin is Pixels Dojo's own AI wiki assistant. He runs on Hermes Agent + Hermes WebUI as one Railway service
 with one volume (`/opt/data`) and his own keys. He is separate from the Lizzyland bots.
 
-**Status: Phase 2.** Hermes + WebUI run and Pixin answers. He has ten tools: the three built-in ones (`memory`,
-`session_search`, `clarify`; `todo` was dropped to save tokens on every call) five wiki tools (below) and two READ-ONLY self-knowledge tools, `pixin_now` and `pixin_status` (see "Self-knowledge" at the end). No web, files, terminal, code, browser, cron,
+**Status: Phase 2.** Hermes + WebUI run and Pixin answers. He has nine tools: the three built-in ones (`memory`,
+`session_search`, `clarify`; `todo` was dropped to save tokens on every call) five wiki tools (below) and one READ-ONLY self-knowledge tool, `pixin_status` (see "Self-knowledge" at the end). Today's date is not a tool: the `pixin-clock` plugin adds it to every message. No web, files, terminal, code, browser, cron,
 skills or messaging. Phase 2 adds the wiki door on the site (`PixelsDojo/pixelsdojo`, `routes/pixin-door.js`), his
 tools, his voice and rules (`pixin/SOUL.md`) and his first job.
 
@@ -263,3 +263,10 @@ A free model can hang on a very long prompt (an AMA transcript part): Cloudflare
 
 ## How Pixin talks to Lizzy
 Every message is plain language (greeting with weekday and date, short sentences, no internal terms; on an error: what happened, whether she must do anything, the one exact thing to type). The daily list has numbered one-line items and ends with "Type help for all commands."; the command menu is shown only on `help` (groups: Daily list, AMAs, Events, Giveaways, Articles; `help daily` etc. show one group). Technical reasons are only in `show N`, `show dropped` and the logs. The thread checker ignores thread numbering (1/5, 1/, 1., Part 1, Tweet 2, number emojis). All wording lives in `pixin/night/words.py`; see docs/p3-spec.md.
+
+### Date plugin, prompt refresh, manual (23 Nov)
+**Date on every message.** The plugin `pixin/plugins/pixin-clock` (a Hermes `pre_llm_call` hook, copied read-only into `/opt/data/plugins` at boot and listed in `plugins.enabled`) adds one line to every user message: "Current date and time: Sunday 22 November 2026, 14:33 SAST (South Africa)...". It goes into the message, never the stored system prompt, so the prompt cache is not disturbed. The `pixin_now` tool is gone (`pixin_status now` still shows the calendar details).
+**Old chats get a new SOUL.md.** Hermes stores each chat's system prompt and reuses it, so a chat opened before a release kept the old SOUL.md. At boot `pixin/prompt_refresh.py` (run as the hermes user, before the services) compares a fingerprint of SOUL.md, the tool definitions and the plugin with the last boot's (`/opt/data/pixin/prompt-fingerprint`). If it changed it clears the STORED system prompt and tool list of every chat with Hermes' own `SessionDB` calls. The chat history (messages, titles, sessions) is never touched; each chat rebuilds its prompt from the new files on its next message. The deploy log (filter `pixin-prompt`) says how many chats were refreshed. A failure never stops the boot and is retried at the next boot. The gate proves it against the real Hermes (section 8b).
+**Memory** stays on; `memory.write_approval` and `skills.write_approval` are set to `false` explicitly (a staged write could only be reviewed in the CLI or the dashboard, which Pixin does not have).
+**Manual.** `pixin/manual.py` writes, at every boot, the WebUI files `Pixin manual.md` (the manual and "How to fix Pixin without Claude chat", with the start prompt for Claude Code) and `Pixin SOUL.md` (a copy of what the chat model is told), both read-only, plus two short versions that `pixin_status` reads (sections `manual` and `fix`). Everything that can change (commands, night times, weekday posts, one-off jobs, variables) is taken from the code, and `tests/test_manual.py` fails when something is added and not described. Raise `manual.RELEASE` and add one plain line to `manual.RELEASES` in every release.
+**Posts and internal labels.** `rules.internal_label_problems` rejects week codes (2026-W47), names with underscores and notes about the task ("we covered the voice guide") in every X and Facebook post; the writer prompt and the fact-checker are told the same.

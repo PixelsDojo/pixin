@@ -1,4 +1,4 @@
-"""Unit tests for Pixin's tools: the door client, the MCP server (exactly seven tools), the coverage job, the voice check."""
+"""Unit tests for Pixin's tools: the door client, the MCP server (exactly six tools), the coverage job, the voice check."""
 import io
 import json
 import os
@@ -108,10 +108,10 @@ class ToolTests(DoorCase):
     def call(self, name, args):
         return pixin_mcp.call_tool(self.client, name, args)
 
-    def test_exactly_seven_tools_with_the_agreed_names(self):
+    def test_exactly_six_tools_with_the_agreed_names(self):
         self.assertEqual(sorted(t["name"] for t in pixin_mcp.tool_definitions()),
-                         sorted(["wiki_search", "wiki_read", "game_lookup", "wiki_create_draft", "list_my_drafts", "pixin_now", "pixin_status"]))        # five wiki tools + two READ-ONLY self-knowledge tools
-        self.assertEqual(len(pixin_mcp.TOOLS), 7)
+                         sorted(["wiki_search", "wiki_read", "game_lookup", "wiki_create_draft", "list_my_drafts", "pixin_status"]))        # five wiki tools + one READ-ONLY self-knowledge tool (the date is a plugin, not a tool)
+        self.assertEqual(len(pixin_mcp.TOOLS), 6)
         for name in pixin_mcp.TOOL_NAMES:
             self.assertNotRegex(name, r"publish|delete|edit|update")
 
