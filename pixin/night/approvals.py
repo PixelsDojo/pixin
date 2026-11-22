@@ -86,7 +86,12 @@ class Approvals:
             c = {}
             for it in items:
                 c[it["status"]] = c.get(it["status"], 0) + 1
-            return "List for %s: %s." % (calendar.pretty(day), ", ".join("%d %s" % (n, s) for s, n in sorted(c.items())) or "empty")
+            first = "List for %s: %s." % (calendar.pretty(day), ", ".join("%d %s" % (n, s) for s, n in sorted(c.items())) or "empty")
+            try:                                                                  # the doctor: what is wrong and what to do (read-only)
+                import status as status_mod
+                return first + "\n\n" + status_mod.section("doctor", door=self.door, tracker_path=self.store.path)
+            except Exception as err:
+                return first + "\n\n(the doctor could not run: %s)" % type(err).__name__
         if cmd[0] == "giveaway":
             self.store.put("giveaway_date", cmd[1])
             giveaways.sync_meta(self.store)

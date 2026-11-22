@@ -8,8 +8,9 @@ import sys
 import threading
 import time
 
-from . import ama as ama_mod, ama_content, approvals, article_content, article_share, docx as docx_mod, creator_feed, creators as creators_mod, calendar, community_roundup, events as events_mod, giveaways as giveaways_mod, intake as intake_mod, facts as facts_mod, llm, ready, rules, sources, store as store_mod, telegram, voice, writer, xflux as xflux_mod
+from . import ama as ama_mod, ama_content, approvals, article_content, article_share, docx as docx_mod, creator_feed, creators as creators_mod, calendar, community_roundup, events as events_mod, logfile, giveaways as giveaways_mod, intake as intake_mod, facts as facts_mod, llm, ready, rules, sources, store as store_mod, telegram, voice, writer, xflux as xflux_mod
 from .calendar import SAST
+import status as status_mod
 
 LOG_PREFIX = "[pixin-night] "
 STEP_TIMES = [("news", 1, 0), ("ama_watch", 1, 10), ("x_research", 1, 20), ("voice_guide", 1, 40), ("slots", 2, 0), ("x_research_retry", 2, 20), ("ama_content", 2, 30), ("extras", 2, 40), ("queue_files", 3, 20)]
@@ -20,6 +21,7 @@ MAX_NEWS_EXTRAS = 2
 
 def log(msg):
     print(LOG_PREFIX + msg, flush=True)
+    logfile.write("night", msg)                    # also on the volume (rotated), so Pixin can read and explain his own log
 
 
 def clock():
@@ -1042,6 +1044,7 @@ class Engine:
         now = calendar.now_sast(clock())
         day = calendar.day_str(now)
         hm = (now.hour, now.minute)
+        status_mod.heartbeat()                                                    # a sign of life every tick: the doctor says "not running" when it stops
         if hm >= (1, 0) and hm < LIST_AT:
             self.run_steps(day, True, now)
         elif hm >= LIST_AT and not self.store.step_done(day, "list_sent"):

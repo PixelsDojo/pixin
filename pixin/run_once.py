@@ -104,6 +104,11 @@ def write_marker(data, path=None):
 
 def say(line):
     print(PREFIX + line, flush=True)
+    try:
+        from night import logfile
+        logfile.write("run-once", line)                 # also on the volume (rotated), so Pixin can read what a one-off job said
+    except Exception:
+        pass
 
 
 def run_job(job, timeout=None):

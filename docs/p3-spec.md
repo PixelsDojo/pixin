@@ -20,6 +20,18 @@ Last updated: 15 Nov 2026. Add to this as new wishes come up; Code builds from i
 - Free models only (free_only on). Probe has daily call budgets and backs off on rate limits.
 - Fully separate from the Lizzyland bots.
 
+## Self-knowledge: Pixin must work without Claude (from Lizzy, 21 Nov)
+- Problem: the WebUI chat Pixin can't see his own jobs (AMA list, queue, schedule, logs), didn't know today's date (said 13 Nov on 21 Nov), and has no readable documentation. Lizzy can't see SOUL.md. If Claude isn't available, she must still be able to run, check and fix him.
+- Wants:
+  1. Today's date/time (SAST) in every chat.
+  2. Read-only status tools in the chat: AMA list + status, approval queue + Ready to post, upcoming calendar/rotation, events, giveaway, round-up, last night run (OK/failed + why), model chain health, recent errors, live commits, which PIXIN_RUN_ONCE values exist and what they do.
+  3. His own logs kept on the volume (last days, rotated) so he can read and explain them.
+  4. A plain-language manual in the WebUI file panel (SOUL.md visible + "Pixin manual.md": what he does, schedule, commands, Railway variables, how to fix common problems step by step), updated in every release.
+  5. A "doctor" check (chat + Telegram `status`): runs the checks and says in plain words what's wrong and what to do.
+  6. "How to fix Pixin without Claude chat" guide: start a Code session, the standing start prompt, the rules (gate, main only, site first), where the spec/handover live.
+- Still read-only: no terminal, file-write, browser or code tools for the chat agent.
+- Release 1 (built 22 Nov): items 1, 2, 3, 5. Release 2: items 4 and 6.
+
 ## Models (done 15 Nov)
 - 24bd9bf fixed-order chain; a0f529d GitHub Models removed; eebb97e site probe reused only when the key fingerprint matches. Chain: 5/5 providers (NVIDIA primary, Cloudflare, OpenRouter, Groq, Gemini with Pixin's own key). Mistral/Cerebras skipped.
 

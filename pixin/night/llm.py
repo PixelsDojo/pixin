@@ -44,6 +44,16 @@ class Empty(Exception):
         self.why = why
 
 
+def _save_slow():
+    """The providers that are being skipped, in a small file on the volume (Pixin's status tool shows it). Never raises."""
+    try:
+        os.makedirs(probe_models.DATA_DIR, exist_ok=True)
+        with open(os.path.join(probe_models.DATA_DIR, "llm-slow.json"), "w", encoding="utf-8") as fh:
+            json.dump({p: u for p, u in _slow.items() if u > _clock()}, fh)
+    except Exception:
+        pass
+
+
 def timeout_for(chars):
     """How long to wait for an answer to a prompt of this many characters."""
     return LONG_TIMEOUT if chars > LONG_CHARS else TIMEOUT
@@ -130,6 +140,7 @@ def complete(system, user, avoid=None, max_tokens=700, temperature=0.4, sleep=ti
             except (urllib.error.URLError, OSError, ValueError) as err:
                 if is_timeout(err):
                     _slow[provider] = _clock() + SLOW_MINUTES * 60
+                    _save_slow()
                     why.append("%s/%s: no answer in %d s (timed out): not asked again for %d min" % (provider, model, wait_s, SLOW_MINUTES))
                 else:
                     why.append("%s/%s: %s" % (provider, model, type(err).__name__))

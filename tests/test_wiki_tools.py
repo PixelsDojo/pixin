@@ -1,4 +1,4 @@
-"""Unit tests for Pixin's wiki tools: the door client, the MCP server (exactly five tools), the coverage job, the voice check."""
+"""Unit tests for Pixin's tools: the door client, the MCP server (exactly seven tools), the coverage job, the voice check."""
 import io
 import json
 import os
@@ -108,10 +108,10 @@ class ToolTests(DoorCase):
     def call(self, name, args):
         return pixin_mcp.call_tool(self.client, name, args)
 
-    def test_exactly_five_tools_with_the_agreed_names(self):
+    def test_exactly_seven_tools_with_the_agreed_names(self):
         self.assertEqual(sorted(t["name"] for t in pixin_mcp.tool_definitions()),
-                         sorted(["wiki_search", "wiki_read", "game_lookup", "wiki_create_draft", "list_my_drafts"]))
-        self.assertEqual(len(pixin_mcp.TOOLS), 5)
+                         sorted(["wiki_search", "wiki_read", "game_lookup", "wiki_create_draft", "list_my_drafts", "pixin_now", "pixin_status"]))        # five wiki tools + two READ-ONLY self-knowledge tools
+        self.assertEqual(len(pixin_mcp.TOOLS), 7)
         for name in pixin_mcp.TOOL_NAMES:
             self.assertNotRegex(name, r"publish|delete|edit|update")
 
@@ -603,8 +603,8 @@ class SoulAndConfigTests(unittest.TestCase):
         """Every model call carries SOUL.md and the wiki tool definitions: a small free tier limits tokens per MINUTE."""
         with open(os.path.join(ROOT, "pixin", "SOUL.md"), encoding="utf-8") as fh:
             soul = fh.read()
-        self.assertLess(len(soul), 3300, "SOUL.md grew: every call pays for it")
-        self.assertLess(len(json.dumps(pixin_mcp.tool_definitions())), 2200, "the wiki tool definitions grew: every call pays for them")
+        self.assertLess(len(soul), 3900, "SOUL.md grew: every call pays for it")
+        self.assertLess(len(json.dumps(pixin_mcp.tool_definitions())), 3000, "the tool definitions grew: every call pays for them")
 
     def test_the_agent_gets_only_the_two_variables_the_tool_needs_as_references_not_values(self):
         import apply_config

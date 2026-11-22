@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Pixin's wiki tools: a tiny MCP server (stdio) with EXACTLY five tools, all going through the wiki door.
+"""Pixin's tools: a tiny MCP server (stdio) with EXACTLY seven tools: five go through the wiki door, two are READ-ONLY looks at himself (status.py).
 
   wiki_search        find published wiki pages
   wiki_read          read one published page
   game_lookup        ask the site's game-knowledge engine (code-written answers with named sources, no language model)
   wiki_create_draft  save a wiki DRAFT (never public; the owner approves it in /admin)
   list_my_drafts     see his own drafts and whether they were approved
+  pixin_now          today's date and time in South Africa (the chat's own idea of the date is the day the chat was opened)
+  pixin_status       read-only: his jobs, queue, calendar, health, logs, versions; section "doctor" says what is wrong and what to do
 
 There is no publish, edit, delete, file, web or shell tool here, and none can be added from the chat. The agent starts
 this program with a filtered environment: only PIXIN_WIKI_TOKEN and PIXIN_WIKI_BASE_URL reach it.
@@ -19,6 +21,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from door_client import DoorClient, DoorError  # noqa: E402
+import status  # noqa: E402  (read-only; opens the tracker with mode=ro, never writes)
 
 SERVER_NAME = "pixin"
 SERVER_VERSION = "1.0"
@@ -129,6 +132,14 @@ def tool_list_my_drafts(client, args):
     return "id | slug | status\n" + "\n".join(lines) + ("\n(newest 25 of %d)" % len(rows) if len(rows) > 25 else "")
 
 
+def tool_pixin_now(client, args):
+    return status.now_text()
+
+
+def tool_pixin_status(client, args):
+    return status.section(args.get("section") or "doctor", door=client)
+
+
 def _schema(props, required=()):
     return {"type": "object", "properties": props, "required": list(required)}
 
@@ -138,22 +149,22 @@ TOOLS = {
                     _schema({"query": {"type": "string"}, "limit": {"type": "integer"}})),
     "wiki_read": (tool_wiki_read, "Read one published wiki page by slug.",
                   _schema({"slug": {"type": "string"}}, ["slug"])),
-    "game_lookup": (tool_game_lookup, "Game data (items, recipes, where to get things): a short fact with sources, or 'Not found.'",
+    "game_lookup": (tool_game_lookup, "Game data (items, recipes, where to get things): a short sourced fact, or 'Not found.'",
                     _schema({"question": {"type": "string"}}, ["question"])),
     "wiki_create_draft": (tool_wiki_create_draft,
-                          "Save a wiki DRAFT (never public; only the owner publishes). title, summary (40-160 chars), category, blocks "
-                          "(one h2 at least; h2/h3/p/tldr take text, ul/ol take items), keywords, sources [{label,url}], idempotency_key. "
-                          "Links in text only to pixelsdojo.xyz as [label](url).",
+                          "Save a wiki DRAFT (never public; only the owner publishes). title, summary (40-160 chars), category, blocks (h2/h3/p/tldr: text; ul/ol: items), "
+                          "keywords, sources [{label,url}], idempotency_key. Links only to pixelsdojo.xyz as [label](url).",
                           _schema({"title": {"type": "string"}, "summary": {"type": "string"}, "category": {"type": "string"},
-                                   "difficulty": {"type": "string", "enum": ["Beginner", "Intermediate", "Advanced"]},
                                    "keywords": {"type": "array", "items": {"type": "string"}},
                                    "blocks": {"type": "array", "items": {"type": "object", "properties": {
                                        "type": {"type": "string", "enum": list(BLOCK_TYPES)}, "text": {"type": "string"},
                                        "items": {"type": "array", "items": {"type": "string"}}}, "required": ["type"]}},
-                                   "sources": {"type": "array", "items": {"type": "object", "properties": {
-                                       "label": {"type": "string"}, "url": {"type": "string"}}, "required": ["label", "url"]}},
+                                   "sources": {"type": "array", "items": {"type": "object"}},
                                    "idempotency_key": {"type": "string"}}, ["title", "summary", "category", "blocks"])),
     "list_my_drafts": (tool_list_my_drafts, "Your pages and their status (draft = waiting for the owner, published = approved).", _schema({})),
+    "pixin_now": (tool_pixin_now, "Today's date and time in South Africa (SAST). Call it for any date question: your own sense of the date is wrong.", _schema({})),
+    "pixin_status": (tool_pixin_status, "Read-only look at YOUR OWN jobs and health, not wiki pages.",
+                     _schema({"section": {"type": "string", "enum": list(status.SECTIONS)}})),
 }
 TOOL_NAMES = tuple(TOOLS)
 

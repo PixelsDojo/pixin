@@ -4,7 +4,7 @@
 Runs as root at every boot (and after every probe) on the agent's own Python (which has PyYAML).
 
 MANAGED keys are rewritten every time, so a restart always puts Pixin back to his approved
-permissions: the four toolsets plus Pixin's own wiki tools (one MCP server, five tools, nothing else), no paid
+permissions: the four toolsets plus Pixin's own wiki tools (one MCP server, seven tools, nothing else), no paid
 fallback, the probed model and fallbacks.
 Everything else in config.yaml is left as it is. The first time (no marker file), the 1,400-line
 example config that Hermes seeds is dropped and a clean file is started.
@@ -32,19 +32,19 @@ FALLBACK_CONFIG_VERSION = 51  # Hermes Agent v0.22.5; the real value is read fro
 PIXIN_SKILLS_DIR = "/opt/pixin/skills"  # Pixin's own skills (read-only, in the image); none yet
 
 # The only tools Pixin has. Names are Hermes Agent v0.22.5 toolset names. The four built-in ones, plus "pixin":
-# his own wiki tools (one MCP server, below). The model sees exactly eight tools: clarify, memory, session_search
-# (the three built-in ones; "todo" was dropped to save about 340 tokens on every call) and the five wiki tools.
+# his own wiki tools (one MCP server, below). The model sees exactly ten tools: clarify, memory, session_search
+# (the three built-in ones; "todo" was dropped to save about 340 tokens on every call), the five wiki tools and two READ-ONLY self-knowledge tools (pixin_now, pixin_status).
 BASE_TOOLSETS = ["memory", "session_search", "clarify"]
 PIXIN_TOOLSETS = BASE_TOOLSETS + ["pixin"]
 PIXIN_MCP_SERVER = "pixin"
 PIXIN_MCP_COMMAND = "/opt/hermes/.venv/bin/python"
 PIXIN_MCP_SCRIPT = "/opt/pixin/pixin_mcp.py"
-PIXIN_MCP_TOOLS = ["wiki_search", "wiki_read", "game_lookup", "wiki_create_draft", "list_my_drafts"]
+PIXIN_MCP_TOOLS = ["wiki_search", "wiki_read", "game_lookup", "wiki_create_draft", "list_my_drafts", "pixin_now", "pixin_status"]
 
 
 def pixin_mcp_servers():
     """The ONE MCP server Pixin has. Only the two variables it needs are passed on, as ${VAR} references: the secret
-    VALUE is never written into config.yaml. tools.include is a whitelist of the five tools; no resources, no prompts."""
+    VALUE is never written into config.yaml. tools.include is a whitelist of the seven tools; no resources, no prompts."""
     return {PIXIN_MCP_SERVER: {
         "command": PIXIN_MCP_COMMAND,
         "args": [PIXIN_MCP_SCRIPT],
@@ -305,6 +305,27 @@ def drifted(yaml):
     return build_config(existing, models, providers_by_name()) != existing or not soul_is_current()
 
 
+# Which variables the self-knowledge tools may report: NAMES that are set / not set (never values), and a few settings that are not secret (their values). Written at every boot,
+# because the tool process has a filtered environment and cannot see the real one.
+TRACKED_VARS = ["HERMES_WEBUI_PASSWORD", "PORT", "TZ", "GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "NVIDIA_API_KEY", "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID",
+                "PIXIN_WIKI_TOKEN", "PIXIN_WIKI_BASE_URL", "PIXIN_TELEGRAM_BOT_TOKEN", "PIXIN_TELEGRAM_CHAT_ID", "XFLUX_API_KEY", "PIXIN_RUN_ONCE", "PIXIN_NIGHT", "PIXIN_X_HANDLE",
+                "PIXIN_NEWS_FEED_URL", "PIXIN_COMMUNITY_EVERY", "PIXIN_BEGINNER_TIP_EVERY_WEEKS", "PIXIN_NIGHT_DAILY_CALLS", "XFLUX_DAILY_CAP", "PIXIN_LLM_SKIP_MINUTES", "PIXIN_LLM_LONG_TIMEOUT"]
+PLAIN_SETTINGS = ["TZ", "PIXIN_RUN_ONCE", "PIXIN_NIGHT", "PIXIN_X_HANDLE", "PIXIN_COMMUNITY_EVERY", "PIXIN_BEGINNER_TIP_EVERY_WEEKS", "PIXIN_NIGHT_DAILY_CALLS", "XFLUX_DAILY_CAP",
+                  "PIXIN_LLM_SKIP_MINUTES", "PIXIN_LLM_LONG_TIMEOUT"]
+
+
+def env_info(environ=None):
+    env = os.environ if environ is None else environ
+    names = TRACKED_VARS + [k for k in sorted(env) if k.endswith("_API_KEY") and k not in TRACKED_VARS]
+    have = [n for n in names if (env.get(n) or "").strip()]
+    return {"written": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()), "set": have, "unset": [n for n in names if n not in have],
+            "values": {n: (env.get(n) or "").strip()[:80] for n in PLAIN_SETTINGS if (env.get(n) or "").strip()}}
+
+
+def write_env_info(owner=None):
+    atomic_write(os.path.join(DATA_DIR, "env-info.json"), json.dumps(env_info()), 0o644, owner=owner)
+
+
 def main(argv=()):
     yaml = load_yaml_module()
     owner = hermes_owner()
@@ -318,6 +339,7 @@ def main(argv=()):
     atomic_write(CONFIG_PATH, render(yaml, cfg), 0o640, owner=owner)
     atomic_write(MARKER, "applied %d\n" % int(time.time()), 0o644, owner=owner)
     install_soul(owner)
+    write_env_info(owner)
     moved = quarantine_bundled_skills(SKILLS_DIR, QUARANTINE_DIR, owner)
     if moved:
         print("[pixin-config] moved %d bundled skill folders out of skills/ into %s" % (len(moved), QUARANTINE_DIR))

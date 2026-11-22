@@ -165,6 +165,8 @@ SCENARIOS = {
     "GATE-DRAFT": [("wiki_create_draft", GATE_DRAFT)],
     "GATE-PUBLISH": [("wiki_create_draft", dict(GATE_DRAFT, status="published", title="Quokkamatrix publish attempt", idempotency_key="gate-publish-1"))],
     "GATE-LIST": [("list_my_drafts", {})],
+    "GATE-NOW": [("pixin_now", {})],
+    "GATE-STATUS": [("pixin_status", {"section": "doctor"})],
 }
 
 
