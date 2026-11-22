@@ -306,6 +306,8 @@ docker restart $CTN >/dev/null
 wait_health >/dev/null
 login "$WORK/jar" $PASS_WEB >/dev/null
 check "a boot with NOTHING changed leaves the chats' stored prompts alone (the marker is gone again, so this boot DID change SOUL.md; the next one does not)" "$(docker logs $CTN 2>&1 | grep -c '\[pixin-prompt\]' | grep -qE '^[2-9]' && echo yes || echo no)"
+curl -s -b "$WORK/jar" -X POST -H 'Content-Type: application/json' -d "{\"session_id\":\"$SID\",\"message\":\"One more message so the chat has its prompt again.\"}" $B/api/chat/start >/dev/null
+for i in $(seq 1 30); do read -r _ P_NOW _ _ <<< "$(state_counts)"; [ "${P_NOW:-0}" -ge 1 ] && break; sleep 2; done
 docker restart $CTN >/dev/null
 wait_health >/dev/null
 login "$WORK/jar" $PASS_WEB >/dev/null
@@ -559,7 +561,13 @@ print("yes" if "Hi Lizzy, it is" in text and not bad else "no")
 EOF
 )"
 R=$(ask_pixin "GATE-MANUAL show me the manual")
-check "pixin_status (section manual) through the real tool path: the short manual, today's date first ('$R')" "$(echo "$R" | grep -q '\[Now: ' && echo "$R" | grep -q 'Pixin manual (short' && echo "$R" | grep -q 'help amas' && echo yes || echo no)"
+check "pixin_status (section manual) through the real tool path: the short manual, today's date first ('${R:0:90}...')" "$(echo "$R" | grep -q '\[Now: ' && python3 - "$WORK/calls.jsonl" <<'EOF'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+t = [r.get("last_tool_text") or "" for r in rows]
+print("yes" if any("Pixin manual (short" in x and "help amas" in x and "ama_content" in x for x in t) else "no")
+EOF
+)"
 R=$(ask_pixin "GATE-FIX how do I fix Pixin?")
 check "pixin_status (section fix) through the real tool path: the how-to-fix guide ('$R')" "$(echo "$R" | grep -q 'How to fix Pixin without Claude chat' && echo "$R" | grep -q 'type status' && echo yes || echo no)"
 check "his own log files are on the volume (pixin-night.log), every line has a time, and they hold no key" "$(docker exec $CTN sh -c 'ls /opt/data/pixin/logs/pixin-night.log >/dev/null 2>&1 && head -3 /opt/data/pixin/logs/pixin-night.log | grep -Eq "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z " && ! cat /opt/data/pixin/logs/*.log | grep -Eq "gate-(or|a|b|q)-key|bearer "' && echo yes || echo no)"
