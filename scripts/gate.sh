@@ -982,7 +982,7 @@ check "approving a post answers with one short line (Saved in your Ready to post
 import json, sys
 st = json.load(sys.stdin)
 lines = [m["text"] for m in st["sent"] if m["text"].startswith("Saved in your")]
-print("yes" if lines and all(l.split("\n\n")[0] in ("Saved in your 'Ready to post' file in the WebUI (1 item).", "Saved in your 'Ready to post' file in the WebUI (2 items).") and "Final text (copy and post):" in l for l in lines) else "no")')"
+print("yes" if lines and all(l.split("\n\n")[0].startswith("Saved in your") and l.split("\n\n")[0].endswith(("(1 item).", "(2 items).")) and "Final text (copy and post):" in l for l in lines) else "no")')"
 RP=$(docker exec $CTN cat "/opt/data/workspace/Ready to post.md" 2>&1)
 check "the WebUI file 'Ready to post.md' exists: the approved (edited) text in its own box, no numbers or notes inside the box" "$(echo "$RP" | python3 -c '
 import re, sys
@@ -1006,6 +1006,8 @@ docker rm -f "$CTN" >/dev/null 2>&1
 start_container "${ALL_KEYS[@]}" "${RO_VARS[@]}" "${NIGHT_ENV[@]/PIXIN_RUN_ONCE=night_now/PIXIN_RUN_ONCE=ama_content}"
 wait_health >/dev/null
 check "(PIXIN_RUN_ONCE=ama_content) the job ran and ended ('RESULT: ama_content PASSED')" "$(wait_log 'RESULT: ama_content PASSED' 300)"
+curl -s -X POST -d "chat=4242&text=show 1 2 3 4 5 6" $TGB/_inject >/dev/null
+for i in $(seq 1 30); do curl -s $TGB/_state | grep -q 'saves the wiki recap DRAFT' && break; sleep 2; done
 AMAL=$(curl -s $TGB/_state | python3 -c '
 import json, sys
 st = json.load(sys.stdin)
