@@ -904,7 +904,7 @@ rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
 print([(r["server"], r["model"], r.get("status"), len(r.get("tools") or [])) for r in rows][:12])
 PYEND
 )"
-echo "  INFO  chat-slow.json: $(docker exec $CTN cat /opt/data/pixin/chat-slow.json 2>&1 | head -c 300)"
+echo "  INFO  chat-slow.json: $(docker exec $CTN cat /opt/data/pixin/chat-slow.json 2>&1 | head -c 300) | chat-errors.log: $(docker exec $CTN tail -n 5 /opt/data/pixin/chat-errors.log 2>&1 | cut -c1-260 | tr '\n' '|')"
 echo "  INFO  hermes log: $(docker exec $CTN sh -c 'ls /opt/data/logs 2>/dev/null | head -5; tail -n 400 /opt/data/logs/agent.log /opt/data/logs/errors.log 2>/dev/null | grep -iE "timed out|stale|fallback|api_request_error|pixin-chain|plugin" | tail -8' 2>&1 | cut -c1-220 | tr '\n' '|')"
 check "the hanging primary was asked and ANOTHER provider answered" "$(python3 - "$WORK/calls.jsonl" <<'PYEND'
 import json, sys

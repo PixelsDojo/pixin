@@ -282,8 +282,6 @@ def make_handler(cfg):
             drafts_q = any(t and t.endswith("list_my_drafts") for t in tools) and "pages have i written" in last.lower()
             if drafts_q and model in cfg["invent400"]:
                 bad_tool = True
-            if cfg["hang_flag"] and os.path.exists(cfg["hang_flag"]) and body.get("tools"):
-                time.sleep(25)                                                  # a model that accepts the request and never answers in time (only a real chat request with tools)
             tpm_blocked = False
             if cfg["fail_flag"] and os.path.exists(cfg["fail_flag"]):
                 tpm_blocked = True
@@ -313,6 +311,8 @@ def make_handler(cfg):
                     fh.write(system)
                 with open(cfg["system_dump"] + ".tools.json", "w") as fh:
                     json.dump(body.get("tools") or [], fh)
+            if cfg["hang_flag"] and os.path.exists(cfg["hang_flag"]) and body.get("tools"):
+                time.sleep(25)                                                  # a model that accepts the request and never answers in time (only a real chat request with tools)
             if cfg["delay"]:
                 time.sleep(cfg["delay"])
             if bad_tool:

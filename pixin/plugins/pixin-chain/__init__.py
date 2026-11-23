@@ -51,10 +51,31 @@ def write_mark(provider, model, now=None, path=None):
         return False
 
 
+def _note(line, path=None):
+    """One line per failed model request in chat-errors.log (a few KB, newest last): what failed, whether the model was marked. For the owner's questions and the gate."""
+    try:
+        path = path or os.path.join(os.path.dirname(_path()), "chat-errors.log")
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                old = fh.read().splitlines()[-40:]
+        except OSError:
+            old = []
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + ".tmp", "w", encoding="utf-8") as fh:
+            fh.write("\n".join(old + [line[:300]]) + "\n")
+        os.replace(path + ".tmp", path)
+    except Exception:
+        pass
+
+
 def _on_error(**kw):
-    err = kw.get("error") or {}
+    err = kw.get("error")
+    err = err if isinstance(err, dict) else {"type": type(err).__name__, "message": str(err or "")}
+    marked = False
     if kw.get("provider") and kw.get("model") and is_timeout(err.get("type"), err.get("message"), kw.get("status_code")):
-        write_mark(kw["provider"], kw["model"])
+        marked = write_mark(kw["provider"], kw["model"])
+    _note("%s %s/%s status=%s type=%s after=%.1fs marked=%s: %s" % (time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()), kw.get("provider"), kw.get("model"), kw.get("status_code"),
+                                                                 err.get("type"), float(kw.get("api_duration") or 0), "yes" if marked else "no", str(err.get("message") or "")[:120].replace("\n", " ")))
 
 
 def register(ctx):
