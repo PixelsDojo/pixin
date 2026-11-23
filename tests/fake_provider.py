@@ -13,6 +13,7 @@ Each server has its OWN configuration (so several can run in one process or one 
   list_error    (http status, JSON body or text)  the model list itself fails (a rejected key...)
   block_ua      refuse (403 "error code: 1010", like Cloudflare) any client whose User-Agent starts with this
   empty       model ids that answer with empty content (a reasoning model that ran out of tokens)
+  hang_flag   path: while this file exists, a chat request WITH tools waits 25 s before it is answered (a model that hangs)
   fail_flag   path: while this file exists, every chat request answers a Groq-style tokens-per-minute 429 (with Retry-After)
   invent      model ids that, asked to look at the owner's drafts with tools offered, call a tool that was not offered
               ("list_no_drafts", HTTP 200)
@@ -281,6 +282,8 @@ def make_handler(cfg):
             drafts_q = any(t and t.endswith("list_my_drafts") for t in tools) and "pages have i written" in last.lower()
             if drafts_q and model in cfg["invent400"]:
                 bad_tool = True
+            if cfg["hang_flag"] and os.path.exists(cfg["hang_flag"]) and body.get("tools"):
+                time.sleep(25)                                                  # a model that accepts the request and never answers in time (only a real chat request with tools)
             tpm_blocked = False
             if cfg["fail_flag"] and os.path.exists(cfg["fail_flag"]):
                 tpm_blocked = True
@@ -368,12 +371,12 @@ def make_handler(cfg):
 def serve(port=0, key="", models=("fake-large-70b", "fake-small-8b"), log="", name="fake", delay=0.0,
           rate_limit=(), empty=(), openrouter=False, system_dump="",
           rate_limit_detail="quota exceeded for this model, limit: 0", model_errors=None, list_error=None, block_ua="",
-          fail_flag="", tpm_after=0, retry_after=18, bad_tool_flag="", invent=(), invent400=()):
+          fail_flag="", tpm_after=0, retry_after=18, bad_tool_flag="", invent=(), invent400=(), hang_flag=""):
     cfg = {"key": key, "models": list(models), "log": log, "name": name, "delay": float(delay),
            "rate_limit": set(rate_limit), "empty": set(empty), "openrouter": bool(openrouter),
            "system_dump": system_dump, "rate_limit_detail": rate_limit_detail,
            "model_errors": dict(model_errors or {}), "list_error": list_error, "block_ua": block_ua,
-           "fail_flag": fail_flag, "bad_tool_flag": bad_tool_flag, "invent": set(invent), "invent400": set(invent400), "tpm_after": int(tpm_after or 0), "retry_after": retry_after, "window": [], "lock": threading.Lock()}
+           "fail_flag": fail_flag, "hang_flag": hang_flag, "bad_tool_flag": bad_tool_flag, "invent": set(invent), "invent400": set(invent400), "tpm_after": int(tpm_after or 0), "retry_after": retry_after, "window": [], "lock": threading.Lock()}
     return ThreadingHTTPServer(("0.0.0.0", port), make_handler(cfg))
 
 
@@ -389,4 +392,4 @@ if __name__ == "__main__":
           rate_limit=split(e("FAKE_429_MODELS")), empty=split(e("FAKE_EMPTY_MODELS")),
           openrouter=e("FAKE_OPENROUTER") == "1", system_dump=e("FAKE_SYSTEM_DUMP", ""),
           rate_limit_detail=e("FAKE_429_DETAIL", "quota exceeded for this model, limit: 0"),
-          block_ua=e("FAKE_BLOCK_UA", ""), fail_flag=e("FAKE_429_FLAG", ""), bad_tool_flag=e("FAKE_BADTOOL_FLAG", ""), invent=split(e("FAKE_INVENT_MODELS")), invent400=split(e("FAKE_INVENT400_MODELS")), tpm_after=int(e("FAKE_TPM_AFTER", "0")), retry_after=int(e("FAKE_RETRY_AFTER", "18"))).serve_forever()
+          block_ua=e("FAKE_BLOCK_UA", ""), fail_flag=e("FAKE_429_FLAG", ""), hang_flag=e("FAKE_HANG_FLAG", ""), bad_tool_flag=e("FAKE_BADTOOL_FLAG", ""), invent=split(e("FAKE_INVENT_MODELS")), invent400=split(e("FAKE_INVENT400_MODELS")), tpm_after=int(e("FAKE_TPM_AFTER", "0")), retry_after=int(e("FAKE_RETRY_AFTER", "18"))).serve_forever()

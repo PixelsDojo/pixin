@@ -34,6 +34,32 @@ def chain():
     return voice_check.chain()
 
 
+def roles():
+    """The per-role lists the probe wrote (models.json selection.roles), or {} (then every role uses the chat chain)."""
+    sel = ((voice_check.load_json(os.path.join(probe_models.DATA_DIR, "models.json")) or {}).get("selection")) or {}
+    return sel.get("roles") or {}
+
+
+def role_chain(role, prompt_chars=0, spread=None):
+    """[(provider, model)] for a job: "writer" (posts), "checker" (the second reader: strong models only), "reader" (the AMA transcript parts: spread over the providers with the biggest
+    free allowance; `spread` is the part number, so part 1 starts on the first provider, part 2 on the second ...). A long prompt leaves out the families in roles.long_exclude (Llama)
+    unless nothing else is left."""
+    rl = roles()
+    lst = [(e["provider"], e["model"]) for e in (rl.get(role or "writer") or [])]
+    if not lst:
+        return chain()
+    if prompt_chars > LONG_CHARS and rl.get("long_exclude"):
+        kept = [m for m in lst if not any(re.search(p, m[1], re.I) for p in rl["long_exclude"])]
+        lst = kept or lst
+    if role == "reader" and spread is not None:
+        n = max(1, int(rl.get("reader_spread") or 2))
+        top = list(dict.fromkeys(p for p, _ in lst))[:n]
+        if len(top) > 1:
+            first = top[spread % len(top)]
+            lst = [m for m in lst if m[0] == first] + [m for m in lst if m[0] != first]
+    return lst
+
+
 def strip_think(text):
     return re.sub(r"<think>[\s\S]*?</think>", "", text or "", flags=re.I).strip()
 
@@ -84,13 +110,13 @@ def _post(info, model, messages, max_tokens, temperature, timeout=None):
     return text
 
 
-def complete(system, user, avoid=None, max_tokens=700, temperature=0.4, sleep=time.sleep, log=None, strict=False):
+def complete(system, user, avoid=None, max_tokens=700, temperature=0.4, sleep=time.sleep, log=None, strict=False, role=None, spread=None):
     """-> {"text", "provider", "model", "same_provider": bool}. Tries the chain from the top; skips `avoid` first (the writer's provider, for the checker)
     and only falls back to it when nothing else answers. A per-minute 429 is waited out once, a daily 429, an error or an empty answer moves to the next model.
     A provider that TIMES OUT (a very long prompt can make a free model hang) is not asked again for SLOW_MINUTES: the others go first, and it is only tried
     again, as a last resort, when nothing else answered. A long prompt gets the shorter LONG_TIMEOUT."""
     log = log or (lambda m: None)
-    order = chain()
+    order = role_chain(role, len(system or "") + len(user or ""), spread)
     pref = [m for m in order if m[0] != avoid] + ([] if strict else [m for m in order if m[0] == avoid])      # strict: NEVER the avoided provider (the fact-checker)
     if not pref:
         raise LLMUnavailable("no model chain yet (models.json has no selection)")

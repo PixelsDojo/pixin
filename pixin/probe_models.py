@@ -37,7 +37,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("PIXIN_DATA_DIR", "/opt/data/pixin")
-PROBE_VERSION = 5          # bump when the probe logic changes: an older models.json then counts as stale
+PROBE_VERSION = 6          # bump when the probe logic changes: an older models.json then counts as stale
 REPROBE_SECONDS = 6 * 3600
 MIN_BACKOFF = 6 * 3600     # never probe the same provider more than once in this time after a problem
 DAILY_CALLS_DEFAULT = 15
@@ -281,11 +281,11 @@ def auth_headers(p, key):
     return h
 
 
-def http_json(url, headers, body, key):
+def http_json(url, headers, body, key, timeout=None):
     data = json.dumps(body).encode("utf-8") if body is not None else None
     req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data is not None else "GET")
     try:
-        with urllib.request.urlopen(req, timeout=timeout_s()) as resp:
+        with urllib.request.urlopen(req, timeout=timeout or timeout_s()) as resp:
             raw = resp.read(4 * 1024 * 1024)
     except urllib.error.HTTPError as err:
         detail = None
@@ -653,6 +653,7 @@ HARD_PROMPT = (
 # offered (or whose provider answers HTTP 400 "tool call validation failed ... not in request.tools") is ranked last.
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
+import chain_roles  # noqa: E402
 import pixin_mcp  # noqa: E402  (stdlib only; the tool definitions are the single source of truth)
 
 TOOLS = [{"type": "function", "function": {"name": d["name"], "description": d["description"], "parameters": d["inputSchema"]}}
@@ -1176,6 +1177,8 @@ def tier_of(r):
         return 3            # it answers, but it invents tool names: only ever the very last resort
     if not tool_ok(r):
         return None
+    if r.get("realTested") and r.get("realOk") is False:
+        return 2            # it passed the small canaries but did not answer Pixin's REAL request (about 5,900 tokens with the nine tools) in time: not a strong chat model
     if r.get("hardFull"):
         return 0
     if r.get("hardOk"):
@@ -1205,26 +1208,34 @@ def provider_priority(providers):
     return out
 
 
-def choose(statuses, max_fallbacks=None, priority=None):
-    """The model chain in a FIXED order, not newest-first:
-       1. the STRONG models (tier 0: 6/6 on the hard canary + tools): the best strong model of the first provider in the priority
-          order (NVIDIA) is the primary, then the best strong model of every other provider in priority order, then the second
-          best of each, and so on;
-       2. then the FAST ones (tier 1 'good', then tier 2 'last resort', quickest first), across providers;
-       3. models that invent tool names (tier 3) only after all of those.
-    The chain is cut at PIXIN_CHAIN_MAX models (default 8). Hermes uses it from the top: on a 429 or a daily limit it moves to the
-    next model, and it goes back to the top when the provider's limit resets. Returns None when nothing is usable."""
-    limit = (max_fallbacks + 1) if max_fallbacks is not None else chain_max()
-    prio = priority or {st["name"]: i for i, st in enumerate(statuses)}
-    rank = lambda name: prio.get(name, 10 ** 6)
-    strong, fast, invented = {}, [], []
+def _brief(r):
+    return {"provider": r["provider"], "model": r["model"], "tier": TIER_NAMES[r["tier"]]}
+
+
+def _sequence(statuses, rank, exclude=(), prefer=(), max_tier=None):
+    """The models in the chain order: first the best usable model of each PREFERRED provider (in the order given), then the STRONG models taking turns across providers in priority
+    order, then the fast ones (tier 1, then 2, quickest first), then the ones that invent tool names. `exclude`: regexes on the model id (the Llama family in chat). `max_tier`: only
+    models of this tier or better."""
+    strong, fast, invented, best = {}, [], [], {}
     for st in statuses:
-        usable = sorted([r for r in st["results"] if r.get("tier") is not None], key=sort_key)
+        usable = sorted([r for r in st["results"] if r.get("tier") is not None and not chain_roles.excluded(r["model"], exclude)
+                         and (max_tier is None or r["tier"] <= max_tier)], key=sort_key)
+        if not usable:
+            continue
+        best[st["name"]] = list(usable)
         if [r for r in usable if r["tier"] == 0]:
             strong[st["name"]] = [r for r in usable if r["tier"] == 0]
         fast += [r for r in usable if r["tier"] in (1, 2)]
         invented += [r for r in usable if r["tier"] == 3]
     seq = []
+    for name in prefer:                                                    # the owner's order: NVIDIA's strongest first, then Gemini's best ...
+        if best.get(name):
+            top = best[name][0]
+            seq.append(top)
+            if strong.get(name) and top in strong[name]:
+                strong[name].remove(top)
+            fast = [r for r in fast if r is not top]
+            invented = [r for r in invented if r is not top]
     names = sorted(strong, key=rank)
     while any(strong[n] for n in names):
         for n in names:
@@ -1232,10 +1243,52 @@ def choose(statuses, max_fallbacks=None, priority=None):
                 seq.append(strong[n].pop(0))
     seq += sorted(fast, key=lambda r: (r["tier"], speed_of(r), rank(r["provider"])))
     seq += sorted(invented, key=lambda r: (rank(r["provider"]), sort_key(r)))
+    return seq
+
+
+def _by_allowance(seq, providers, rank):
+    """The sequence grouped by provider, the provider with the biggest free allowance first (providers.json "allowance"); within a provider the order is kept."""
+    allow = {p["name"]: float(p.get("allowance") or 0) for p in providers or []}
+    order = sorted({r["provider"] for r in seq}, key=lambda n: (-allow.get(n, 0), rank(n)))
+    return [r for n in order for r in seq if r["provider"] == n]
+
+
+def choose(statuses, max_fallbacks=None, priority=None, roles=None, providers=None):
+    """The model chain in a FIXED order, not newest-first:
+       1. the STRONG models (tier 0: 6/6 on the hard canary + tools + the real-size request): the best strong model of the first provider in the priority
+          order (NVIDIA) is the primary, then the best strong model of every other provider in priority order, then the second
+          best of each, and so on;
+       2. then the FAST ones (tier 1 'good', then tier 2 'last resort', quickest first), across providers;
+       3. models that invent tool names (tier 3) only after all of those.
+    The chain is cut at PIXIN_CHAIN_MAX models (default 8). Hermes uses it from the top: on a 429 or a daily limit it moves to the
+    next model, and it goes back to the top when the provider's limit resets. Returns None when nothing is usable.
+    With `roles` (providers.json "roles") the CHAT chain follows the owner's list (preferred providers first, the Llama family left out) and "roles" in the result holds the lists
+    for the night jobs: writer, checker, reader. Without it the result is exactly the chain above."""
+    limit = (max_fallbacks + 1) if max_fallbacks is not None else chain_max()
+    prio = priority or {st["name"]: i for i, st in enumerate(statuses)}
+    rank = lambda name: prio.get(name, 10 ** 6)
+    roles = roles or {}
+    chat_cfg = roles.get("chat") or {}
+    seq = _sequence(statuses, rank, exclude=chat_cfg.get("exclude") or (), prefer=chat_cfg.get("prefer") or ())
+    note = None
+    if not seq:
+        seq = _sequence(statuses, rank, prefer=chat_cfg.get("prefer") or ())          # only excluded models are usable: better a slow answer than none
+        note = "only models of an excluded family are usable for chat" if seq else None
     if not seq:
         return None
-    brief = lambda r: {"provider": r["provider"], "model": r["model"], "tier": TIER_NAMES[r["tier"]]}
-    return {"primary": brief(seq[0]), "fallbacks": [brief(r) for r in seq[1:limit]]}
+    out = {"primary": _brief(seq[0]), "fallbacks": [_brief(r) for r in seq[1:limit]]}
+    if note:
+        out["note"] = note
+    if roles:
+        writer_cfg, checker_cfg, reader_cfg = roles.get("writer") or {}, roles.get("checker") or {}, roles.get("reader") or {}
+        writer = _sequence(statuses, rank, prefer=writer_cfg.get("prefer") or ())
+        max_tier = int(checker_cfg.get("max_tier", 0))
+        checker = _sequence(statuses, rank, exclude=checker_cfg.get("exclude") or (), max_tier=max_tier) or _sequence(statuses, rank, exclude=checker_cfg.get("exclude") or (), max_tier=1) or writer
+        reader = _by_allowance(_sequence(statuses, rank, exclude=reader_cfg.get("exclude") or ()), providers, rank) or writer
+        out["roles"] = {"chat": [_brief(r) for r in seq[:limit]], "writer": [_brief(r) for r in writer[:limit]], "checker": [_brief(r) for r in checker[:limit]],
+                        "reader": [_brief(r) for r in reader[:limit + 4]], "reader_spread": int(reader_cfg.get("spread") or 2),
+                        "long_exclude": list(writer_cfg.get("long_exclude") or [])}
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -1440,7 +1493,77 @@ def stale_plan(providers, previous, now=None, boot=None):
     return None
 
 
-def run_probe(only=None, previous=None, now=None, explore=False):
+REAL_VERSION = 1                 # bump when the real-size request changes: every model is tested again
+REAL_TTL = 24 * 3600             # a real-size result is used for a day
+REAL_PER_PASS = 3                # models per provider tested per pass (the best ones first)
+REAL_DAILY = 6                   # real-size requests per provider per UTC day (about 6,000 tokens each), counted as real:<provider>
+REAL_FIELDS = ("realTested", "realOk", "realMs", "realAt", "realVersion", "realError")
+
+
+def load_roles():
+    """providers.json "roles": the owner's per-role preferences (chat / writer / checker / reader). {} when the file has none."""
+    path = os.environ.get("PIXIN_PROVIDERS_FILE") or os.path.join(HERE, "providers.json")
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            roles = json.load(fh).get("roles")
+        return roles if isinstance(roles, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def merge_real(statuses, prev_by_name):
+    """A result that was made fresh this pass keeps the real-size result of the same model from the earlier pass (it is repeated daily)."""
+    for st in statuses:
+        old = {r["model"]: r for r in (prev_by_name.get(st["name"]) or {}).get("results", []) if isinstance(r, dict)}
+        for r in st.get("results", []):
+            o = old.get(r["model"])
+            if o and o.get("realAt") and not r.get("realAt"):
+                for f in REAL_FIELDS:
+                    if f in o:
+                        r[f] = o[f]
+
+
+def real_stage(providers, statuses, now=None, runner=None, ledger=True, log=print):
+    """Test the best usable models of each provider with the REAL-SIZE request (real_test.py), at most REAL_PER_PASS per provider per pass and REAL_DAILY per day. A 429 or a key
+    problem says nothing about the model, so it is not recorded. Never raises. -> how many requests were made."""
+    now = now or time.time()
+    import real_test
+    runner = runner or real_test.run
+    by_name = {p["name"]: p for p in providers}
+    made = [0]
+
+    def one(st):
+        p = by_name.get(st["name"])
+        if not p or key_info(p)["state"] != "ok":
+            return
+        key = provider_key(p)
+        todo = [r for r in sorted(st.get("results", []), key=lambda r: (r.get("tier") if r.get("tier") is not None else 9, -r.get("hardScore", 0)))
+                if r.get("tier") in (0, 1, 2) and not r.get("toolInvented")
+                and (not r.get("realAt") or r.get("realVersion") != REAL_VERSION or now - r["realAt"] > REAL_TTL)][:env_int("PIXIN_REAL_TESTS_PER_PROVIDER", REAL_PER_PASS)]
+        for r in todo:
+            ledger_name = "real:" + p["name"]
+            if ledger and ledger_used(ledger_name, now) >= env_int("PIXIN_REAL_DAILY_CALLS", REAL_DAILY):
+                log("[pixin-probe] real-size test: %s has used its %d requests for today" % (p["name"], env_int("PIXIN_REAL_DAILY_CALLS", REAL_DAILY)))
+                return
+            if ledger:
+                ledger_add(ledger_name, now)
+            res = runner(p, key, r["model"])
+            made[0] += 1
+            if res.get("error") in ("http-429", "http-auth", "http-blocked", "unsendable", "network"):
+                log("[pixin-probe] real-size test of %s/%s says nothing (%s); not recorded" % (p["name"], r["model"], res["error"]))
+                if res.get("error") == "http-429":
+                    return
+                continue
+            r.update(realTested=True, realOk=bool(res["ok"]), realMs=int(res.get("ms") or 0), realAt=int(now), realVersion=REAL_VERSION, realError=res.get("error"))
+            r["tier"] = tier_of(r)
+            log("[pixin-probe] real-size test %s/%s: %s in %.1f s%s" % (p["name"], r["model"], "answered" if res["ok"] else "FAILED", (res.get("ms") or 0) / 1000.0,
+                                                                          (" (" + str(res.get("error")) + ")") if res.get("error") else ""))
+    with ThreadPoolExecutor(max_workers=max(1, len(statuses))) as ex:
+        list(ex.map(lambda st: one(st), statuses))
+    return made[0]
+
+
+def run_probe(only=None, previous=None, now=None, explore=False, real=True):
     now = now or time.time()
     providers = load_providers()
     if previous is None:
@@ -1465,15 +1588,21 @@ def run_probe(only=None, previous=None, now=None, explore=False):
             statuses.append(by_name[p["name"]])
         elif p["name"] in prev_by_name:
             statuses.append(prev_by_name[p["name"]])
+    merge_real(statuses, prev_by_name)
     for st in statuses:
         for r in st.get("results", []):
             r["tier"] = tier_of(r)
+    if real and os.environ.get("PIXIN_REAL_TEST", "on").strip().lower() not in ("off", "0", "no"):
+        try:
+            real_stage(providers, statuses, now)
+        except Exception as err:                                           # the real-size test must never break the probe
+            print("[pixin-probe] real-size test failed: %s %s" % (type(err).__name__, str(err)[:100]), flush=True)
     return {
         "probe_version": PROBE_VERSION,
         "probed_at": int(now) if only is None else int((previous or {}).get("probed_at", now)),
         "configured": sorted(p["name"] for p in providers if key_info(p)["state"] != "missing"),
         "providers": statuses,
-        "selection": choose(statuses, priority=provider_priority(providers)),
+        "selection": choose(statuses, priority=provider_priority(providers), roles=load_roles(), providers=providers),
     }
 
 

@@ -71,7 +71,7 @@ def ai_check(text, facts, writer_provider, limit=None, audience="advanced"):
               "numbers from the game data, or what is new or changed: the audience is mid to advanced players.\n\nFACTS:\n%s\n\nDRAFT:\n%s" % (facts[:(limit or CHECK_FACTS)], text))
     if audience != "advanced":                                                    # the owner's own content, news, anything she asked for: it is never "too basic"
         prompt = prompt.replace(' basic is true (and ok is false) if the draft is beginner material every player already knows (where to get Clayum, starter resources, first-day tasks, basic controls) instead of strategy, efficiency, hidden mechanics, numbers from the game data, or what is new or changed: the audience is mid to advanced players.', ' basic is always false (any level of player is fine).')
-    res = llm.complete(rules.rules_for(audience), prompt, avoid=writer_provider, max_tokens=500, temperature=0.0, strict=True)
+    res = llm.complete(rules.rules_for(audience), prompt, avoid=writer_provider, max_tokens=500, temperature=0.0, strict=True, role="checker")
     out = parse_check(res["text"])
     out["checker"] = "%s/%s" % (res["provider"], res["model"])
     out["same_provider"] = False

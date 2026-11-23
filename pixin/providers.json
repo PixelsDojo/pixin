@@ -12,7 +12,8 @@
       "keyPrefix": "nvapi-",
       "priority": 1,
       "signup": "https://build.nvidia.com (sign in, open a model, 'Get API Key')",
-      "freeLimits": "about 40 requests/minute, 1,000 inference credits on a free developer account (forum reports; NVIDIA publishes no firm free-tier page)"
+      "freeLimits": "about 40 requests/minute, 1,000 inference credits on a free developer account (forum reports; NVIDIA publishes no firm free-tier page)",
+      "allowance": 600000
     },
     {
       "name": "mistral",
@@ -25,7 +26,8 @@
       },
       "priority": 2,
       "signup": "https://console.mistral.ai/api-keys (create a workspace on the free 'Experiment' plan; it asks for a phone number and agreement to let Mistral train on your data)",
-      "freeLimits": "1 request/second, 500,000 tokens/minute, about 1 billion tokens/month on the free Experiment plan"
+      "freeLimits": "1 request/second, 500,000 tokens/minute, about 1 billion tokens/month on the free Experiment plan",
+      "allowance": 33000000
     },
     {
       "name": "gemini",
@@ -52,7 +54,8 @@
         "flash-lite",
         "flash"
       ],
-      "maxCandidates": 4
+      "maxCandidates": 4,
+      "allowance": 1500000
     },
     {
       "name": "cerebras",
@@ -65,7 +68,8 @@
       },
       "priority": 4,
       "signup": "https://cloud.cerebras.ai (API Keys). NOTE: the permanent free tier appears to have been replaced by a one-time trial credit",
-      "freeLimits": "trial: 5 requests/minute, 30,000-60,000 tokens/minute per model, 1,000,000 tokens/day (older free tier: 30 requests/minute, 1,000,000 tokens/day)"
+      "freeLimits": "trial: 5 requests/minute, 30,000-60,000 tokens/minute per model, 1,000,000 tokens/day (older free tier: 30 requests/minute, 1,000,000 tokens/day)",
+      "allowance": 1000000
     },
     {
       "name": "cloudflare",
@@ -85,7 +89,8 @@
       "signup": "https://dash.cloudflare.com (AI > Workers AI > 'Use REST API': create an API token from the 'Workers AI' template, and copy the Account ID)",
       "freeLimits": "10,000 neurons/day on the free plan, shared by all models (resets 00:00 UTC); no card needed",
       "smallFirst": true,
-      "maxRefusals": 2
+      "maxRefusals": 2,
+      "allowance": 150000
     },
     {
       "name": "openrouter",
@@ -99,7 +104,8 @@
       "keyPrefix": "sk-or-",
       "priority": 6,
       "signup": "https://openrouter.ai/settings/keys",
-      "freeLimits": "20 requests/minute on ':free' models; 50 requests/day (1,000/day once you have bought $10 of credit at any time)"
+      "freeLimits": "20 requests/minute on ':free' models; 50 requests/day (1,000/day once you have bought $10 of credit at any time)",
+      "allowance": 100000
     },
     {
       "name": "groq",
@@ -113,7 +119,38 @@
       "keyPrefix": "gsk_",
       "priority": 7,
       "signup": "https://console.groq.com/keys",
-      "freeLimits": "per model, e.g. 30 requests/minute, 1,000 requests/day, 8,000 tokens/minute, 200,000 tokens/day (older sources: 14,400 requests/day)"
+      "freeLimits": "per model, e.g. 30 requests/minute, 1,000 requests/day, 8,000 tokens/minute, 200,000 tokens/day (older sources: 14,400 requests/day)",
+      "allowance": 500000
     }
-  ]
+  ],
+  "_roles_readme": "Which model does which job (probe_models.choose). chat = what Hermes answers you with: the preferred providers' strongest model first (NVIDIA, then Gemini), then the best others that pass the small canaries AND the real-size request (about 5,900 tokens with the nine tools); models whose id matches an 'exclude' regex (the Llama family) are never in the chat chain unless nothing else is usable. writer = night posts, strongest first (Llama may stay for short jobs: 'long_exclude' drops it for long prompts). checker = the second reader: strong models only, never the writer's provider. reader = the AMA transcript parts, alternating between the 'spread' providers with the biggest free allowance. 'allowance' on a provider is an ESTIMATE of free tokens per day (from the published free limits in freeLimits) used only to rank the readers: edit it here if a provider's free plan changes.",
+  "roles": {
+    "chat": {
+      "prefer": [
+        "nvidia",
+        "gemini"
+      ],
+      "exclude": [
+        "llama"
+      ]
+    },
+    "writer": {
+      "prefer": [],
+      "long_exclude": [
+        "llama"
+      ]
+    },
+    "checker": {
+      "max_tier": 0,
+      "exclude": [
+        "llama"
+      ]
+    },
+    "reader": {
+      "spread": 2,
+      "exclude": [
+        "llama"
+      ]
+    }
+  }
 }

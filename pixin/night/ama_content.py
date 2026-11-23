@@ -187,7 +187,7 @@ def gather_notes(transcript, title, log=print, cache=None):
             log("ama_content: part %d of %d: notes from an earlier run reused" % (i, len(parts)))
         else:
             try:
-                res = llm.complete(NOTES_SYSTEM, notes_prompt(part, i, len(parts), title), max_tokens=900, temperature=0.1, log=log)
+                res = llm.complete(NOTES_SYSTEM, notes_prompt(part, i, len(parts), title), max_tokens=900, temperature=0.1, log=log, role="reader", spread=i - 1)
             except llm.LLMUnavailable as err:
                 failed += 1
                 log("ama_content: part %d of %d could not be read by any model (%s)" % (i, len(parts), str(err)[:100]))

@@ -13,6 +13,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import chain_roles  # noqa: E402
 import probe_models as pm  # noqa: E402
 
 P = "[pixin-chain] "
@@ -96,6 +97,7 @@ def lines(models, providers, now=None, ledger=None, budgets=None):
             out.append(P + "      " + describe_model(r))
         if len(results) > 4:
             out.append(P + "      ... and %d more tested models" % (len(results) - 4))
+    out += role_lines(sel, by_name, now)
     out.append(P + xflux_line())
     for st in by_name.values():                          # models of providers that ARE in the chain but were not chosen
         if st["name"] in in_chain:
@@ -104,6 +106,31 @@ def lines(models, providers, now=None, ledger=None, budgets=None):
             for r in bad[:3]:
                 tag = "in the chain only as a last resort" if (st["name"], r.get("model")) in chosen else "not in the chain"
                 out.append(P + "      (%s, %s) %s" % (st["name"], tag, describe_model(r)))
+    return out
+
+
+def role_lines(sel, by_name, now):
+    """The chains by job (chat / writer / checker / reader), the real-size test results, and the models that did not answer in the chat and are moved to the end for a while."""
+    out = []
+    roles = (sel or {}).get("roles") or {}
+    for role, label in (("chat", "CHAT (what you talk to; the Llama family is left out)"), ("writer", "WRITER (night posts)"), ("checker", "CHECKER (second reader: strong models, never the writer's provider)"),
+                        ("reader", "AMA READER (transcript parts, alternating between the %d providers with the biggest free allowance)" % int(roles.get("reader_spread") or 2))):
+        lst = roles.get(role) or []
+        if lst:
+            out.append(P + "%s: %s" % (label, " > ".join("%s/%s" % (e["provider"], e["model"]) for e in lst[:6])))
+    tested = []
+    for st in by_name.values():
+        for r in st.get("results", []):
+            if r.get("realTested"):
+                tested.append("%s/%s %s %.1f s%s" % (st["name"], r["model"], "answered" if r.get("realOk") else "FAILED", (r.get("realMs") or 0) / 1000.0,
+                                                    (" (%s)" % r["realError"]) if r.get("realError") else ""))
+    if tested:
+        out.append(P + "real-size request (about 5,900 tokens with the nine tools, the chat's own limit of %d s): %s" % (chain_roles.chat_stale_seconds(), "; ".join(tested[:10])))
+    else:
+        out.append(P + "real-size request: not tested yet (the probe runs it for the best models of each provider, a few a day)")
+    marks = chain_roles.read_marks(now)
+    if marks:
+        out.append(P + "moved to the END of the chat chain because they did not answer in the chat: " + ", ".join("%s (until %s)" % (k.replace("|", "/"), pm.utc(v)) for k, v in sorted(marks.items())))
     return out
 
 

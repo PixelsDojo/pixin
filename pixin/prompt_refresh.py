@@ -23,10 +23,11 @@ def fingerprint():
     """Hash of everything that decides what the model is given: the SOUL.md Hermes reads, the tool definitions, the plugin."""
     h = hashlib.sha256()
     paths = [os.path.join(HERMES_HOME, "SOUL.md"), os.path.join(PIXIN_DIR, "pixin_mcp.py"), os.path.join(PIXIN_DIR, "status.py")]
-    plug = os.path.join(HERMES_HOME, "plugins", "pixin-clock")
-    for root, dirs, files in sorted(os.walk(plug)):
-        dirs[:] = sorted(x for x in dirs if x != "__pycache__")
-        paths += [os.path.join(root, f) for f in sorted(files) if not f.endswith(".pyc")]
+    plugins = os.path.join(HERMES_HOME, "plugins")
+    for plug in sorted(os.path.join(plugins, d) for d in (os.listdir(plugins) if os.path.isdir(plugins) else []) if d.startswith("pixin-")):
+        for root, dirs, files in sorted(os.walk(plug)):
+            dirs[:] = sorted(x for x in dirs if x != "__pycache__")
+            paths += [os.path.join(root, f) for f in sorted(files) if not f.endswith(".pyc")]
     for p in paths:
         h.update(p.replace(HERMES_HOME, "~").encode())
         try:

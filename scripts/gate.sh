@@ -128,10 +128,11 @@ cat > "$WORK/providers.json" <<EOF
  {"name":"fakea","kind":"openai","baseUrl":"http://127.0.0.1:8101/v1","keyEnv":"FAKEA_KEY","agent":{"provider":"fakea","custom":true}},
  {"name":"fakeb","kind":"openai","baseUrl":"http://127.0.0.1:8102/v1","keyEnv":"FAKEB_KEY","agent":{"provider":"fakeb","custom":true}},
  {"name":"fakec","kind":"openai","baseUrl":"http://127.0.0.1:8103/v1","keyEnv":"FAKEC_KEY","agent":{"provider":"fakec","custom":true}},
- {"name":"fakeq","kind":"openai","baseUrl":"http://127.0.0.1:8104/v1","keyEnv":"FAKEQ_KEY","agent":{"provider":"fakeq","custom":true}}]}
+ {"name":"fakeq","kind":"openai","baseUrl":"http://127.0.0.1:8104/v1","keyEnv":"FAKEQ_KEY","agent":{"provider":"fakeq","custom":true}}],
+ "roles":{"chat":{"prefer":[],"exclude":["c-0.9"]},"writer":{"prefer":[],"long_exclude":["c-0.9"]},"checker":{"max_tier":0,"exclude":["c-0.9"]},"reader":{"spread":2,"exclude":["c-0.9"]}}}
 EOF
 : > "$WORK/calls.jsonl"
-start_fake openrouter 8100 FAKE_BADTOOL_FLAG="$WORK/flag-badtool" FAKE_429_FLAG="$WORK/flag-openrouter" FAKE_KEY=gate-or-key-0123456789abcdef FAKE_OPENROUTER=1 FAKE_MODELS="or/model-a:free,or/model-b:free,or/paid-large"
+start_fake openrouter 8100 FAKE_BADTOOL_FLAG="$WORK/flag-badtool" FAKE_HANG_FLAG="$WORK/flag-hang" FAKE_429_FLAG="$WORK/flag-openrouter" FAKE_KEY=gate-or-key-0123456789abcdef FAKE_OPENROUTER=1 FAKE_MODELS="or/model-a:free,or/model-b:free,or/paid-large"
 start_fake fakea 8101 FAKE_KEY=gate-a-key-0123456789abcdef FAKE_MODELS="a-2.0-70b,a-1.0-8b" FAKE_429_MODELS=a-2.0-70b FAKE_DELAY=0.4
 start_fake fakeb 8102 FAKE_KEY=gate-b-key-0123456789abcdef FAKE_MODELS="b-1.0-8b" FAKE_DELAY=9
 start_fake fakec 8103 FAKE_KEY=c-key FAKE_MODELS="c-1.0-8b,c-0.9-8b" FAKE_DELAY=0.4 FAKE_BLOCK_UA=Python-urllib
@@ -846,6 +847,78 @@ rows = [json.loads(l) for l in open(sys.argv[1])]
 print("yes" if any(r["server"] == "openrouter" and r.get("status") == 200 and "clarify" in r["tools"] for r in rows) else "no")
 PYEND
 )"
+
+echo "== 18b. a model that does not answer: the real-size probe, the time limit, one attempt, demotion for a while (chat too), and the roles"
+docker rm -f "$CTN" >/dev/null 2>&1
+rm -f "$WORK/flag-openrouter" "$WORK/flag-hang"
+: > "$WORK/calls.jsonl"
+start_container "${ALL_KEYS[@]}" "${RO_VARS[@]}" -e PIXIN_CHAT_STALE_SECONDS=4 -e PIXIN_CHAT_DEMOTE_MINUTES=2
+check "(hang test) Pixin becomes healthy" "$(wait_health && echo yes || echo no)"
+read -r PRIM NFB NOTHER _ _ _ <<< "$(cfg_py)"
+check "the primary is the OpenRouter stand-in (got: $PRIM)" "$(yn "$PRIM" openrouter)"
+check "config.yaml gives every model in the chain a time limit (stale_timeout_seconds: 4) and ONE attempt (agent.api_max_retries: 1)" "$(docker exec $CTN cat /opt/data/config.yaml | python3 -c '
+import sys, yaml
+c = yaml.safe_load(sys.stdin) or {}
+prov = c.get("providers") or {}
+names = [(c.get("model") or {}).get("provider")] + [f.get("provider") for f in c.get("fallback_providers") or []]
+print("yes" if (c.get("agent") or {}).get("api_max_retries") == 1 and names and all((prov.get(n) or {}).get("stale_timeout_seconds") == 4 for n in names) else "no")')"
+check "the probe sent the REAL-SIZE request (about 24,000 characters with the nine tools) to the models" "$(python3 - "$WORK/calls.jsonl" <<'PYEND'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+print("yes" if any(r.get("body_chars", 0) > 20000 and len(r.get("tools") or []) == 9 and r.get("system_chars", 0) > 10000 for r in rows) else "no")
+PYEND
+)"
+check "models.json holds the real-size results: the slow stand-in (9 s, limit 4 s) FAILED it and a fast one answered; the chat list leaves out the excluded family (c-0.9) while the writer list is its own" "$(docker exec -i $CTN /opt/hermes/.venv/bin/python - <<'PYEND'
+import json
+m = json.load(open("/opt/data/pixin/models.json"))
+res = [r for st in m["providers"] for r in st.get("results", []) if r.get("realTested")]
+slow = [r for r in res if r["model"].startswith("b-") and r.get("realOk") is False]
+fast = [r for r in res if r.get("realOk") is True]
+roles = (m.get("selection") or {}).get("roles") or {}
+chat = [e["model"] for e in roles.get("chat", [])]
+print("yes" if slow and fast and roles.get("writer") and roles.get("checker") and roles.get("reader") and chat and not any("c-0.9" in x for x in chat) else "no")
+PYEND
+)"
+login "$WORK/jar18" $PASS_WEB >/dev/null
+SID=$(curl -s -b "$WORK/jar18" -X POST -H 'Content-Type: application/json' -d '{}' $B/api/session/new | python3 -c 'import json,sys;print(json.load(sys.stdin)["session"]["session_id"])')
+R=$(ask18 "Hello, baseline before the hang")
+check "baseline: the primary answers normally ('$R')" "$(yn "$R" "Hello from the fake model.")"
+: > "$WORK/calls.jsonl"
+touch "$WORK/flag-hang"                  # from now on the primary accepts a chat request and does not answer for 25 s
+T0=$(date +%s)
+R=$(ask18 "Answer please, the first model hangs")
+T1=$(date +%s)
+check "the reply was NOT lost and did not wait for the hanging model: answered ('$R') in $((T1 - T0)) s (limit 60 s; the model limit is 4 s)" "$([ "$R" = "Hello from the fake model." ] && [ $((T1 - T0)) -le 60 ] && echo yes || echo no)"
+check "the hanging primary was asked and ANOTHER provider answered" "$(python3 - "$WORK/calls.jsonl" <<'PYEND'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+asked = any(r["server"] == "openrouter" and "clarify" in r["tools"] for r in rows)
+other = any(r["server"] != "openrouter" and r.get("status") == 200 and "clarify" in r["tools"] for r in rows)
+print("yes" if asked and other else "no")
+PYEND
+)"
+for i in $(seq 1 40); do docker exec $CTN cat /opt/data/pixin/chat-slow.json 2>/dev/null | grep -q 'openrouter|' && break; sleep 2; done
+check "the pixin-chain plugin noted the model that did not answer (chat-slow.json names the OpenRouter stand-in, for 2 minutes)" "$(docker exec $CTN cat /opt/data/pixin/chat-slow.json 2>/dev/null | grep -q 'openrouter|' && echo yes || echo no)"
+for i in $(seq 1 45); do read -r PRIM _ _ _ _ _ <<< "$(cfg_py)"; [ "$PRIM" != openrouter ] && break; sleep 3; done
+LASTFB=$(docker exec $CTN cat /opt/data/config.yaml | python3 -c 'import sys, yaml; c = yaml.safe_load(sys.stdin) or {}; print((c.get("fallback_providers") or [{}])[-1].get("provider"))')
+check "within a minute the config moved the hanging model to the END of the chain (primary now: $PRIM, last fallback: $LASTFB)" "$([ "$PRIM" != openrouter ] && [ "$LASTFB" = openrouter ] && echo yes || echo no)"
+: > "$WORK/calls.jsonl"
+T0=$(date +%s)
+R=$(ask18 "A second question while the model is demoted")
+T1=$(date +%s)
+check "the next message goes straight to a working model: answered ('$R') in $((T1 - T0)) s with no new request to the hanging one" "$(python3 - "$WORK/calls.jsonl" "$((T1 - T0))" <<'PYEND'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+hung = [r for r in rows if r["server"] == "openrouter" and "clarify" in r["tools"]]
+done = [r for r in rows if r["server"] != "openrouter" and r.get("status") == 200 and "clarify" in r["tools"]]
+print("yes" if not hung and done and int(sys.argv[2]) <= 20 else "no")
+PYEND
+)"
+rm -f "$WORK/flag-hang"
+for i in $(seq 1 90); do read -r PRIM _ _ _ _ _ <<< "$(cfg_py)"; [ "$PRIM" = openrouter ] && break; sleep 3; done
+check "after the 2 minutes the mark has run out and the model is back at the TOP of the chain (primary: $PRIM)" "$(yn "$PRIM" openrouter)"
+
+[ -n "${GATE_STOP_AFTER_18B:-}" ] && { echo "(GATE_STOP_AFTER_18B: stopped after 18b)"; exit 1; }
 
 echo "== 19. HTTP 400 'tool call validation failed' (a model that invents tool names): the reply is not lost, and the primary is not stopped"
 : > "$WORK/calls.jsonl"

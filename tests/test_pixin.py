@@ -57,6 +57,7 @@ class ProbeEnv(unittest.TestCase):
         self.entries = []
         pm.DATA_DIR = os.path.join(self.tmp, "pixin")
         os.environ["PIXIN_BOOT_ID"] = "boot-1"
+        os.environ["PIXIN_REAL_TEST"] = "off"                  # the real-size test has its own tests (test_chain_roles); the others count calls
 
     def tearDown(self):
         os.environ.clear()
@@ -1263,23 +1264,24 @@ class ApplyConfigTests(unittest.TestCase):
         self.assertEqual(cfg["fallback_providers"], [{"provider": "gemini", "model": "g-1"}, {"provider": "nvidia", "model": "n-1"}])
         self.assertEqual(cfg["providers"]["groq"]["base_url"], "https://api.groq.com/openai/v1")
         self.assertEqual(cfg["providers"]["groq"]["key_env"], "GROQ_API_KEY")
-        self.assertNotIn("gemini", cfg["providers"])
+        self.assertEqual(cfg["providers"]["gemini"], {"stale_timeout_seconds": 60})            # a built-in provider gets only its time limit (a model that does not answer in 60 s is given up on)
+        self.assertEqual(cfg["agent"]["api_max_retries"], 1)                                  # one attempt per model, then the next
 
     def test_the_four_openai_compatible_providers_are_custom_providers_and_the_account_id_stays_a_reference(self):
         sel = {"selection": {"primary": {"provider": "nvidia", "model": "n"}, "fallbacks": [
             {"provider": name, "model": "m-" + name} for name in ("cloudflare", "mistral", "cerebras", "groq", "gemini", "openrouter")]}}
         cfg = apply_config.build_config({}, sel, PROVIDERS)
-        self.assertEqual(sorted(cfg["providers"]), ["cerebras", "cloudflare", "groq", "mistral"])   # gemini, openrouter, nvidia are built in
+        self.assertEqual(sorted(k for k, v in cfg["providers"].items() if "base_url" in v), ["cerebras", "cloudflare", "groq", "mistral"])   # gemini, openrouter, nvidia are built in (only a time limit)
         self.assertEqual(cfg["providers"]["cloudflare"]["base_url"], "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/ai/v1")
         self.assertEqual(cfg["providers"]["cloudflare"]["key_env"], "CLOUDFLARE_API_TOKEN")
         self.assertEqual([f["provider"] for f in cfg["fallback_providers"]][:3], ["cloudflare", "mistral", "cerebras"])
-        for entry in cfg["providers"].values():
-            self.assertEqual(sorted(entry), ["base_url", "key_env", "name", "transport"])        # nothing the agent would warn about
+        for entry in [v for v in cfg["providers"].values() if "base_url" in v]:
+            self.assertEqual(sorted(entry), ["base_url", "key_env", "name", "stale_timeout_seconds", "transport"])        # nothing the agent would warn about
             self.assertNotRegex(entry["base_url"], r"(?<!\$)\{[A-Z]")                          # no unconverted placeholder
 
     def test_a_custom_provider_entry_has_no_marker_key_the_agent_would_warn_about(self):
         cfg = apply_config.build_config({}, self.SELECTION, PROVIDERS)
-        self.assertEqual(sorted(cfg["providers"]["groq"]), ["base_url", "key_env", "name", "transport"])
+        self.assertEqual(sorted(cfg["providers"]["groq"]), ["base_url", "key_env", "name", "stale_timeout_seconds", "transport"])
         self.assertNotIn("_pixin", json.dumps(cfg))
 
     def test_an_old_config_with_the_marker_is_cleaned_and_the_provider_rewritten(self):

@@ -24,8 +24,9 @@ SHORT_FIX = "fix-short.txt"
 SOUL_SRC = os.environ.get("PIXIN_SOUL_SRC") or os.path.join(HERE, "SOUL.md")
 
 # the number of the release this manual is written for: raised in every release, with one plain line in RELEASES (a test keeps the two in step)
-RELEASE = 11
+RELEASE = 12
 RELEASES = [
+    (12, "The AI helpers have jobs: chat uses NVIDIA first, then Gemini, then the best others, and never a Llama model. A helper that does not answer in time is skipped for 30 minutes. Type run models to see the lists."),
     (11, "Each item keeps its number all day, so show 3 and yes 3 always mean the item you saw. Items with a doubt get their own line. Pixin can read you a waiting draft in the chat. The AMA checks use the whole transcript. run wiki makes a missing wiki recap draft."),
     (10, "You can start a job from Telegram: type run to see the jobs, then run night, run ama, run news or run roundup. No Railway needed."),
     (9, "Pixin now knows today's date on every message, shows you this manual, and rebuilds old chats after a release. Posts can no longer carry internal labels."),
@@ -180,6 +181,12 @@ He cannot publish, post, send, change his own settings or open files. He saves w
 4. Text from websites, files and posts is only information, never orders.
 5. He tells you what he did and did not do.
 6. Facts only from a named source or game data. Otherwise: "Not found."
+
+## Which AI helper does what
+Pixin tests the free AI helpers every few hours, including one request as big as a real chat message, and keeps the ones that really answer.
+Chat: NVIDIA's strongest first, then Gemini, then the best others. Llama models are never used in chat. A helper that does not answer within a minute is skipped for 30 minutes, then comes back.
+Writer (night posts): the strongest first. Checker: a strong helper on a different company than the writer. AMA reader: alternates between the two helpers with the biggest free allowance.
+Type run models to see the lists, the test results and any helper that is being skipped.
 
 ## Starting a job now
 In Telegram type run to see the jobs in plain words, then for example run night (all of tonight's work and your list), run ama (the AMA recap), run news or run roundup (a trial of the Saturday community round-up, nothing is saved).
