@@ -1079,9 +1079,10 @@ rows = re.findall(r"(?m)^(\d+)\. [^\n]*? - ([^\n]{12,}?)(?:…)?$", t[-1]) if t 
 print(" ".join("%s" % n for n, _ in rows[:3]))' > "$WORK/list_numbers.txt"
 for N in $(cat "$WORK/list_numbers.txt"); do curl -s -X POST -d "chat=4242&text=show $N" $TGB/_inject >/dev/null; done
 sleep 12
-check "every number in the last list (sent again by 'run night') opens exactly that item with 'show N' (the text in the list line is the text that opens)" "$(curl -s $TGB/_state | python3 - "$WORK/list_numbers.txt" <<'EOF'
+curl -s $TGB/_state > "$WORK/tg_state.json"
+check "every number in the last list (sent again by 'run night') opens exactly that item with 'show N' (the text in the list line is the text that opens)" "$(python3 - "$WORK/list_numbers.txt" "$WORK/tg_state.json" <<'EOF'
 import json, re, sys
-st = json.load(sys.stdin)
+st = json.load(open(sys.argv[2]))
 nums = open(sys.argv[1]).read().split()
 msgs = [m["text"] for m in st["sent"]]
 lists = [t for t in msgs if t.startswith("Hi Lizzy, it is") and "Type help for all commands." in t and "things for you" in t]
@@ -1129,7 +1130,14 @@ docker rm -f "$CTN" >/dev/null 2>&1
 start_container "${ALL_KEYS[@]}" "${RO_VARS[@]}" "${NIGHT_ENV[@]/PIXIN_RUN_ONCE=night_now/PIXIN_RUN_ONCE=ama_content}"
 wait_health >/dev/null
 check "(PIXIN_RUN_ONCE=ama_content) the job ran and ended ('RESULT: ama_content PASSED')" "$(wait_log 'RESULT: ama_content PASSED' 300)"
-curl -s -X POST -d "chat=4242&text=show 1 2 3 4 5 6" $TGB/_inject >/dev/null
+AMA_N=$(curl -s $TGB/_state | python3 -c '
+import json, re, sys
+for m in json.load(sys.stdin)["sent"]:
+    r = re.search(r"(?m)^(\d+)\. Wiki article and share posts - AMA recap", m["text"])
+    if r:
+        print(r.group(1))
+' | tail -1)
+curl -s -X POST -d "chat=4242&text=show ${AMA_N:-1}" $TGB/_inject >/dev/null
 for i in $(seq 1 30); do curl -s $TGB/_state | grep -q 'saves the wiki recap DRAFT' && break; sleep 2; done
 AMAL=$(curl -s $TGB/_state | python3 -c '
 import json, sys
