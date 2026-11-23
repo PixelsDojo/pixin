@@ -851,9 +851,11 @@ PYEND
 echo "== 18b. a model that does not answer: the real-size probe, the time limit, one attempt, demotion for a while (chat too), and the roles"
 docker rm -f "$CTN" >/dev/null 2>&1
 rm -f "$WORK/flag-openrouter" "$WORK/flag-hang"
+docker volume rm -f "$VOL" >/dev/null 2>&1                  # a FRESH volume: results of earlier sections (made with the 60 s limit) must not be reused
 : > "$WORK/calls.jsonl"
 start_container "${ALL_KEYS[@]}" "${RO_VARS[@]}" -e PIXIN_CHAT_STALE_SECONDS=4 -e PIXIN_CHAT_DEMOTE_MINUTES=2
 check "(hang test) Pixin becomes healthy" "$(wait_health && echo yes || echo no)"
+for i in $(seq 1 100); do docker exec $CTN grep -q '"realTested": true' /opt/data/pixin/models.json 2>/dev/null && docker exec $CTN grep -q '"selection": {' /opt/data/pixin/models.json 2>/dev/null && break; sleep 3; done
 read -r PRIM NFB NOTHER _ _ _ <<< "$(cfg_py)"
 check "the primary is the OpenRouter stand-in (got: $PRIM)" "$(yn "$PRIM" openrouter)"
 check "config.yaml gives every model in the chain a time limit (stale_timeout_seconds: 4) and ONE attempt (agent.api_max_retries: 1)" "$(docker exec $CTN cat /opt/data/config.yaml | python3 -c '
@@ -866,7 +868,7 @@ echo "  INFO  probe log: $(docker logs $CTN 2>&1 | grep -E 'pixin-probe\] (real-
 echo "  INFO  models.json real-size fields: $(docker exec -i $CTN /opt/hermes/.venv/bin/python - <<'PYEND' 2>&1 | tail -3
 import json
 m = json.load(open("/opt/data/pixin/models.json"))
-print(m.get("probe_version"), [(r["model"], r.get("tier"), r.get("realTested"), r.get("realOk")) for st in m["providers"] for r in st.get("results", [])][:12])
+print(m.get("probe_version"), [(r["model"], r.get("tier"), r.get("realTested"), r.get("realOk"), r.get("realMs"), r.get("realError")) for st in m["providers"] for r in st.get("results", [])][:12])
 PYEND
 )"
 check "the probe sent the REAL-SIZE request (about 24,000 characters with the nine tools) to the models" "$(python3 - "$WORK/calls.jsonl" <<'PYEND'
