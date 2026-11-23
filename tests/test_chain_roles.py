@@ -294,7 +294,7 @@ class HermesConfig(unittest.TestCase):
     def test_each_model_gets_a_time_limit_and_one_attempt_so_a_hang_fails_over(self):
         cfg = apply_config.build_config({"agent": {"other": 1}}, self.SELECTION, TP.PROVIDERS)
         for name in ("nvidia", "gemini", "cloudflare", "groq"):
-            self.assertEqual(cfg["providers"][name]["stale_timeout_seconds"], 60, name)
+            self.assertEqual(cfg["providers"][name]["stale_timeout_seconds"], 45, name)
         self.assertEqual(cfg["agent"], {"other": 1, "api_max_retries": 1})
         os.environ["PIXIN_CHAT_STALE_SECONDS"] = "30"
         try:

@@ -9,7 +9,7 @@ import os
 import re
 import time
 
-CHAT_STALE_DEFAULT = 60
+CHAT_STALE_DEFAULT = 45
 DEMOTE_MINUTES_DEFAULT = 30
 SLOW_FILE = "chat-slow.json"
 LLAMA = r"llama"

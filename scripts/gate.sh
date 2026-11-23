@@ -920,10 +920,11 @@ for i in $(seq 1 45); do read -r PRIM _ _ _ _ _ <<< "$(cfg_py)"; [ "$PRIM" != op
 LASTFB=$(docker exec $CTN cat /opt/data/config.yaml | python3 -c 'import sys, yaml; c = yaml.safe_load(sys.stdin) or {}; print((c.get("fallback_providers") or [{}])[-1].get("provider"))')
 check "within a minute the config moved the hanging model to the END of the chain (primary now: $PRIM, last fallback: $LASTFB)" "$([ "$PRIM" != openrouter ] && [ "$LASTFB" = openrouter ] && echo yes || echo no)"
 : > "$WORK/calls.jsonl"
+SID=$(curl -s -b "$WORK/jar18" -X POST -H 'Content-Type: application/json' -d '{}' $B/api/session/new | python3 -c 'import json,sys;print(json.load(sys.stdin)["session"]["session_id"])')    # a NEW chat starts on the new first model (an open chat keeps the model it started with)
 T0=$(date +%s)
 R=$(ask18 "A second question while the model is demoted")
 T1=$(date +%s)
-check "the next message goes straight to a working model: answered ('$R') in $((T1 - T0)) s with no new request to the hanging one" "$(python3 - "$WORK/calls.jsonl" "$((T1 - T0))" <<'PYEND'
+check "a new chat goes straight to a working model: answered ('$R') in $((T1 - T0)) s with no new request to the hanging one" "$(python3 - "$WORK/calls.jsonl" "$((T1 - T0))" <<'PYEND'
 import json, sys
 rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
 hung = [r for r in rows if r["server"] == "openrouter" and "clarify" in r["tools"]]

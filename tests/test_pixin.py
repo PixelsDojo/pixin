@@ -1264,7 +1264,7 @@ class ApplyConfigTests(unittest.TestCase):
         self.assertEqual(cfg["fallback_providers"], [{"provider": "gemini", "model": "g-1"}, {"provider": "nvidia", "model": "n-1"}])
         self.assertEqual(cfg["providers"]["groq"]["base_url"], "https://api.groq.com/openai/v1")
         self.assertEqual(cfg["providers"]["groq"]["key_env"], "GROQ_API_KEY")
-        self.assertEqual(cfg["providers"]["gemini"], {"stale_timeout_seconds": 60})            # a built-in provider gets only its time limit (a model that does not answer in 60 s is given up on)
+        self.assertEqual(cfg["providers"]["gemini"], {"stale_timeout_seconds": 45})            # a built-in provider gets only its time limit (a model that does not answer in 60 s is given up on)
         self.assertEqual(cfg["agent"]["api_max_retries"], 1)                                  # one attempt per model, then the next
 
     def test_the_four_openai_compatible_providers_are_custom_providers_and_the_account_id_stays_a_reference(self):

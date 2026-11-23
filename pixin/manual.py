@@ -184,7 +184,7 @@ He cannot publish, post, send, change his own settings or open files. He saves w
 
 ## Which AI helper does what
 Pixin tests the free AI helpers every few hours, including one request as big as a real chat message, and keeps the ones that really answer.
-Chat: NVIDIA's strongest first, then Gemini, then the best others. Llama models are never used in chat. A helper that does not answer within a minute is skipped for 30 minutes, then comes back.
+Chat: NVIDIA's strongest first, then Gemini, then the best others. Llama models are never used in chat. A helper that does not answer within 45 seconds is skipped for 30 minutes, then comes back. A chat you already opened keeps asking the helper it started with (and waits 45 seconds for it each time), so open a NEW chat if the answers are slow.
 Writer (night posts): the strongest first. Checker: a strong helper on a different company than the writer. AMA reader: alternates between the two helpers with the biggest free allowance.
 Type run models to see the lists, the test results and any helper that is being skipped.
 
