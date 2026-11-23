@@ -898,6 +898,14 @@ T0=$(date +%s)
 R=$(ask18 "Answer please, the first model hangs")
 T1=$(date +%s)
 check "the reply was NOT lost and did not wait for the hanging model: answered ('$R') in $((T1 - T0)) s (limit 60 s; the model limit is 4 s)" "$([ "$R" = "Hello from the fake model." ] && [ $((T1 - T0)) -le 60 ] && echo yes || echo no)"
+echo "  INFO  requests during the hang: $(python3 - "$WORK/calls.jsonl" <<'PYEND'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+print([(r["server"], r["model"], r.get("status"), len(r.get("tools") or [])) for r in rows][:12])
+PYEND
+)"
+echo "  INFO  chat-slow.json: $(docker exec $CTN cat /opt/data/pixin/chat-slow.json 2>&1 | head -c 300)"
+echo "  INFO  hermes log: $(docker exec $CTN sh -c 'ls /opt/data/logs 2>/dev/null | head -5; tail -n 400 /opt/data/logs/agent.log /opt/data/logs/errors.log 2>/dev/null | grep -iE "timed out|stale|fallback|api_request_error|pixin-chain|plugin" | tail -8' 2>&1 | cut -c1-220 | tr '\n' '|')"
 check "the hanging primary was asked and ANOTHER provider answered" "$(python3 - "$WORK/calls.jsonl" <<'PYEND'
 import json, sys
 rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
