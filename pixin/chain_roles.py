@@ -22,5 +22,13 @@ def chat_stale_seconds():
     return _int_env("PIXIN_CHAT_STALE_SECONDS", CHAT_STALE_DEFAULT)
 
 
+CHAT_MAX_SECONDS_DEFAULT = 15
+
+
+def chat_max_ms():
+    """A model whose real-size answer took longer than this is not in the CHAT list (PIXIN_CHAT_MAX_SECONDS, default 15)."""
+    return _int_env("PIXIN_CHAT_MAX_SECONDS", CHAT_MAX_SECONDS_DEFAULT) * 1000
+
+
 def excluded(model_id, patterns):
     return any(re.search(p, str(model_id or ""), re.I) for p in (patterns or []))

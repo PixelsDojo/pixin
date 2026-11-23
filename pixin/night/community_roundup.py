@@ -46,17 +46,35 @@ def clean_text(text):
 
 
 def first_sentence(text, limit=EXCERPT_MAX):
+    """The first sentence of a request's text, never cut in the middle of a word: a text longer than the limit is cut at a word end and ends with an ellipsis; a text that has no sentence end and
+    stops in the middle of a word (the hub shortens its excerpts itself: "... specializ") loses that last partial word and ends with an ellipsis."""
     t = clean_text(text)
     m = re.match(r"(.{20,}?[.!?])(\s|$)", t)
     s = m.group(1) if m else t
-    return s[:limit].rstrip()
+    if len(s) > limit:
+        cut = s[:limit]
+        s = (cut[:cut.rfind(" ")] if " " in cut and not s[limit].isspace() else cut).rstrip(" ,;:-") + "\u2026"
+    elif not m and len(s) >= 30 and s[-1].isalnum() and " " in s:
+        s = s[:s.rfind(" ")].rstrip(" ,;:-") + "\u2026"
+    return s
 
 
 # Money / token talk: a request about the PIXEL token, buying or swapping it, prices, staking, yields ... is left out EVERYWHERE (thread, Facebook, page). The bare word PIXEL (singular, the
 # token) counts; "Pixels" (the game) does not. Commerce words like "buying" alone do not (a request to preview decorations before buying is about the game, not about money).
-MONEY_TOPIC = re.compile(r"\$\s*\w+|\bv?pixel\b|\bpixels? (?:token|coin|price|supply|burn|staking|emission|tax|fee)s?\b|\btokenomics\b|\btokens?\b|\bstak(?:e|es|ed|ing)\b|\bswap(?:s|ped|ping)?\b|\bliquidity\b|"
-                         r"\bairdrops?\b|\bprices?\b|\bpric(?:ed|ing)\b|\binvest\w*|\bburn(?:s|ed|ing)?\b|\bwithdraw\w*|\bdeposit\w*|\bcrypto\w*|\bfiat\b|\busd[ct]?\b|\bdollars?\b|\bcash\b|\brevenue\b|"
+_MONEY_WORDS = re.compile(r"\$\s*\w+|\bpixels? (?:token|coin|price|supply|burn|staking|emission|tax|fee)s?\b|\btokenomics\b|\btokens?\b|\bstak(?:e|es|ed|ing)\b|\bswap(?:s|ped|ping)?\b|\bliquidity\b|"
+                         r"\bairdrops?\b|\bprices?\b|\bpric(?:ed|ing)\b|\binvest\w*|\b(?:token|nft|pixel|coin)s?\s+burn\w*|\bburn\w*\s+(?:the |of |some |all |more )?(?:token|nft|pixel|coin)s?\b|\bwithdraw\w*|\bdeposit\w*|\bcrypto\w*|\bfiat\b|\busd[ct]?\b|\bdollars?\b|\bcash\b|\brevenue\b|"
                          r"\bprofit\w*|\bapr\b|\bapy\b|\broi\b|\byields?\b|\bmarket ?cap\b|\bwallets?\b|\bgas fees?\b", re.I)
+_MONEY_TOKEN = re.compile(r"\bvPIXEL\b|\bPIXEL\b")            # the token, in capitals (case-sensitive): "Pixel Waifu" and "an ingame pixel" are the game
+
+
+class _Money:
+    """MONEY_TOPIC.search(text): the words above (any case) or the PIXEL token written in capitals. The words 'pixel' and 'Pixels' alone are the game and never match."""
+    @staticmethod
+    def search(text):
+        return _MONEY_WORDS.search(text or "") or _MONEY_TOKEN.search(text or "")
+
+
+MONEY_TOPIC = _Money()
 # Beginner material never goes into the facts of a post (the audience is mid to advanced players).
 BEGINNER = re.compile(r"\bstarter\b|\bbeginners?\b|\bnew (?:players?|farmers?|users?)\b|\bnewbies?\b|\bfirst[- ](?:day|time|steps?|hour|quests?)\b|\btutorials?\b|\bget(?:ting)? started\b|\bwelcome\b|\bday one\b|\bnoob\b|\bstarting out\b", re.I)
 

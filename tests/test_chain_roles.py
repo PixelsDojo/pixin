@@ -91,9 +91,8 @@ class RealStage(unittest.TestCase):
         self.assertEqual((by["a-hangs-70b"]["tier"], by["a-hangs-70b"]["realOk"], by["a-hangs-70b"]["realError"]), (2, False, "timeout"))
         self.assertEqual((by["a-fine-70b"]["tier"], by["a-fine-70b"]["realOk"], by["a-fine-70b"]["realMs"]), (0, True, 4000))
         sel = pm.choose([st])
-        self.assertEqual(sel["primary"]["model"], "a-fine-70b")                                              # the one that answers leads; the hanging one is only a last resort
-        self.assertEqual(sel["fallbacks"][0]["model"], "a-hangs-70b")
-        self.assertEqual(sel["fallbacks"][0]["tier"], "last-resort")
+        self.assertEqual(sel["primary"]["model"], "a-fine-70b")                                              # the one that answers leads
+        self.assertEqual(sel["fallbacks"], [])                                                               # the one that failed the real request is not in the chat chain at all
 
     def test_a_limit_or_a_key_problem_says_nothing_about_the_model_and_a_result_is_reused_for_a_day(self):
         st = TP.status("a", TP.result("a", "a-1-70b"))
@@ -245,6 +244,97 @@ class Report(unittest.TestCase):
         self.assertIn("AMA READER (transcript parts, alternating between the 2 providers", text)
         self.assertIn("cloudflare/llama-4-scout-17b FAILED 61.0 s (timeout)", text)
         self.assertIn("nvidia/nemotron-3-ultra answered 7.2 s", text)
+
+
+def real(r, ok, ms, error=None):
+    r.update(realTested=True, realOk=ok, realMs=ms, realAt=1, realVersion=1, realError=error)
+    r["tier"] = pm.tier_of(r)
+    return r
+
+
+class FixRelease(unittest.TestCase):
+    """The live check of 23 Nov: nemotron-3-nano-omni (failed the real-size test) was the chat primary; a 44 s model was in chat; the checker had one model."""
+
+    def live(self):
+        nano = real(TP.result("nvidia", "nemotron-3-nano-omni", tier_hard=5), False, 3000, "invents-tool-names")
+        ultra = real(TP.result("nvidia", "nemotron-3-ultra", hard_ms=900), True, 6000)
+        slow = real(TP.result("gemini", "gemini-3.1-flash-lite-preview", kind="gemini"), True, 44200)
+        gflash = real(TP.result("gemini", "gemini-3.5-flash-lite", kind="gemini", tier_hard=5), True, 5000)
+        g120 = real(TP.result("groq", "gpt-oss-120b"), False, 400, "http-4xx")
+        qwen = real(TP.result("groq", "qwen3.8-27b", hard_ms=250), True, 4000)
+        ernie = real(TP.result("openrouter", "ernie-5.5-flash:free", hard_ms=500), True, 9000)
+        return [TP.status("nvidia", nano, ultra), TP.status("gemini", slow, gflash), TP.status("groq", g120, qwen), TP.status("openrouter", ernie)]
+
+    def live_checker(self):
+        """The live case: the only strong checker is groq's qwen; the strong gemini model is too slow (44 s); gemini-3.5-flash-lite is "good" and fast."""
+        nano = real(TP.result("nvidia", "nemotron-3-nano-omni", tier_hard=5), False, 3000, "invents-tool-names")
+        slow = real(TP.result("gemini", "gemini-3.1-flash-lite-preview", kind="gemini"), True, 44200)
+        gflash = real(TP.result("gemini", "gemini-3.5-flash-lite", kind="gemini", tier_hard=5), True, 5000)
+        g120 = real(TP.result("groq", "gpt-oss-120b"), False, 400, "http-4xx")
+        qwen = real(TP.result("groq", "qwen3.8-27b", hard_ms=250), True, 4000)
+        return [TP.status("nvidia", nano), TP.status("gemini", slow, gflash), TP.status("groq", g120, qwen)]
+
+    def chat(self, sel):
+        return [sel["primary"]["model"]] + [f["model"] for f in sel["fallbacks"]]
+
+    def test_a_model_that_failed_the_real_size_test_is_never_in_chat_and_never_primary(self):
+        sel = pm.choose(self.live(), priority=PRIORITY, roles=ROLES, providers=PROVIDERS)
+        chat = self.chat(sel)
+        self.assertEqual(sel["primary"]["model"], "nemotron-3-ultra")                                       # NVIDIA first: the NVIDIA model that PASSED
+        for bad in ("nemotron-3-nano-omni", "gpt-oss-120b"):                                                  # invents tool names / http-4xx
+            self.assertNotIn(bad, chat)
+        for role, lst in sel["roles"].items():
+            if isinstance(lst, list) and lst and isinstance(lst[0], dict):
+                self.assertNotIn(lst[0]["model"], ("nemotron-3-nano-omni", "gpt-oss-120b"), role)           # never primary anywhere
+                self.assertFalse([e for e in lst if e["model"] in ("nemotron-3-nano-omni", "gpt-oss-120b")], role)
+
+    def test_nvidia_first_only_for_an_nvidia_model_that_passed(self):
+        nano = real(TP.result("nvidia", "nemotron-3-nano-omni"), False, 3000, "invents-tool-names")
+        sts = [TP.status("nvidia", nano), TP.status("groq", real(TP.result("groq", "qwen3.8-27b"), True, 4000)), TP.status("gemini", real(TP.result("gemini", "gemini-flash", kind="gemini"), True, 5000))]
+        sel = pm.choose(sts, priority=PRIORITY, roles=ROLES, providers=PROVIDERS)
+        self.assertEqual(sel["primary"]["model"], "gemini-flash")                                           # NVIDIA has nothing that passed: Gemini is next in the owner's order
+        self.assertNotIn("nemotron-3-nano-omni", self.chat(sel))
+
+    def test_models_slower_than_15_seconds_on_the_real_request_are_not_in_chat(self):
+        sel = pm.choose(self.live(), priority=PRIORITY, roles=ROLES, providers=PROVIDERS)
+        self.assertNotIn("gemini-3.1-flash-lite-preview", self.chat(sel))                                    # 44.2 s
+        self.assertIn("gemini-3.5-flash-lite", self.chat(sel))                                               # 5 s
+        self.assertIn("ernie-5.5-flash:free", self.chat(sel))                                                # 9 s is fine
+        os.environ["PIXIN_CHAT_MAX_SECONDS"] = "60"
+        try:
+            self.assertIn("gemini-3.1-flash-lite-preview", self.chat(pm.choose(self.live(), priority=PRIORITY, roles=ROLES, providers=PROVIDERS)))
+        finally:
+            os.environ.pop("PIXIN_CHAT_MAX_SECONDS")
+
+    def test_models_not_tested_yet_come_after_the_tested_ones_and_nothing_is_lost(self):
+        sts = [TP.status("nvidia", TP.result("nvidia", "untested-big")), TP.status("groq", real(TP.result("groq", "qwen3.8-27b"), True, 4000))]
+        chat = self.chat(pm.choose(sts, priority=PRIORITY, roles=ROLES, providers=PROVIDERS))
+        self.assertEqual(chat[0], "qwen3.8-27b")
+        self.assertIn("untested-big", chat)
+
+    def test_when_every_model_failed_chat_still_has_the_least_bad_one_with_a_note(self):
+        sts = [TP.status("nvidia", real(TP.result("nvidia", "only-one"), False, 61000, "timeout"))]
+        sel = pm.choose(sts, priority=PRIORITY, roles=ROLES, providers=PROVIDERS)
+        self.assertEqual(sel["primary"]["model"], "only-one")
+        self.assertIn("failed the real-size test", sel["note"])
+
+    def test_the_checker_has_at_least_two_models_on_two_providers_and_never_the_failed_ones(self):
+        sel = pm.choose(self.live_checker(), priority=PRIORITY, roles=ROLES, providers=PROVIDERS)
+        checker = sel["roles"]["checker"]
+        self.assertGreaterEqual(len(checker), 2)
+        self.assertGreaterEqual(len({e["provider"] for e in checker}), 2)
+        self.assertEqual(checker[0]["tier"], "strong")                                                        # strong ones first, the "good" ones only added to reach two providers
+        self.assertIn("gemini-3.5-flash-lite", [e["model"] for e in checker])
+        self.assertFalse([e for e in checker if e["model"] in ("nemotron-3-nano-omni", "gpt-oss-120b")])
+        # never the writer's provider: at call time the checker is asked on another provider than the writer's, and there is always one
+        for writer_provider in {e["provider"] for e in checker}:
+            self.assertTrue([e for e in checker if e["provider"] != writer_provider], writer_provider)
+
+    def test_a_strong_checker_list_that_already_has_two_providers_is_not_widened(self):
+        sts = [TP.status("nvidia", real(TP.result("nvidia", "n-strong"), True, 5000)), TP.status("groq", real(TP.result("groq", "g-strong"), True, 4000)),
+               TP.status("gemini", real(TP.result("gemini", "g-good", kind="gemini", tier_hard=5), True, 4000))]
+        checker = pm.choose(sts, priority=PRIORITY, roles=ROLES, providers=PROVIDERS)["roles"]["checker"]
+        self.assertEqual(sorted(e["model"] for e in checker), ["g-strong", "n-strong"])
 
 
 if __name__ == "__main__":

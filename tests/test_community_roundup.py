@@ -174,6 +174,32 @@ class SelectionTests(T.Env):
         self.assertEqual([r["title"] for r in sel["progress_page"]], ["More Pet Utility", "Dungeon Discovery"])
         self.assertNotIn("More Pet Utility", [r["title"] for r in sel["top_page"]])
 
+    def test_the_game_word_pixel_is_not_money_talk_only_the_token_is(self):
+        for t in ("Pixel Waifu", "Ability to add ingame pixel to requests pool", "event burning animals", "Pixel art contest for pets", "More pixels on the farm map", "Burning candles as decoration"):
+            self.assertTrue(cr.eligible({"title": t, "upvoteCount": 5, "id": "x"}), t)                   # the live false positives of 23 Nov and their cousins
+            self.assertIsNone(cr.MONEY_TOPIC.search(t), t)
+        for t in ("Let me buy PIXEL with a card", "Cheaper $PIXEL swaps", "vPIXEL rewards for guilds", "Pixels token price chart", "Burn the token on crafting", "NFT burning for rewards", "Burn PIXEL on crafting",
+                  "Add staking rewards for PIXEL holders"):
+            self.assertFalse(cr.eligible({"title": t, "upvoteCount": 5, "id": "x"}), t)
+        self.assertEqual(cr.exclusion({"title": "Pixel Waifu", "upvoteCount": 5}), "")
+        self.assertIn("money / token talk", cr.exclusion({"title": "Cheaper $PIXEL swaps", "upvoteCount": 5}))
+        r = cr.sanitize(rec(40, "A fine request title", 9, excerpt="Add an ingame pixel to the requests pool for everyone. More text here."))
+        self.assertEqual(r["excerpt"], "Add an ingame pixel to the requests pool for everyone.")           # the word pixel does not blank the description any more
+
+    def test_descriptions_are_never_cut_in_the_middle_of_a_word(self):
+        cut_by_the_hub = "Players want a way to build a farm that is specializ"
+        self.assertEqual(cr.first_sentence(cut_by_the_hub), "Players want a way to build a farm that is\u2026")         # the partial word goes, the dots say so
+        self.assertEqual(cr.first_sentence("A short complete sentence about farming layouts. And a second one."), "A short complete sentence about farming layouts.")
+        self.assertEqual(cr.first_sentence("Short."), "Short.")
+        long_text = " ".join(["farming"] * 80) + "."
+        out = cr.first_sentence(long_text, limit=100)
+        self.assertTrue(out.endswith("\u2026"))
+        self.assertLessEqual(len(out), 101)
+        self.assertTrue(all(w == "farming" for w in out[:-1].split()))                                 # whole words only
+        self.assertEqual(cr.first_sentence("x" * 300, limit=100), "x" * 100 + "\u2026")                  # one long word: cut at the limit, with the dots
+        r = cr.sanitize(rec(41, "A fine request title", 9, excerpt="Players want a way to build a farm that is specializ"))
+        self.assertEqual(r["excerpt"], "Players want a way to build a farm that is\u2026")
+
     def test_money_talk_is_left_out_of_every_list_and_the_excerpt_is_blanked(self):
         self.assertFalse(cr.eligible(cr.sanitize(MONEY)))
         for t in ("Add staking rewards for PIXEL holders", "Lower the PIXEL token fee on trades", "Cheaper $PIXEL swaps", "Show the price history of items", "Airdrop for land owners", "Burn PIXEL on crafting"):

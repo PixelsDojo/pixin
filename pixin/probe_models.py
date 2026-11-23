@@ -1212,36 +1212,48 @@ def _brief(r):
     return {"provider": r["provider"], "model": r["model"], "tier": TIER_NAMES[r["tier"]]}
 
 
-def _sequence(statuses, rank, exclude=(), prefer=(), max_tier=None):
-    """The models in the chain order: first the best usable model of each PREFERRED provider (in the order given), then the STRONG models taking turns across providers in priority
-    order, then the fast ones (tier 1, then 2, quickest first), then the ones that invent tool names. `exclude`: regexes on the model id (the Llama family in chat). `max_tier`: only
-    models of this tier or better."""
+def real_failed(r):
+    """It passed the small canaries but did not answer Pixin's REAL request (an error, no answer in time, invented tool names)."""
+    return bool(r.get("realTested")) and r.get("realOk") is False
+
+
+def _sequence(statuses, rank, exclude=(), prefer=(), max_tier=None, allow_failed=False, max_ms=None):
+    """The models in the chain order: first the best usable model of each PREFERRED provider (in the order given; only one that passed: tier strong or good, not failed the real-size test),
+    then the STRONG models taking turns across providers in priority order, then the fast ones (tier 1, then 2, quickest first), then the ones that invent tool names. A model that FAILED the
+    real-size test is left out (allow_failed=True only when nothing else is usable). Models already tested come before models not tested yet. `exclude`: regexes on the model id (the Llama
+    family in chat). `max_tier`: only models of this tier or better. `max_ms`: leave out models whose real-size answer took longer (chat)."""
     strong, fast, invented, best = {}, [], [], {}
     for st in statuses:
         usable = sorted([r for r in st["results"] if r.get("tier") is not None and not chain_roles.excluded(r["model"], exclude)
-                         and (max_tier is None or r["tier"] <= max_tier)], key=sort_key)
+                         and (max_tier is None or r["tier"] <= max_tier) and (allow_failed or not real_failed(r))
+                         and not (max_ms and r.get("realTested") and (r.get("realMs") or 0) > max_ms)],
+                        key=lambda r: (0 if r.get("realOk") else 1,) + tuple(sort_key(r)))
         if not usable:
             continue
-        best[st["name"]] = list(usable)
+        best[st["name"]] = [r for r in usable if r["tier"] <= 1 and not real_failed(r)]
         if [r for r in usable if r["tier"] == 0]:
             strong[st["name"]] = [r for r in usable if r["tier"] == 0]
         fast += [r for r in usable if r["tier"] in (1, 2)]
         invented += [r for r in usable if r["tier"] == 3]
     seq = []
-    for name in prefer:                                                    # the owner's order: NVIDIA's strongest first, then Gemini's best ...
-        if best.get(name):
-            top = best[name][0]
+    any_real = any(r.get("realTested") for st in statuses for r in st["results"])
+    for name in prefer:                                                    # the owner's order: NVIDIA's strongest first, then Gemini's best ... (only a model that PASSED the real-size test; before any test ran, the best)
+        passed = [r for r in best.get(name, []) if r.get("realOk") is True or not any_real]
+        if passed:
+            top = passed[0]
             seq.append(top)
             if strong.get(name) and top in strong[name]:
                 strong[name].remove(top)
             fast = [r for r in fast if r is not top]
             invented = [r for r in invented if r is not top]
     names = sorted(strong, key=rank)
-    while any(strong[n] for n in names):
-        for n in names:
-            if strong[n]:
-                seq.append(strong[n].pop(0))
-    seq += sorted(fast, key=lambda r: (r["tier"], speed_of(r), rank(r["provider"])))
+    for tested in (True, False):                                           # strong models that passed the real-size test take their turns first, those not tested yet after them
+        lists = {n: [r for r in strong[n] if bool(r.get("realOk")) == tested] for n in names}
+        while any(lists[n] for n in names):
+            for n in names:
+                if lists[n]:
+                    seq.append(lists[n].pop(0))
+    seq += sorted(fast, key=lambda r: (r["tier"], 0 if r.get("realOk") else 1, speed_of(r), rank(r["provider"])))
     seq += sorted(invented, key=lambda r: (rank(r["provider"]), sort_key(r)))
     return seq
 
@@ -1269,11 +1281,14 @@ def choose(statuses, max_fallbacks=None, priority=None, roles=None, providers=No
     rank = lambda name: prio.get(name, 10 ** 6)
     roles = roles or {}
     chat_cfg = roles.get("chat") or {}
-    seq = _sequence(statuses, rank, exclude=chat_cfg.get("exclude") or (), prefer=chat_cfg.get("prefer") or ())
     note = None
+    seq = _sequence(statuses, rank, exclude=chat_cfg.get("exclude") or (), prefer=chat_cfg.get("prefer") or (), max_ms=chain_roles.chat_max_ms())
     if not seq:
-        seq = _sequence(statuses, rank, prefer=chat_cfg.get("prefer") or ())          # only excluded models are usable: better a slow answer than none
-        note = "only models of an excluded family are usable for chat" if seq else None
+        seq = _sequence(statuses, rank, exclude=chat_cfg.get("exclude") or (), prefer=chat_cfg.get("prefer") or ())            # none is fast enough: the slow ones that passed
+        note = "no model answered the real-size request within %d s" % (chain_roles.chat_max_ms() // 1000) if seq else None
+    if not seq:
+        seq = _sequence(statuses, rank, prefer=chat_cfg.get("prefer") or (), allow_failed=True)                                   # only failed or excluded models are usable: better a slow answer than none
+        note = "every usable model failed the real-size test or is of an excluded family; the least bad is used" if seq else None
     if not seq:
         return None
     out = {"primary": _brief(seq[0]), "fallbacks": [_brief(r) for r in seq[1:limit]]}
@@ -1281,9 +1296,14 @@ def choose(statuses, max_fallbacks=None, priority=None, roles=None, providers=No
         out["note"] = note
     if roles:
         writer_cfg, checker_cfg, reader_cfg = roles.get("writer") or {}, roles.get("checker") or {}, roles.get("reader") or {}
-        writer = _sequence(statuses, rank, prefer=writer_cfg.get("prefer") or ())
-        max_tier = int(checker_cfg.get("max_tier", 0))
-        checker = _sequence(statuses, rank, exclude=checker_cfg.get("exclude") or (), max_tier=max_tier) or _sequence(statuses, rank, exclude=checker_cfg.get("exclude") or (), max_tier=1) or writer
+        writer = _sequence(statuses, rank, prefer=writer_cfg.get("prefer") or ()) or _sequence(statuses, rank, prefer=writer_cfg.get("prefer") or (), allow_failed=True)
+        ex = checker_cfg.get("exclude") or ()
+        check_ms = chain_roles.chat_max_ms() * 2                                                                                    # a checker answer that takes longer than 30 s would time out in the night job
+        checker = _sequence(statuses, rank, exclude=ex, max_tier=int(checker_cfg.get("max_tier", 0)), max_ms=check_ms)
+        if len({r["provider"] for r in checker}) < 2 or len(checker) < 2:                                                          # at least 2 models on 2 providers: add the best "good" ones
+            have = {(r["provider"], r["model"]) for r in checker}
+            checker += [r for r in _sequence(statuses, rank, exclude=ex, max_tier=1, max_ms=check_ms) if (r["provider"], r["model"]) not in have]
+        checker = checker or _sequence(statuses, rank, exclude=ex, max_tier=1) or writer
         reader = _by_allowance(_sequence(statuses, rank, exclude=reader_cfg.get("exclude") or ()), providers, rank) or writer
         out["roles"] = {"chat": [_brief(r) for r in seq[:limit]], "writer": [_brief(r) for r in writer[:limit]], "checker": [_brief(r) for r in checker[:limit]],
                         "reader": [_brief(r) for r in reader[:limit + 4]], "reader_spread": int(reader_cfg.get("spread") or 2),
