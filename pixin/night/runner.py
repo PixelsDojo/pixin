@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 
-from . import ama as ama_mod, ama_content, approvals, article_content, article_share, docx as docx_mod, creator_feed, creators as creators_mod, calendar, community_roundup, events as events_mod, logfile, giveaways as giveaways_mod, intake as intake_mod, facts as facts_mod, llm, ready, rules, sources, store as store_mod, telegram, voice, words, writer, xflux as xflux_mod
+from . import ama as ama_mod, ama_content, approvals, article_content, article_share, docx as docx_mod, creator_feed, creators as creators_mod, calendar, community_roundup, events as events_mod, logfile, giveaways as giveaways_mod, intake as intake_mod, runjobs, facts as facts_mod, llm, ready, rules, sources, store as store_mod, telegram, voice, words, writer, xflux as xflux_mod
 from .calendar import SAST
 import status as status_mod
 
@@ -81,6 +81,9 @@ class Engine:
         self.facts = None
         self.approvals = approvals.Approvals(store, door, day_fn=lambda: calendar.day_str(calendar.now_sast(clock())), log=log, facts_for=self._facts_for)
         self.approvals.on_giveaway = self.giveaway_now
+        self.running_step = ""                                      # the night step that is working right now (a job started from Telegram waits for it)
+        self.jobs = runjobs.JobRunner(send=self._say, engine_busy=lambda: self.running_step, now=lambda: clock().timestamp(), day_fn=lambda: calendar.day_str(calendar.now_sast(clock())), log=log)
+        self.approvals.on_run = self.jobs.handle                    # "run <job>" in Telegram
         self.intake = intake_mod.Intake(store, bot, log=log, now_fn=lambda: clock().timestamp(), on_transcript=self.on_transcript, on_article=self.on_article, on_change=self.write_ama_file, on_share=self.share_now, on_ama_date=self.ama_set_date,
                                     day_fn=lambda: calendar.day_str(calendar.now_sast(clock())))
 
@@ -92,6 +95,11 @@ class Engine:
 
     def _facts_for(self, item):
         return (item.get("payload") or {}).get("facts", "")
+
+    def _say(self, text):
+        """A plain message to the owner (used by jobs started from Telegram, from their own thread)."""
+        if self.bot:
+            self.bot.send(text)
 
     # ---- alerts go to the owner at once ----
     def alert(self, text):
@@ -1009,6 +1017,7 @@ class Engine:
                 continue
             if only_due and now is not None and (now.hour, now.minute) < (h, m):
                 continue
+            self.running_step = name
             try:
                 getattr(self, "step_" + name)(day)
                 self.store.step(day, name, "done")
@@ -1017,6 +1026,8 @@ class Engine:
                 self.store.step(day, name, "failed", "%s %s" % (type(err).__name__, str(err)))
                 if only_due:
                     continue
+            finally:
+                self.running_step = ""
 
     def send_list(self, day, late=False):
         text = approvals.render_list(self.store, day, "(sent late: I was restarted)" if late else "")
@@ -1041,7 +1052,9 @@ class Engine:
         day = calendar.day_str(now)
         hm = (now.hour, now.minute)
         status_mod.heartbeat()                                                    # a sign of life every tick: the doctor says "not running" when it stops
-        if hm >= (1, 0) and hm < LIST_AT:
+        if self.jobs.busy():
+            pass                                                          # a job started from Telegram is running: the clock waits (the steps are picked up at the next look)
+        elif hm >= (1, 0) and hm < LIST_AT:
             self.run_steps(day, True, now)
         elif hm >= LIST_AT and not self.store.step_done(day, "list_sent"):
             self.run_steps(day, False, now)                    # anything missed (a restart): catch up first

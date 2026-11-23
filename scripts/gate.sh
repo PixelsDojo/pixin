@@ -1047,6 +1047,38 @@ check "'edit 2: shorter' sends back a new text" "$(echo "$TGS" | python3 -c '
 import json, sys
 st = json.load(sys.stdin)
 print("yes" if any("Number 2 is rewritten" in m["text"] for m in st["sent"]) else "no")')"
+# "run <job>" in Telegram: the same jobs as PIXIN_RUN_ONCE, no redeploy. Started, then Done; one job at a time; a plain answer for a job that does not exist.
+curl -s -X POST -d "chat=4242&text=run" $TGB/_inject >/dev/null
+for i in $(seq 1 30); do curl -s $TGB/_state | grep -q 'Here is what I can start now' && break; sleep 2; done
+curl -s -X POST -d "chat=4242&text=run zzz" $TGB/_inject >/dev/null
+curl -s -X POST -d "chat=4242&text=run night" $TGB/_inject >/dev/null
+curl -s -X POST -d "chat=4242&text=run news" $TGB/_inject >/dev/null
+for i in $(seq 1 90); do curl -s $TGB/_state | grep -q 'Done ✅' && break; sleep 2; done
+TGR=$(curl -s $TGB/_state)
+check "'run' lists the jobs in plain words (a greeting, 'run night - ...', one job at a time, 'Type help for all commands.'), with no job names or variables" "$(echo "$TGR" | python3 -c '
+import json, sys
+st = json.load(sys.stdin)
+t = [m["text"] for m in st["sent"] if "Here is what I can start now" in m["text"]]
+print("yes" if t and t[0].startswith("Hi Lizzy, it is") and "run night - " in t[0] and "run ama - " in t[0] and "run news - " in t[0] and "run roundup - " in t[0] and "Only one job runs at a time" in t[0] and t[0].rstrip().endswith("Type help for all commands.") and "night_now" not in t[0] and "PIXIN_RUN_ONCE" not in t[0] else "no")')"
+check "'run night' answers Started first and Done when it ends, and a second 'run news' while it works is refused in plain words (nothing else started)" "$(echo "$TGR" | python3 -c '
+import json, sys
+st = json.load(sys.stdin)
+t = [m["text"] for m in st["sent"]]
+started = [i for i, x in enumerate(t) if x.startswith("Started: all of tonight")]
+busy = [i for i, x in enumerate(t) if "I am already busy" in x and "Only one job runs at a time" in x]
+done = [i for i, x in enumerate(t) if x.startswith("Done ✅ All of tonight")]
+nothing_else = not any(x.startswith("Started: reads the Pixels Post") for x in t)
+print("yes" if started and busy and done and started[0] < busy[0] < done[0] and nothing_else else "no")')"
+check "a job that does not exist gets a plain answer ('I do not know a job called')" "$(echo "$TGR" | grep -q 'I do not know a job called' && echo yes || echo no)"
+check "the job ran as the SAME one-off job the Railway variable starts (the deploy log has its START line, marked as started from Telegram) and no Python error" "$(docker logs $CTN 2>&1 | grep -q '\[pixin-run-once\] ===== START night_now (started from Telegram)' && ! docker logs $CTN 2>&1 | grep -q 'Traceback' && echo yes || echo no)"
+curl -s -X POST -d "chat=4242&text=run news" $TGB/_inject >/dev/null
+for i in $(seq 1 60); do curl -s $TGB/_state | grep -q 'Done ✅ Reads the Pixels Post' && break; sleep 2; done
+check "'run news' (the first night step on its own) answers Started and then Done" "$(curl -s $TGB/_state | python3 -c '
+import json, sys
+t = [m["text"] for m in json.load(sys.stdin)["sent"]]
+s = [i for i, x in enumerate(t) if x.startswith("Started: reads the Pixels Post")]
+d = [i for i, x in enumerate(t) if x.startswith("Done ✅ Reads the Pixels Post")]
+print("yes" if s and d and s[0] < d[0] else "no")')"
 check "approving a post answers with one short line (Saved in your Ready to post file in the WebUI, N items) first, then the final text of each approved post" "$(echo "$TGS" | python3 -c '
 import json, sys
 st = json.load(sys.stdin)

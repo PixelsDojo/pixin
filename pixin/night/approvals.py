@@ -22,7 +22,15 @@ GROUPS = [
         "basic 2  (too basic: reject it and never use that topic again)    basic: clayum  (never post about a topic)",
         "posted 14  (you posted it)    posted all",
         "voice: <your post>  (an example of your writing; one per message)",
-        "status  (is everything OK?)    show dropped  (why I skipped something)"]),
+        "status  (is everything OK?)    show dropped  (why I skipped something)",
+        "run  (start a job now: see help jobs)"]),
+    ("jobs", "Jobs (start something now, no Railway needed)", [
+        "run  (the jobs, in plain words)",
+        "run night  (all of tonight's work now, then your list)",
+        "run ama  (the AMA recap from the transcript you sent)",
+        "run news  (read the Pixels Post)",
+        "run roundup  (a trial of the Saturday community round-up; saves nothing)",
+        "Only one job runs at a time. I say Started, then Done."]),
     ("amas", "AMAs", [
         "ama list  (all AMAs I know about)",
         "transcript: <text>  then  transcript done  (or send the file)",
@@ -122,6 +130,7 @@ class Approvals:
         self.day_fn = day_fn or (lambda: calendar.day_str(calendar.now_sast()))
         self.facts_for = facts_for                  # item -> the facts text used when it was written (for edits), optional
         self.on_giveaway = None                     # 'post' / 'winners': draft the giveaway post now (set by the engine)
+        self.on_run = None                          # 'run <job>': start a job now (set by the engine)
 
     def list_day(self):
         return self.store.get("list_day") or self.day_fn()
@@ -154,6 +163,8 @@ class Approvals:
             return help_text(cmd[1] if len(cmd) > 1 else "")
         if cmd[0] == "unknown":
             return "Sorry, I did not get that. Type help to see what you can say."
+        if cmd[0] == "run":
+            return self.on_run(cmd[1]) if self.on_run else "I cannot start jobs right now."
         if cmd[0] == "showdropped":
             return self._show_dropped()
         if cmd[0] == "list":

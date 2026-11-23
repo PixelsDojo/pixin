@@ -31,6 +31,7 @@ JOB_HELP = {
     "coverage": "reads the whole wiki and saves one draft: the wiki coverage map",
     "transcript_test": "can this server get a YouTube transcript? (tries 4 ways, saves nothing)",
     "night_now": "runs every night step for today NOW and sends the approval list now",
+    "news": "reads the Pixels Post for news and events (the first night step on its own)",
     "xflux_test": "2 test reads of X to see that the key works (uses 2 of the 25 daily reads)",
     "tracker": "shows what Pixin's notebook holds: what you approved, the idea bank, today's items",
     "queue": "shows today's list as it would be sent, without sending it",
@@ -478,6 +479,11 @@ def run_checks(ctx):
         st = utc((mark.get("started") or "").replace(" UTC", ""))
         if st and (now - st) > datetime.timedelta(minutes=70):
             out.append(check("warn", "The extra job I was asked to run", "it started %s and never said it finished" % ago(st, now), "Run it again with a new number in Railway: PIXIN_RUN_ONCE=%s:2" % mark.get("job")))
+    tj = read_json("telegram-job.json", {}) or {}
+    if tj.get("status") == "started":                                    # a job started with "run <word>" in Telegram that never said it ended
+        st = utc((tj.get("started") or "").replace(" UTC", ""))
+        if st and (now - st) > datetime.timedelta(minutes=75):
+            out.append(check("warn", "The job you started in Telegram", "\"%s\" started %s and never said it finished" % (tj.get("word") or tj.get("job"), ago(st, now)), "Type run %s to try again. If I say I am busy, redeploy the pixin service in Railway" % (tj.get("word") or "night")))
     # 7. models
     cfg = read_json("models.json", {}) or {}
     if not (cfg.get("selection") or {}).get("primary"):

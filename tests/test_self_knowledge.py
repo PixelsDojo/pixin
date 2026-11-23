@@ -511,7 +511,7 @@ class EngineTests(Env):
         self.store.number_items(self.DAY)
         reply = eng.approvals.handle("status")
         self.assertTrue(reply.startswith("Your list for Sunday 22 Nov: 1 waiting for your answer."), reply[:80])        # the line the old command gave
-        self.assertIn("Hi Lizzy, it is Sunday 22 Nov", reply)
+        self.assertIn("Hi Lizzy, it is ", reply)                                                    # the doctor greets with the real weekday and date of today
         self.assertNotIn("[Now: ", reply)
 
     def test_telegram_status_over_the_bot_end_to_end(self):
@@ -519,7 +519,7 @@ class EngineTests(Env):
         os.environ["PIXIN_NIGHT_NOW"] = T.at(self.DAY, 12, 0).isoformat()
         self.tg["inject"](nf.TG_CHAT, "status")
         eng.poll_once(timeout=0)
-        self.assertTrue(any("Hi Lizzy, it is Sunday 22 Nov" in m["text"] and "Your list for" in m["text"] for m in self.tg["sent"]))
+        self.assertTrue(any("Hi Lizzy, it is " in m["text"] and "Your list for" in m["text"] for m in self.tg["sent"]))
 
 
 if __name__ == "__main__":

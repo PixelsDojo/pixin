@@ -101,7 +101,7 @@ class Bot:
         return data
 
 
-COMMAND = re.compile(r"^\s*(yes|y|no|n|edit|show|note|basic|giveaway|winner|runner-?ups?|voice|posted|list|status|help)\b\s*(.*)$", re.I | re.S)
+COMMAND = re.compile(r"^\s*(yes|y|no|n|edit|show|note|basic|giveaway|winner|runner-?ups?|voice|posted|list|status|help|run)\b\s*(.*)$", re.I | re.S)
 
 
 def parse_reply(text):
@@ -112,6 +112,8 @@ def parse_reply(text):
         return ("unknown",)
     cmd, rest = m.group(1).lower(), m.group(2).strip()
     cmd = {"y": "yes", "n": "no"}.get(cmd, cmd)
+    if cmd == "run":
+        return ("run", rest.strip().lower())
     if cmd == "help":
         return ("help", rest.lower().rstrip("?.! ")) if rest else ("help",)
     if cmd in ("list", "status"):

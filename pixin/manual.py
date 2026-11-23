@@ -24,8 +24,9 @@ SHORT_FIX = "fix-short.txt"
 SOUL_SRC = os.environ.get("PIXIN_SOUL_SRC") or os.path.join(HERE, "SOUL.md")
 
 # the number of the release this manual is written for: raised in every release, with one plain line in RELEASES (a test keeps the two in step)
-RELEASE = 9
+RELEASE = 10
 RELEASES = [
+    (10, "You can start a job from Telegram: type run to see the jobs, then run night, run ama, run news or run roundup. No Railway needed."),
     (9, "Pixin now knows today's date on every message, shows you this manual, and rebuilds old chats after a release. Posts can no longer carry internal labels."),
     (8, "Every message to you is plain language. The daily list has no command menu; type help for the groups."),
     (7, "Pixin can look at himself (status, doctor, logs) and answer from it."),
@@ -179,8 +180,13 @@ He cannot publish, post, send, change his own settings or open files. He saves w
 5. He tells you what he did and did not do.
 6. Facts only from a named source or game data. Otherwise: "Not found."
 
-## One-off jobs
-In Railway, on the pixin service, set the variable PIXIN_RUN_ONCE to a job name. The result goes to the deploy log (filter: pixin-run-once). To run the same job again, add :2, :3 and so on (for example ama_content:2). Delete the variable when you are done.
+## Starting a job now
+In Telegram type run to see the jobs in plain words, then for example run night (all of tonight's work and your list), run ama (the AMA recap), run news or run roundup (a trial of the Saturday community round-up, nothing is saved).
+Pixin says "Started" and, when it ends, "Done" or a plain failure message. Only one job runs at a time: if one is running he tells you and does not start another. The daily limits (X reads, community hub requests, AI helper budgets) still apply.
+Type help jobs for the short list.
+
+## One-off jobs from Railway
+The same jobs can be started from Railway if Telegram is not working. On the pixin service, set the variable PIXIN_RUN_ONCE to a job name. The result goes to the deploy log (filter: pixin-run-once). To run the same job again, add :2, :3 and so on (for example ama_content:2). Delete the variable when you are done.
 %s
 
 ## Railway variables
@@ -204,12 +210,12 @@ Or in the WebUI chat ask: "is anything wrong?"
 Pixin checks himself and says what is wrong and the one thing to do. Do that thing first.
 
 ## Step 2: the usual problems
-- No list arrived at 04:30: type list. If nothing comes, type status. If Pixin does not answer at all, redeploy the pixin service in Railway.
-- The AMA recap is missing: make sure you sent the transcript (type ama list: it should say "transcript received"). Then in Railway set PIXIN_RUN_ONCE=ama_content:2 (a new number each time) and watch the deploy log, filter pixin-run-once.
+- No list arrived at 04:30: type list. If nothing comes, type status, then run night. If Pixin does not answer at all, redeploy the pixin service in Railway.
+- The AMA recap is missing: make sure you sent the transcript (type ama list: it should say "transcript received"). Then type run ama. (If Telegram is not working: in Railway set PIXIN_RUN_ONCE=ama_content:2, a new number each time, and watch the deploy log, filter pixin-run-once.)
 - A post was skipped: type show dropped to see why. Nothing is lost; you do not have to do anything.
 - Wiki draft was not saved: check that PIXIN_WIKI_TOKEN is exactly the same on the site and on the pixin service, and that the site is up. Then type the same yes again.
-- Pixin does not answer in the chat: he may be busy. Wait a minute. If it stays, the AI helpers may be down: type status in Telegram, or set PIXIN_RUN_ONCE=chain:2 to see which helpers he uses.
-- Telegram is silent: set PIXIN_RUN_ONCE=telegram_test:2. If no test message arrives, check PIXIN_TELEGRAM_BOT_TOKEN and PIXIN_TELEGRAM_CHAT_ID in Railway.
+- Pixin does not answer in the chat: he may be busy. Wait a minute. If it stays, the AI helpers may be down: type status in Telegram, or type run models to see which helpers he uses.
+- Telegram is silent (so you cannot type run): in Railway set PIXIN_RUN_ONCE=telegram_test:2. If no test message arrives, check PIXIN_TELEGRAM_BOT_TOKEN and PIXIN_TELEGRAM_CHAT_ID in Railway.
 - The storage is full: in Railway make the pixin volume bigger.
 - Pixin says the wrong date: type status. If the date there is right, open a new chat (old chats are refreshed at every deploy).
 
@@ -239,7 +245,7 @@ Release %d. Pixin reads, writes drafts and checks them at night; your list reach
 Daily: type show 2 (read it), yes 2 (approve), no 2 (reject), edit 2: shorter, posted 2 (you posted it), list, status, help.
 More groups: help amas, help events, help giveaways, help articles.
 Files: "Ready to post.md" (approved posts), "AMA waiting.md", "Pixin manual.md", "Pixin SOUL.md".
-One-off jobs: in Railway set PIXIN_RUN_ONCE to a name (add :2 to run it again): %s.
+Jobs: type run (the list), then run night, run ama, run news or run roundup. From Railway: set PIXIN_RUN_ONCE to a name (add :2 to run it again): %s.
 Sections to ask for: manual, fix, doctor, now, ama, queue, calendar, events, giveaway, roundup, lastrun, models, errors, versions, jobs, variables.
 Recent: %s""" % (RELEASE, ", ".join(sorted(_jobs())), RELEASES[0][1])
 
@@ -248,7 +254,7 @@ def fix_short():
     return """How to fix Pixin without Claude chat (the full guide is in the WebUI file "Pixin manual.md")
 1. Ask: type status in Telegram (or ask me "is anything wrong?"). Do the one thing it says.
 2. No list at 04:30: type list; then status; then redeploy the pixin service in Railway.
-3. AMA recap missing: type ama list (it must say transcript received); in Railway set PIXIN_RUN_ONCE=ama_content:2 (new number each time).
+3. AMA recap missing: type ama list (it must say transcript received); then type run ama (no Railway needed).
 4. Post skipped: type show dropped. Nothing to do.
 5. Wiki draft not saved: PIXIN_WIKI_TOKEN must be the same on the site and on pixin; then type the same yes again.
 6. Telegram silent: PIXIN_RUN_ONCE=telegram_test:2, then check PIXIN_TELEGRAM_BOT_TOKEN and PIXIN_TELEGRAM_CHAT_ID.
