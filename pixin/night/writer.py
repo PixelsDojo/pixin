@@ -82,7 +82,7 @@ CHECK_FACTS = 6000          # the checker sees AT LEAST everything the writer sa
 MAX_REWRITES = 2
 
 
-def make(slot, instruction, facts, needs_tag=True, platform="X", log=None, basic_terms=None, tags=(), allow_basic=False, link="", tweets=None, audience="advanced"):
+def make(slot, instruction, facts, needs_tag=True, platform="X", log=None, basic_terms=None, tags=(), allow_basic=False, link="", tweets=None, audience="advanced", check_facts=None):
     """-> {"text", "writer", "checker", "flags": [..]}. Writes, fixes the mechanical things in code (links, thread split, the @ rule), then checks with code rules, the
     number/handle check against the facts, and the strict fact-checker on ANOTHER provider. Any problem: rewrite (at most 2 rewrites). Still failing:
     raise Dropped(reason). Beginner material raises TooBasic."""
@@ -106,15 +106,21 @@ def make(slot, instruction, facts, needs_tag=True, platform="X", log=None, basic
             if tweets and not (tweets[0] <= len(rules.split_thread(text)) <= tweets[1]):
                 problems.append("the thread must have %d to %d tweets (it has %d)" % (tweets[0], tweets[1], len(rules.split_thread(text))))
         wlabel, writer = "%s/%s" % (res["provider"], res["model"]), res["provider"]
-        problems = problems + rules.unsupported_facts(text, facts)
+        cf_numbers, cf_ai = check_facts(text) if check_facts else (facts, facts)              # what the checks may compare with: for a long source the WHOLE text for the numbers, the right parts for the checker model
+        problems = problems + rules.unsupported_facts(text, cf_numbers)
+        for p in problems:
+            m = re.match(r"the number ([\d.,%]+) is not in the facts", p)
+            if m:
+                at = text.find(m.group(1))
+                log("draft %d: %s (it stands in: ...%s...)" % (attempt + 1, p, text[max(0, at - 40):at + 40].replace("\n", " ")))
         if any(p.startswith("too basic") for p in problems):
             raise TooBasic(problems[0])
         checked = None
         if not problems:
             try:
-                checked = ai_check(text, facts, writer, audience=audience)
+                checked = ai_check(text, cf_ai, writer, audience=audience)
                 if not checked["readable"]:
-                    checked = ai_check(text, facts, writer, audience=audience)                              # an unreadable answer: ask once more
+                    checked = ai_check(text, cf_ai, writer, audience=audience)                              # an unreadable answer: ask once more
             except llm.LLMUnavailable as err:
                 raise Dropped("no other provider could fact-check it (%s)" % str(err)[:120])
             if checked.get("basic") and not advanced:

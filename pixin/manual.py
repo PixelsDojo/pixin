@@ -24,8 +24,9 @@ SHORT_FIX = "fix-short.txt"
 SOUL_SRC = os.environ.get("PIXIN_SOUL_SRC") or os.path.join(HERE, "SOUL.md")
 
 # the number of the release this manual is written for: raised in every release, with one plain line in RELEASES (a test keeps the two in step)
-RELEASE = 10
+RELEASE = 11
 RELEASES = [
+    (11, "Each item keeps its number all day, so show 3 and yes 3 always mean the item you saw. Items with a doubt get their own line. Pixin can read you a waiting draft in the chat. The AMA checks use the whole transcript. run wiki makes a missing wiki recap draft."),
     (10, "You can start a job from Telegram: type run to see the jobs, then run night, run ama, run news or run roundup. No Railway needed."),
     (9, "Pixin now knows today's date on every message, shows you this manual, and rebuilds old chats after a release. Posts can no longer carry internal labels."),
     (8, "Every message to you is plain language. The daily list has no command menu; type help for the groups."),
@@ -149,7 +150,7 @@ Pixin is your assistant for Pixels Dojo. At night he reads the news, writes post
 %s
 
 %s
-You read the list in Telegram. Each item is one line. Type show 2 to read number 2 in full, yes 2 to approve it, no 2 to throw it away, or edit 2: shorter to have it rewritten.
+You read the list in Telegram. Each item is one line, and its number never changes during the day (a new item gets the next number), so show 3, yes 3 and no 3 always mean the item you saw as 3. If I doubt an item, it has its own line under it saying why. Type show 2 to read number 2 in full, yes 2 to approve it, no 2 to throw it away, or edit 2: shorter to have it rewritten.
 Approved posts wait in your WebUI file "Ready to post.md". You post them yourself, then type posted 2.
 
 The posts by weekday:
@@ -169,7 +170,7 @@ Type help to see the groups, or help daily, help amas, help events, help giveawa
   Pixin SOUL.md    : a copy of what Pixin's chat brain is told (read only)
 
 ## The chat page
-You can ask Pixin about the game, the wiki, and about himself. Useful questions: "what day is it?", "is anything wrong?" (he runs his check), "what happened last night?", "what is waiting?", "show me the manual", "how do I fix Pixin?".
+You can ask Pixin about the game, the wiki, and about himself. Useful questions: "what day is it?", "show me draft 3" (he reads you the full text of number 3 on the list), "is anything wrong?" (he runs his check), "what happened last night?", "what is waiting?", "show me the manual", "how do I fix Pixin?".
 He cannot publish, post, send, change his own settings or open files. He saves wiki drafts only, and only you publish them in the admin page.
 
 ## Rules he always keeps
@@ -212,6 +213,7 @@ Pixin checks himself and says what is wrong and the one thing to do. Do that thi
 ## Step 2: the usual problems
 - No list arrived at 04:30: type list. If nothing comes, type status, then run night. If Pixin does not answer at all, redeploy the pixin service in Railway.
 - The AMA recap is missing: make sure you sent the transcript (type ama list: it should say "transcript received"). Then type run ama. (If Telegram is not working: in Railway set PIXIN_RUN_ONCE=ama_content:2, a new number each time, and watch the deploy log, filter pixin-run-once.)
+- The AMA recap has its X thread but no wiki draft: type run wiki. (The wiki draft is saved only when you approve the item, so the drafts list stays empty until then.)
 - A post was skipped: type show dropped to see why. Nothing is lost; you do not have to do anything.
 - Wiki draft was not saved: check that PIXIN_WIKI_TOKEN is exactly the same on the site and on the pixin service, and that the site is up. Then type the same yes again.
 - Pixin does not answer in the chat: he may be busy. Wait a minute. If it stays, the AI helpers may be down: type status in Telegram, or type run models to see which helpers he uses.
@@ -255,7 +257,7 @@ def fix_short():
 1. Ask: type status in Telegram (or ask me "is anything wrong?"). Do the one thing it says.
 2. No list at 04:30: type list; then status; then redeploy the pixin service in Railway.
 3. AMA recap missing: type ama list (it must say transcript received); then type run ama (no Railway needed).
-4. Post skipped: type show dropped. Nothing to do.
+4. AMA recap without a wiki draft: type run wiki. Post skipped: type show dropped. Nothing to do.
 5. Wiki draft not saved: PIXIN_WIKI_TOKEN must be the same on the site and on pixin; then type the same yes again.
 6. Telegram silent: PIXIN_RUN_ONCE=telegram_test:2, then check PIXIN_TELEGRAM_BOT_TOKEN and PIXIN_TELEGRAM_CHAT_ID.
 7. Logs: Railway > pixin > Deploy Logs, filter pixin-night or pixin-run-once. Or ask me "what went wrong lately?".

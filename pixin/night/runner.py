@@ -586,8 +586,9 @@ class Engine:
                     notes_flags.append("%s is named in the AMA but his/her X handle is not known, so not tagged. Tell me with: handle %s @name" % (name, name.lower()))
         tags = [h for _, h in hosts if h]
         facts = ama_content.facts_text(title, when, hosts, notes, self.store)
+        check_facts = ama_content.checker_facts(facts, tr["text"])            # the checks compare with the notes AND the whole transcript (not only the short notes)
         try:
-            draft = ama_content.make_thread(facts, tags, log, basic_terms=self.store.too_basic_terms())
+            draft = ama_content.make_thread(facts, tags, log, basic_terms=self.store.too_basic_terms(), check_facts=check_facts)
         except (writer.Dropped, writer.TooBasic) as err:
             self.store.exec("UPDATE transcripts SET used = 1 WHERE id = ?", (tr["id"],))
             self.drop(day, slot, "AMA recap " + title, "the thread: " + str(err))
@@ -605,16 +606,49 @@ class Engine:
         kind = "thread"
         try:
             related, outline = self.related_and_outline(notes)
-            made = ama_content.make_article("%s (%s)" % (title, when), facts, related, outline, (self.facts.categories() if self.facts else []), log, blocks_from_text)
+            made = ama_content.make_article("%s (%s)" % (title, when), facts, related, outline, (self.facts.categories() if self.facts else []), log, blocks_from_text, check_facts=check_facts)
             payload["article"] = made["article"]
             kind = "wiki_article"
             flags.append("approving this also saves the wiki recap DRAFT (not public); the thread's link goes to the AMA list page")
         except (writer.Dropped, llm.LLMUnavailable) as err:
             flags.append("the wiki recap was NOT made (%s)" % str(err)[:140])
+            log("ama_content: the wiki recap was not made: %s" % str(err)[:200])
         self.store.exec("UPDATE transcripts SET used = 1 WHERE id = ?", (tr["id"],))
         cache.clear()
         self.store.add_item(day, slot, kind, "X", "AMA recap " + title, draft["text"], link=ama_content.NEWS_PAGE_AMAS, writer=draft["writer"], checker=draft["checker"], flags=flags, payload=payload)
         log("ama_content: the %s for \"%s\" is in the list" % ("thread + wiki draft" if kind == "wiki_article" else "thread", title[:60]))
+
+    def ama_wiki_now(self):
+        """The wiki recap draft for every AMA recap on the list that only has its X thread (the article step failed that night). Uses the facts stored with the item and checks against the
+        notes and the whole transcript, like the first time. The item keeps its number; approving it then saves the wiki DRAFT (never public). -> (made, failed, lines)"""
+        lines, made_n, failed = [], 0, 0
+        for r in self.store.all("SELECT * FROM items WHERE slot LIKE 'ama_recap_%' AND status = 'pending' AND kind = 'thread' ORDER BY id"):
+            it = self.store._decode(r)
+            payload = dict(it.get("payload") or {})
+            row = self.store.ama(int(it["slot"].rsplit("_", 1)[1]))
+            tr = self.store.transcript(row["transcript_id"]) if row and row.get("transcript_id") else None
+            if not payload.get("facts") or not tr:
+                failed += 1
+                lines.append("number %s: the notes or the transcript of the AMA are no longer stored, so the wiki draft cannot be made (type: ama redo %s)" % (it["number"], row["n"] if row else "N"))
+                continue
+            facts, title, when = payload["facts"], row["title"], ama_mod.when_text(row, False)
+            notes = [l[2:] for l in facts.splitlines() if l.startswith("- ")]
+            try:
+                related, outline = self.related_and_outline(notes)
+                made = ama_content.make_article("%s (%s)" % (title, when), facts, related, outline, (self.facts.categories() if self.facts else []), log, blocks_from_text,
+                                                check_facts=ama_content.checker_facts(facts, tr["text"]))
+            except (writer.Dropped, llm.LLMUnavailable) as err:
+                failed += 1
+                lines.append("number %s: the wiki draft could not be made again: %s" % (it["number"], str(err)[:140]))
+                continue
+            payload["article"] = made["article"]
+            flags = [f for f in it["flags"] if "the wiki recap was NOT made" not in f] + ["approving this also saves the wiki recap DRAFT (not public); the thread's link goes to the AMA list page"]
+            self.store.exec("UPDATE items SET kind = 'wiki_article', payload = ?, flags = ? WHERE id = ?", (json.dumps(payload), json.dumps(flags), it["id"]))
+            made_n += 1
+            lines.append("number %s: the wiki recap draft is ready (saved as a draft when you approve it)" % it["number"])
+        if not lines:
+            lines.append("no AMA recap on the list is missing its wiki draft")
+        return made_n, failed, lines
 
     def related_and_outline(self, notes):
         """Internal-link candidates (published wiki pages that match the notes) and the headings of the previous AMA recap, through the wiki door."""

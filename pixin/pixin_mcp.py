@@ -132,7 +132,7 @@ def tool_list_my_drafts(client, args):
 
 
 def tool_pixin_status(client, args):
-    return status.section(args.get("section") or "doctor", door=client)
+    return status.section(args.get("section") or "doctor", door=client, item=args.get("item"))
 
 
 def _schema(props, required=()):
@@ -158,7 +158,7 @@ TOOLS = {
                                    "idempotency_key": {"type": "string"}}, ["title", "summary", "category", "blocks"])),
     "list_my_drafts": (tool_list_my_drafts, "Your pages and their status (draft = waiting for the owner, published = approved).", _schema({})),
     "pixin_status": (tool_pixin_status, "Read-only look at YOUR OWN jobs and health, not wiki pages.",
-                     _schema({"section": {"type": "string", "enum": list(status.SECTIONS)}})),
+                     _schema({"section": {"type": "string", "enum": list(status.SECTIONS)}, "item": {"type": "integer"}})),
 }
 TOOL_NAMES = tuple(TOOLS)
 

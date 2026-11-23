@@ -788,7 +788,7 @@ echo "-- a value that is not a job runs nothing"
 docker rm -f "$CTN" >/dev/null 2>&1
 start_container "${ALL_KEYS[@]}" "${RO_VARS[@]}" -e PIXIN_RUN_ONCE=format_disk
 wait_health >/dev/null
-check "an unknown PIXIN_RUN_ONCE value is explained in the log and nothing is run" "$(wait_log 'is not a job. Use one of: ama_check, ama_content, chain, community_roundup_check, community_test, coverage, creators_check, events_check, giveaway_check, news, night_now, probe, queue, ready_check, telegram_test, tracker, transcript_test, voice_check, voice_check_all, voice_guide, xflux_test' 120)"
+check "an unknown PIXIN_RUN_ONCE value is explained in the log and nothing is run" "$(wait_log 'is not a job. Use one of: ama_check, ama_content, ama_wiki, chain, community_roundup_check, community_test, coverage, creators_check, events_check, giveaway_check, news, night_now, probe, queue, ready_check, telegram_test, tracker, transcript_test, voice_check, voice_check_all, voice_guide, xflux_test' 120)"
 check "...no START line for it" "$(docker logs $CTN 2>&1 | grep -c 'START format_disk' | grep -qx 0 && echo yes || echo no)"
 
 echo "== 18. a tokens-per-minute 429 on the primary model: Hermes falls back to the next model instead of failing the reply"
@@ -1071,6 +1071,28 @@ nothing_else = not any(x.startswith("Started: reads the Pixels Post") for x in t
 print("yes" if started and busy and done and started[0] < busy[0] < done[0] and nothing_else else "no")')"
 check "a job that does not exist gets a plain answer ('I do not know a job called')" "$(echo "$TGR" | grep -q 'I do not know a job called' && echo yes || echo no)"
 check "the job ran as the SAME one-off job the Railway variable starts (the deploy log has its START line, marked as started from Telegram) and no Python error" "$(docker logs $CTN 2>&1 | grep -q '\[pixin-run-once\] ===== START night_now (started from Telegram)' && ! docker logs $CTN 2>&1 | grep -q 'Traceback' && echo yes || echo no)"
+# the list numbers match show N everywhere (the list was sent more than once today: at 04:30, by 'run night' ...): every number of the LAST list opens exactly that item
+curl -s $TGB/_state | python3 -c '
+import json, re, sys
+t = [m["text"] for m in json.load(sys.stdin)["sent"] if m["text"].startswith("Hi Lizzy, it is") and "Type help for all commands." in m["text"] and "things for you" in m["text"]]
+rows = re.findall(r"(?m)^(\d+)\. [^\n]*? - ([^\n]{12,}?)(?:…)?$", t[-1]) if t else []
+print(" ".join("%s" % n for n, _ in rows[:3]))' > "$WORK/list_numbers.txt"
+for N in $(cat "$WORK/list_numbers.txt"); do curl -s -X POST -d "chat=4242&text=show $N" $TGB/_inject >/dev/null; done
+sleep 12
+check "every number in the last list (sent again by 'run night') opens exactly that item with 'show N' (the text in the list line is the text that opens)" "$(curl -s $TGB/_state | python3 - "$WORK/list_numbers.txt" <<'EOF'
+import json, re, sys
+st = json.load(sys.stdin)
+nums = open(sys.argv[1]).read().split()
+msgs = [m["text"] for m in st["sent"]]
+lists = [t for t in msgs if t.startswith("Hi Lizzy, it is") and "Type help for all commands." in t and "things for you" in t]
+ok = bool(nums) and bool(lists)
+for n in nums:
+    m = re.search(r"(?m)^%s\. [^\n]*? - ([^\n]{12,}?)(?:…)?$" % n, lists[-1])
+    shown = [t for t in msgs if t.startswith("%s. " % n) and "Type help for all commands." not in t]
+    ok = ok and bool(m) and bool(shown) and m.group(1).strip()[:25] in shown[-1].replace("\n", " ")
+print("yes" if ok else "no")
+EOF
+)"
 curl -s -X POST -d "chat=4242&text=run news" $TGB/_inject >/dev/null
 for i in $(seq 1 60); do curl -s $TGB/_state | grep -q 'Done ✅ Reads the Pixels Post' && break; sleep 2; done
 check "'run news' (the first night step on its own) answers Started and then Done" "$(curl -s $TGB/_state | python3 -c '

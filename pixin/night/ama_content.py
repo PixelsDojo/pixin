@@ -219,12 +219,58 @@ def facts_text(title, when, hosts, notes, store):
     return "\n".join(lines)[:FACTS_MAX + 300]
 
 
+# ---- what the checks compare with ----
+EXCERPT_WINDOW = 170
+AI_CHECK_CHARS = 6000                    # what the checker model reads (writer.CHECK_FACTS)
+
+
+def excerpts_for(text, transcript, limit=2200):
+    """The places in the transcript where the numbers, dates and names of the draft are said (about 340 characters around each, merged, at most `limit` characters in all), so the
+    checker model sees the source of every claim and not only the short notes."""
+    tr = clean(transcript)
+    terms = sorted(rules._numbers(text), key=lambda x: -len(x))[:20]
+    terms += [w for w in dict.fromkeys(re.findall(r"\b[A-Z][a-zA-Z]{3,}\b", text or "")) if w.lower() not in ("this", "that", "pixels", "tweet", "with", "from", "have", "what", "next")][:20]
+    spans = []
+    for term in terms:
+        pat = r"(?<![\w.])%s(?![\w])" % re.escape(term) if term[0].isdigit() else r"\b%s\b" % re.escape(term)
+        for m in list(re.finditer(pat, tr))[:2 if term[0].isdigit() else 1]:
+            spans.append((max(0, m.start() - EXCERPT_WINDOW), min(len(tr), m.end() + EXCERPT_WINDOW)))
+    spans.sort()
+    merged = []
+    for a, b in spans:
+        if merged and a <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    out, used = [], 0
+    for a, b in merged:
+        piece = tr[a:b].strip().replace("\n", " ")
+        if used + len(piece) > limit:
+            break
+        out.append("..." + piece + "...")
+        used += len(piece)
+    return "\n".join(out)
+
+
+def checker_facts(facts, transcript):
+    """-> fn(draft text) -> (facts for the number check, facts for the checker model). The number check compares with the notes AND the WHOLE transcript (a number the team said anywhere is
+    not invented). The checker model reads the notes plus the excerpts of the transcript around what the draft claims (it cannot read 60,000 characters; that is the right part)."""
+    full = clean(transcript)
+
+    def fn(text):
+        room = max(400, AI_CHECK_CHARS - len(facts) - 120)
+        ex = excerpts_for(text, full, room)
+        ai = facts + ("\n\nTRANSCRIPT EXCERPTS (where the draft's numbers, dates and names are said; the source for the checks):\n" + ex if ex else "")
+        return facts + "\n" + full, ai
+    return fn
+
+
 # ---- the X thread ----
-def make_thread(facts, tags, log=print, basic_terms=None):
+def make_thread(facts, tags, log=print, basic_terms=None, check_facts=None):
     instruction = ("Write an X THREAD of 4 to 7 tweets recapping this Pixels AMA for mid to advanced players: the confirmed announcements first, then the most useful answers. "
                    "Tweet 1 is the hook and says it is the AMA recap. Do NOT write @handles yourself (code adds the hosts and the account). Only things listed in FACTS; every number "
                    "exactly as in FACTS. The only link is %s and it goes in the LAST tweet. Separate tweets with a line containing ---." % NEWS_PAGE_AMAS)
-    return writer.make("ama_thread", instruction, facts, needs_tag=True, log=log, tags=tags, audience="any")
+    return writer.make("ama_thread", instruction, facts, needs_tag=True, log=log, tags=tags, audience="any", check_facts=check_facts)
 
 
 # ---- the wiki recap draft ----
@@ -240,7 +286,7 @@ def article_prompt(title, facts, related, outline, extra=""):
             "RELATED PAGES you may link: %s\n\nFACTS:\n%s" % (title, ARTICLE_RULES, extra, outline or "TL;DR, what was announced, answers, FAQ", related or "(none)", facts[:3500]))
 
 
-def article_problems(article, facts):
+def article_problems(article, facts):                      # facts: the notes, or (for the whole-transcript check) the notes plus the transcript
     probs = []
     blocks = article["blocks"]
     h2 = [b["text"] for b in blocks if b["type"] == "h2"]
@@ -262,7 +308,7 @@ def article_problems(article, facts):
     return probs
 
 
-def make_article(title, facts, related, outline, categories, log=print, blocks_from_text=None, max_rewrites=2):
+def make_article(title, facts, related, outline, categories, log=print, blocks_from_text=None, max_rewrites=2, check_facts=None):
     """-> {"article", "writer", "checker", "flags"}; raises writer.Dropped when it still fails after two rewrites."""
     system = writer.system_prompt()
     extra, last = "", ""
@@ -272,11 +318,13 @@ def make_article(title, facts, related, outline, categories, log=print, blocks_f
         words = [w for w in re.findall(r"[A-Za-z]+", title) if len(w) > 3][:4] + ["Pixels AMA", "AMA recap"]
         cat = next((c for c in categories if "ama" in c.lower()), categories[0] if categories else "Guides")
         article = {"title": (t or title)[:200], "summary": summary[:160], "category": cat, "difficulty": "Beginner", "keywords": list(dict.fromkeys(words))[:8], "blocks": blocks}
-        probs = article_problems(article, facts)
+        body_text = json.dumps(article)[:6000]
+        cf_numbers, cf_ai = check_facts(body_text) if check_facts else (facts, facts)
+        probs = article_problems(article, cf_numbers)
         checked = None
         if not probs:
             try:
-                checked = writer.ai_check(json.dumps(article)[:6000], facts, res["provider"], audience="any")
+                checked = writer.ai_check(body_text, cf_ai, res["provider"], audience="any")
             except llm.LLMUnavailable as err:
                 raise writer.Dropped("no other provider could fact-check the article (%s)" % str(err)[:100])
             if checked.get("basic"):

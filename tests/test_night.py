@@ -652,7 +652,7 @@ class ApprovalTests(Env):
 
     def test_the_list_is_numbered_flags_warnings_and_names_the_two_models(self):
         self.assertIn("1. X post - gm @pixels_online water crops", self.listing)
-        self.assertIn("3. X post - gm @pixels_online @farmqueen ⚠", self.listing)
+        self.assertIn("3. X post - gm @pixels_online @farmqueen\n   ⚠ My second reader was not sure about it. Type show 3 to read it.", self.listing)
         self.assertIn("written by p1/m, checked by p2/m", self.a.handle("show 1"))                # the two models are named in "show N", not in the list
         self.assertIn("Type show 1 to read one in full", self.listing)
 

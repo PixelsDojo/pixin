@@ -454,7 +454,7 @@ class ToolTests(Env):
         self.assertIn("pixin_status", names)
         status_def = [t for t in pixin_mcp.tool_definitions() if t["name"] == "pixin_status"][0]
         self.assertEqual(status_def["inputSchema"]["properties"]["section"]["enum"], list(status.SECTIONS))      # the only argument: a section from a fixed list
-        self.assertEqual(sorted(status_def["inputSchema"]["properties"]), ["section"])
+        self.assertEqual(sorted(status_def["inputSchema"]["properties"]), ["item", "section"])
         for n in names:
             self.assertNotRegex(n, r"write|delete|publish|exec|run|shell|file")
 

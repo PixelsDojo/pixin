@@ -19,7 +19,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 from night import calendar, logfile, words  # noqa: E402  (all standard library only, no side effects)
 
-SECTIONS = ("doctor", "now", "ama", "queue", "calendar", "events", "giveaway", "roundup", "lastrun", "models", "errors", "versions", "jobs", "variables", "manual", "fix")
+SECTIONS = ("doctor", "now", "ama", "queue", "calendar", "events", "giveaway", "roundup", "lastrun", "models", "errors", "versions", "jobs", "variables", "manual", "fix", "draft")
 SAST = calendar.SAST
 HEARTBEAT_STALE_S = 180
 MAX_OUT = 3400
@@ -31,6 +31,7 @@ JOB_HELP = {
     "coverage": "reads the whole wiki and saves one draft: the wiki coverage map",
     "transcript_test": "can this server get a YouTube transcript? (tries 4 ways, saves nothing)",
     "night_now": "runs every night step for today NOW and sends the approval list now",
+    "ama_wiki": "makes the wiki draft that an AMA recap is missing (the recap has its X thread but the wiki step failed)",
     "news": "reads the Pixels Post for news and events (the first night step on its own)",
     "xflux_test": "2 test reads of X to see that the key works (uses 2 of the 25 daily reads)",
     "tracker": "shows what Pixin's notebook holds: what you approved, the idea bank, today's items",
@@ -579,6 +580,58 @@ def sec_doctor(ctx):
     return doctor_text(ctx)
 
 
+def _article_text(article, limit=1800):
+    """The wiki draft that is waiting in an item (title, summary, then its blocks as plain text), shortened."""
+    if not isinstance(article, dict):
+        return ""
+    out = ["WIKI DRAFT: %s" % article.get("title", ""), article.get("summary", "")]
+    for b in article.get("blocks") or []:
+        kind = b.get("type")
+        if kind in ("h2", "h3"):
+            out.append("## " + str(b.get("text", "")))
+        elif kind in ("ul", "ol"):
+            out += ["- " + str(i) for i in b.get("items") or []]
+        elif b.get("text"):
+            out.append(str(b["text"]))
+    return ("\n".join(x for x in out if x))[:limit]
+
+
+def sec_draft(ctx):
+    """READ-ONLY: a draft that is waiting in the approval list, in full (the text the owner would approve), with its doubts in plain words. Without a number: what is waiting."""
+    t = ctx["tracker"]
+    day = t.get("list_day") or ctx["now"].strftime("%Y-%m-%d")
+    n = ctx.get("item")
+    if not n:
+        rows = t.all("SELECT number, kind, platform, topic FROM items WHERE day = ? AND status = 'pending' ORDER BY COALESCE(number, 9999), id", (day,))
+        if not rows:
+            return "Nothing is waiting in the approval list of %s." % day
+        return "Waiting in the approval list of %s:\n%s\nAsk again with the number (item) to read one in full." % (
+            day, "\n".join("%s. %s - %s" % (r["number"] or "-", words.KIND_WORDS.get(r["kind"], r["kind"]), clip(r["topic"], 50)) for r in rows[:14]))
+    row = t.one("SELECT * FROM items WHERE day = ? AND number = ? ORDER BY (status = 'pending') DESC, id DESC LIMIT 1", (day, int(n)))
+    if not row:
+        return "Number %s is not on the approval list of %s." % (n, day)
+    try:
+        flags = json.loads(row["flags"] or "[]")
+    except ValueError:
+        flags = []
+    try:
+        payload = json.loads(row["payload"]) if row["payload"] else {}
+    except ValueError:
+        payload = {}
+    kind = words.KIND_WORDS.get(row["kind"], row["kind"])
+    out = ["Number %s (%s, %s) of %s:" % (row["number"], kind, row["status"], day), row["text"]]
+    if row["link"] and row["link"] not in row["text"]:
+        out.append(row["link"])
+    doubts, notes = words.plain_flags(flags)
+    out += ["Doubt: " + d for d in doubts] + ["Note: " + x for x in notes]
+    art = _article_text((payload or {}).get("article"))
+    if art:
+        out.append(art)
+    if row["writer"]:
+        out.append("Written by %s%s." % (row["writer"], (", checked by %s" % row["checker"]) if row["checker"] else ", not checked by a second model"))
+    return "\n".join(out)
+
+
 def _read_text_file(name, missing):
     try:
         with open(os.path.join(data_dir(), name), "r", encoding="utf-8") as fh:
@@ -598,21 +651,25 @@ def sec_fix(ctx):
 
 
 SECTION_FUNCS = {"doctor": sec_doctor, "now": sec_now, "ama": sec_ama, "queue": sec_queue, "calendar": sec_calendar, "events": sec_events, "giveaway": sec_giveaway, "roundup": sec_roundup,
-                 "lastrun": sec_lastrun, "models": sec_models, "errors": sec_errors, "versions": sec_versions, "jobs": sec_jobs, "variables": sec_variables, "manual": sec_manual, "fix": sec_fix}
+                 "lastrun": sec_lastrun, "models": sec_models, "errors": sec_errors, "versions": sec_versions, "jobs": sec_jobs, "variables": sec_variables, "manual": sec_manual, "fix": sec_fix, "draft": sec_draft}
 
 
-def make_ctx(now=None, door=None, tracker_path=None):
+def make_ctx(now=None, door=None, tracker_path=None, item=None):
     info = env_info()
     apply_settings(info)
-    return {"now": now_sast(now), "tracker": Tracker(tracker_path), "door": door}
+    return {"now": now_sast(now), "tracker": Tracker(tracker_path), "door": door, "item": item}
 
 
-def section(name, now=None, door=None, tracker_path=None):
+def section(name, now=None, door=None, tracker_path=None, item=None):
     """One section as plain text, with today's date on the first line. Unknown name: the list of sections. Never raises."""
     name = str(name or "doctor").strip().lower()
     if name not in SECTION_FUNCS:
         return "Unknown section. Use one of: " + ", ".join(SECTIONS) + "."
-    ctx = make_ctx(now, door, tracker_path)
+    try:
+        item = int(item) if item not in (None, "") else None
+    except (TypeError, ValueError):
+        item = None
+    ctx = make_ctx(now, door, tracker_path, item)
     try:
         body = SECTION_FUNCS[name](ctx)
     except Exception as err:                                           # a bug here must never break the chat

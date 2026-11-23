@@ -7,7 +7,7 @@ For when there is no shell (the WebUI terminal is off by design). Set the variab
   voice_check_all    the voice check on the primary and every fallback model
   coverage           the wiki coverage map: reads the wiki through the door, saves ONE draft ("Pixin: wiki coverage map")
   transcript_test    can this server fetch a YouTube transcript? tries three ways on the AMA video and prints what each saw
-  night_now / news / xflux_test / tracker / queue / voice_guide / telegram_test / ready_check / ama_check / events_check / giveaway_check / community_test / community_roundup_check   the night engine's one-off jobs (see pixin/night_job.py)
+  night_now / news / ama_wiki / xflux_test / tracker / queue / voice_guide / telegram_test / ready_check / ama_check / events_check / giveaway_check / community_test / community_roundup_check   the night engine's one-off jobs (see pixin/night_job.py)
   chain              which models Pixin answers with and WHY every other provider is out (no calls at all)
   probe              test again, now, the providers that are not in the chain (backoff timers ignored; daily budgets apply)
 
@@ -47,6 +47,7 @@ JOBS = {
     # the night engine (P3a-1): see pixin/night_job.py
     "night_now": [[os.path.join(HERE, "night_job.py"), "night_now"]],
     "news": [[os.path.join(HERE, "night_job.py"), "news"]],
+    "ama_wiki": [[os.path.join(HERE, "night_job.py"), "ama_wiki"]],
     "xflux_test": [[os.path.join(HERE, "night_job.py"), "xflux_test"]],
     "tracker": [[os.path.join(HERE, "night_job.py"), "tracker"]],
     "queue": [[os.path.join(HERE, "night_job.py"), "queue"]],

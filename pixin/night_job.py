@@ -39,6 +39,16 @@ def job_news(eng, day):
     return 0
 
 
+def job_ama_wiki(eng, day):
+    """Make the wiki recap draft that an AMA recap is missing (it has its X thread but the wiki step failed that night). Nothing is published."""
+    eng.prepare(day)
+    made, failed, lines = eng.ama_wiki_now()
+    for l in lines:
+        out(l)
+    out("wiki drafts made: %d, not made: %d" % (made, failed))
+    return 1 if failed else 0
+
+
 def job_xflux_test(eng, day):
     xf = eng.xf
     if not xf.key:
@@ -364,7 +374,7 @@ def job_ready_check(eng, day):
     return 0
 
 
-JOBS = {"news": job_news, "community_roundup_check": job_community_roundup_check, "community_test": job_community_test, "giveaway_check": job_giveaway_check, "events_check": job_events_check, "creators_check": job_creators_check, "ama_content": job_ama_content, "ama_check": job_ama_check, "ready_check": job_ready_check, "night_now": job_night_now, "xflux_test": job_xflux_test, "tracker": job_tracker, "queue": job_queue, "voice_guide": job_voice_guide, "telegram_test": job_telegram_test}
+JOBS = {"ama_wiki": job_ama_wiki, "news": job_news, "community_roundup_check": job_community_roundup_check, "community_test": job_community_test, "giveaway_check": job_giveaway_check, "events_check": job_events_check, "creators_check": job_creators_check, "ama_content": job_ama_content, "ama_check": job_ama_check, "ready_check": job_ready_check, "night_now": job_night_now, "xflux_test": job_xflux_test, "tracker": job_tracker, "queue": job_queue, "voice_guide": job_voice_guide, "telegram_test": job_telegram_test}
 
 
 def main(argv=None):

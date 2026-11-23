@@ -198,6 +198,7 @@ def unsupported_facts(text, facts):
     draft = strip_numbering(URL_RE.sub(" ", text or ""))
     draft = re.sub(r"\b(\d+)(?:st|nd|rd|th)\b", r"\1", draft)
     have = _numbers(re.sub(r"\b(\d+)(?:st|nd|rd|th)\b", r"\1", facts or ""))
+    draft = re.sub(r"['\u2019](\d\d)\b", lambda m: " " if ("20" + m.group(1)) in have else m.group(0), draft)             # '26 for 2026 is the year in the facts, not a new number
     bad = sorted(n for n in _numbers(draft) if n not in have)
     problems = ["the number %s is not in the facts" % n for n in bad[:5]]
     fhandles = {h.lower() for h in re.findall(r"@\w+", facts or "")} | {TAG}

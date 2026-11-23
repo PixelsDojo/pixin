@@ -23,6 +23,7 @@ CATALOG = [
     ("night", "night_now", "all of tonight's work now, then your list", "10 to 40 minutes", "main"),
     ("ama", "ama_content", "the AMA recap (X thread and wiki draft) from the transcript you sent, then your list", "10 to 40 minutes", "main"),
     ("news", "news", "reads the Pixels Post for news and events", "a minute", "main"),
+    ("wiki", "ama_wiki", "makes the wiki draft that an AMA recap is missing (when the recap only has its X thread)", "a few minutes", "main"),
     ("roundup", "community_roundup_check", "a trial of the Saturday community round-up: shows what it would feature, saves and posts nothing (uses the hub's daily limit)", "a minute", "main"),
     ("voice", "voice_guide", "studies the Pixels Dojo X posts and drafts your writing style (uses X reads)", "a few minutes", "main"),
     ("events", "events_check", "a trial: which events I can read from the Pixels Post right now (nothing saved or sent)", "a minute", "check"),

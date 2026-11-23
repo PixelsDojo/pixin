@@ -253,10 +253,19 @@ class Store:
         return [self._decode(r) for r in self.all(sql + " ORDER BY COALESCE(number, 9999), id", tuple(params))]
 
     def number_items(self, day):
-        """Give today's pending items their list numbers 1..n (stable order: by id). Returns the numbered items."""
-        pend = [r for r in self.items_for(day) if r["status"] == "pending"]
-        for i, r in enumerate(pend, 1):
-            self.exec("UPDATE items SET number = ? WHERE id = ?", (i, r["id"]))
+        """One number per item for the whole day, given once and never changed or reused: a new pending item gets the next free number (1, 2, 3 ... in order), an item that already has
+        its number keeps it, so what the owner saw in an earlier list ("show 3", "yes 3") always means the same item. Older releases renumbered the pending items every time and left the
+        old numbers on decided items; that duplicated numbers and "show 1" opened an older tweet. Such duplicates are repaired here (the pending item keeps the number, the decided
+        one loses it). Returns the pending items."""
+        for d in self.all("SELECT number FROM items WHERE day = ? AND number IS NOT NULL GROUP BY number HAVING COUNT(*) > 1", (day,)):
+            rows = self.all("SELECT id FROM items WHERE day = ? AND number = ? ORDER BY (status = 'pending') DESC, id DESC", (day, d["number"]))
+            for r in rows[1:]:
+                self.exec("UPDATE items SET number = NULL WHERE id = ?", (r["id"],))
+        row = self.one("SELECT COALESCE(MAX(number), 0) AS m FROM items WHERE day = ?", (day,))
+        n = int((row or {}).get("m") or 0)
+        for r in self.all("SELECT id FROM items WHERE day = ? AND status = 'pending' AND number IS NULL ORDER BY id", (day,)):
+            n += 1
+            self.exec("UPDATE items SET number = ? WHERE id = ?", (n, r["id"]))
         return self.items_for(day, "pending")
 
     def append_numbers(self, day, item_ids):
@@ -271,7 +280,8 @@ class Store:
         return out
 
     def by_number(self, day, number):
-        r = self.one("SELECT * FROM items WHERE day = ? AND number = ?", (day, number))
+        """The item with this number on the day's list (a pending one first, then the newest)."""
+        r = self.one("SELECT * FROM items WHERE day = ? AND number = ? ORDER BY (status = 'pending') DESC, id DESC LIMIT 1", (day, number))
         return self._decode(r)
 
     def set_status(self, item_id, status, now=None):

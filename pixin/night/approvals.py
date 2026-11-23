@@ -88,16 +88,25 @@ def render_item(it, full=False):
     lines = [head, body]
     if it["link"] and it["link"] not in it["text"]:
         lines.append(it["link"])
+    doubts, notes = words.plain_flags(it["flags"], it.get("number"))
+    for d in doubts:
+        lines.append("⚠ " + d)
+    for n in notes:
+        lines.append("Note: " + n)
     if it["writer"]:
         lines.append("Details: written by %s%s" % (it["writer"], (", checked by %s" % it["checker"]) if it["checker"] else ", NOT checked by a second model"))
     if it["flags"]:
-        lines.append("Worth a look: " + "; ".join(it["flags"]))
+        lines.append("Details: " + "; ".join(it["flags"]))
     return "\n".join(lines)
 
 
 def render_line(it):
-    """One plain line for the daily list: number, what it is, the first words."""
-    return "%d. %s - %s%s" % (it["number"], label(it), words.preview(it["text"], 80 if it["kind"] == "question" else 60), " ⚠" if it["flags"] else "")
+    """One plain line for the daily list: number, what it is, the first words. An item with a doubt gets its OWN line under it: the doubt in plain words and how to read it."""
+    line = "%d. %s - %s" % (it["number"], label(it), words.preview(it["text"], 80 if it["kind"] == "question" else 60))
+    doubts, _notes = words.plain_flags(it["flags"], it["number"])
+    if doubts:
+        line += "\n   ⚠ %s%s Type show %d to read it." % (doubts[0], "" if len(doubts) == 1 else " (and %d more)" % (len(doubts) - 1), it["number"])
+    return line
 
 
 def render_list(store, day, header_extra=""):
@@ -111,9 +120,7 @@ def render_list(store, day, header_extra=""):
         head.append("Nothing needs your yes today. ✅")
     else:
         head.append("I have %s for you." % words.plural(len(items), "thing"))
-        if any(it["flags"] for it in items):
-            head.append("A ⚠ means it is worth a closer look.")
-        head.append("Type show 1 to read one in full, or yes 1 to approve it.")
+        head.append("Type show %d to read one in full, or yes %d to approve it." % (items[0]["number"], items[0]["number"]))
     parts = head + [""]
     for it in items:
         parts.append(render_line(it))
@@ -364,7 +371,7 @@ class Approvals:
             return "I could not rewrite number %d just now. Nothing changed. Type the same edit again in a minute." % n
         self.store.revise(it["id"], out["text"], writer=out["writer"], flags=out["flags"])
         it = self.store.item(it["id"])
-        return "Number %d is rewritten. Here it is:\n%s%s\nType yes %d to approve it." % (n, it["text"], ("\n⚠ Worth a look: " + "; ".join(out["flags"])) if out["flags"] else "", n)
+        return "Number %d is rewritten. Here it is:\n%s%s\nType yes %d to approve it." % (n, it["text"], ("".join("\n⚠ " + d for d in words.plain_flags(out["flags"])[0])), n)
 
     def _note(self, n, text):
         it = self.store.by_number(self.list_day(), n)

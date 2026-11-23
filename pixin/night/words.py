@@ -67,6 +67,47 @@ def plain_reason(raw, default="It did not pass my checks."):
     return default
 
 
+# a flag on an item (as the code wrote it) -> ("doubt" | "note", one plain sentence). A doubt is something she should look at; a note is only information.
+_FLAGS = [
+    (r"approving this also saves the wiki recap DRAFT", "note", "If you approve it, I also save the wiki recap as a draft. Nobody can see it until you publish it."),
+    (r"the wiki recap was NOT made", "doubt", "Only the X thread was made, the wiki draft could not be made. Type run wiki to try the wiki draft again."),
+    (r"is named in the AMA but .* handle is not known", "doubt", None),                                    # filled in by plain_flag (needs the name)
+    (r"the transcript was very long", "doubt", "The transcript was very long, so I only read the first part of it."),
+    (r"part\(s\) of the transcript could not be read", "doubt", "Some parts of the transcript could not be read tonight, so the recap may miss things."),
+    (r"example posts pasted by the owner", "note", "It also learned from the posts you pasted."),
+    (r"no 'moved' wording", "note", "This is the first round-up, so it does not say what moved."),
+    (r"exploit/botting", "doubt", "It mentions something that sounds like an exploit or botting. Please check it."),
+    (r"numbers from your text that are not in the article", "doubt", "Some numbers from your text are missing in the article. Please check them."),
+    (r"is not in the facts|fact-checker|checker:|checker said|NOT checked", "doubt", "My second reader was not sure about it."),
+    (r"daily cap|hub", "note", "The community hub's daily limit was reached while I was reading it, so I may have missed a view."),
+]
+
+
+def plain_flag(raw, number=None):
+    """-> ("doubt" or "note", a plain sentence) for one flag. Unknown flags are a doubt with a safe generic sentence (the raw text stays in 'show N')."""
+    import re as _re
+    text = str(raw or "")
+    for pat, kind, sentence in _FLAGS:
+        if _re.search(pat, text, _re.I):
+            if sentence is None:
+                m = _re.match(r"^\s*(\S+) is named in the AMA", text)
+                name = m.group(1) if m else "A host"
+                return kind, "I do not know %s's X name, so I did not tag them. To add it, type: handle %s @name" % (name, name.lower())
+            return kind, sentence
+    return "doubt", "Something about it needs a closer look."
+
+
+def plain_flags(flags, number=None):
+    """-> ([doubt sentences], [note sentences]), each sentence once."""
+    doubts, notes = [], []
+    for f in flags or []:
+        kind, s = plain_flag(f, number)
+        bucket = doubts if kind == "doubt" else notes
+        if s not in bucket:
+            bucket.append(s)
+    return doubts, notes
+
+
 def dropped_line(topic, raw, retry=False):
     """The one-line note for a draft that did not make it. No action is needed, and it says so. retry=True: the work is kept and tried again tomorrow night."""
     if retry:
