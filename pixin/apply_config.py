@@ -18,9 +18,6 @@ import shutil
 import sys
 import time
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import chain_roles  # noqa: E402
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 HERMES_HOME = os.environ.get("HERMES_HOME", "/opt/data")
 DATA_DIR = os.environ.get("PIXIN_DATA_DIR", os.path.join(HERMES_HOME, "pixin"))
@@ -46,7 +43,7 @@ PIXIN_MCP_SCRIPT = "/opt/pixin/pixin_mcp.py"
 PIXIN_MCP_TOOLS = ["wiki_search", "wiki_read", "game_lookup", "wiki_create_draft", "list_my_drafts", "pixin_status"]
 PLUGINS_SRC = os.path.join(HERE, "plugins")                     # Pixin's own plugins (the date line on every turn), copied into HERMES_HOME/plugins
 PLUGINS_DEST = os.path.join(HERMES_HOME, "plugins")
-PIXIN_PLUGINS = ["pixin-clock", "pixin-chain"]
+PIXIN_PLUGINS = ["pixin-clock"]
 
 
 def pixin_mcp_servers():
@@ -98,10 +95,9 @@ def providers_by_name():
     return {p["name"]: p for p in raw.get("providers", []) if isinstance(p, dict) and p.get("name")}
 
 
-def build_config(existing, models, providers, marks=None):
-    """Return the new config dict. Pure function: no file access (unit-tested). marks: {"provider|model": until} the chat marked as not answering (chain_roles): those models go to the END of the chain."""
+def build_config(existing, models, providers):
+    """Return the new config dict. Pure function: no file access (unit-tested)."""
     cfg = dict(existing) if isinstance(existing, dict) else {}
-    marks = marks or {}
 
     # Stamp the current schema version: an unstamped config makes Hermes "migrate" it from 0 on every boot.
     cfg["_config_version"] = agent_config_version()
@@ -153,14 +149,12 @@ def build_config(existing, models, providers, marks=None):
             spec = (providers.get(entry["provider"]) or {}).get("agent") or {}
             return spec.get("provider", entry["provider"])
 
-        ordered = chain_roles.demote([selection["primary"]] + list(selection.get("fallbacks") or []), marks, agent_name)      # a model that did not answer goes last for a while
-        cfg["model"] = {"provider": agent_name(ordered[0]), "default": ordered[0]["model"]}
-        cfg["fallback_providers"] = [{"provider": agent_name(e), "model": e["model"]} for e in ordered[1:]]
-        stale = chain_roles.chat_stale_seconds()
+        cfg["model"] = {"provider": agent_name(selection["primary"]), "default": selection["primary"]["model"]}
+        cfg["fallback_providers"] = [{"provider": agent_name(e), "model": e["model"]}
+                                     for e in selection.get("fallbacks") or []]
     else:
         cfg.pop("model", None)
         cfg["fallback_providers"] = []
-        stale = None
 
     # Providers Pixin manages are the custom ones named in providers.json (Groq, ...). They are rewritten from scratch each
     # time; no marker key is stored in the entry (the agent warns about unknown keys). A leftover entry from an older
@@ -172,13 +166,6 @@ def build_config(existing, models, providers, marks=None):
             del prov[name]
     for name, entry in custom.items():
         prov[name] = dict(entry)
-    if stale:                                                          # a model that does not answer in this many seconds is given up on (Hermes: next model), instead of waiting minutes
-        for entry in ([selection["primary"]] + list(selection.get("fallbacks") or [])) if selection else []:
-            nm = ((providers.get(entry["provider"]) or {}).get("agent") or {}).get("provider", entry["provider"])
-            prov[nm] = dict(prov.get(nm) or {}, stale_timeout_seconds=stale)
-        agent = dict(cfg.get("agent") or {})
-        agent["api_max_retries"] = 1                                    # one attempt per model, then the next one (the default is 3 attempts with minutes of waiting)
-        cfg["agent"] = agent
     cfg["providers"] = prov
     return cfg
 
@@ -372,7 +359,7 @@ def drifted(yaml):
     existing, models = load_inputs(yaml)
     if not os.path.exists(CONFIG_PATH) or not os.path.exists(MARKER):
         return True
-    return build_config(existing, models, providers_by_name(), chain_roles.read_marks()) != existing or not soul_is_current() or not plugins_are_current()
+    return build_config(existing, models, providers_by_name()) != existing or not soul_is_current() or not plugins_are_current()
 
 
 # Which variables the self-knowledge tools may report: NAMES that are set / not set (never values), and a few settings that are not secret (their values). Written at every boot,
@@ -405,7 +392,7 @@ def main(argv=()):
     if owner:
         os.chown(DATA_DIR, owner[0], owner[1])
     existing, models = load_inputs(yaml)
-    cfg = build_config(existing, models, providers_by_name(), chain_roles.read_marks())
+    cfg = build_config(existing, models, providers_by_name())
     atomic_write(CONFIG_PATH, render(yaml, cfg), 0o640, owner=owner)
     atomic_write(MARKER, "applied %d\n" % int(time.time()), 0o644, owner=owner)
     install_soul(owner)

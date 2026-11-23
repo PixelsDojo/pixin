@@ -52,7 +52,7 @@ class ClockPlugin(unittest.TestCase):
 class Config(unittest.TestCase):
     def test_only_pixins_plugin_is_enabled_and_memory_is_on_with_write_approval_off(self):
         cfg = apply_config.build_config({"plugins": {"enabled": ["other", "kanban"], "x": 1}}, None, {})
-        self.assertEqual(cfg["plugins"]["enabled"], ["pixin-clock", "pixin-chain"])
+        self.assertEqual(cfg["plugins"]["enabled"], ["pixin-clock"])
         self.assertEqual(cfg["plugins"]["x"], 1)
         self.assertIs(cfg["memory"]["memory_enabled"], True)
         self.assertIs(cfg["memory"]["write_approval"], False)
@@ -66,7 +66,7 @@ class Config(unittest.TestCase):
         try:
             dest = os.path.join(tmp, "plugins")
             self.assertFalse(apply_config.plugins_are_current(dest=dest))
-            self.assertEqual(apply_config.install_plugins(None, dest=dest), ["pixin-clock", "pixin-chain"])
+            self.assertEqual(apply_config.install_plugins(None, dest=dest), ["pixin-clock"])
             self.assertTrue(apply_config.plugins_are_current(dest=dest))
             self.assertEqual(os.stat(os.path.join(dest, "pixin-clock", "__init__.py")).st_mode & 0o777, 0o644)
             with open(os.path.join(dest, "pixin-clock", "__init__.py"), "a") as fh:

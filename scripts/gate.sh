@@ -848,22 +848,16 @@ print("yes" if any(r["server"] == "openrouter" and r.get("status") == 200 and "c
 PYEND
 )"
 
-echo "== 18b. a model that does not answer: the real-size probe, the time limit, one attempt, demotion for a while (chat too), and the roles"
+echo "== 18b. the probe sends a REAL-SIZE request (system prompt + nine tools): a model that does not answer it in time is only a last resort; and the roles (chat / writer / checker / reader)"
 docker rm -f "$CTN" >/dev/null 2>&1
 rm -f "$WORK/flag-openrouter" "$WORK/flag-hang"
 docker volume rm -f "$VOL" >/dev/null 2>&1                  # a FRESH volume: results of earlier sections (made with the 60 s limit) must not be reused
 : > "$WORK/calls.jsonl"
-start_container "${ALL_KEYS[@]}" "${RO_VARS[@]}" -e PIXIN_CHAT_STALE_SECONDS=4 -e PIXIN_CHAT_DEMOTE_MINUTES=2
-check "(hang test) Pixin becomes healthy" "$(wait_health && echo yes || echo no)"
+start_container "${ALL_KEYS[@]}" "${RO_VARS[@]}" -e PIXIN_CHAT_STALE_SECONDS=4
+check "(real-size test) Pixin becomes healthy" "$(wait_health && echo yes || echo no)"
 for i in $(seq 1 100); do docker exec $CTN grep -q '"realTested": true' /opt/data/pixin/models.json 2>/dev/null && docker exec $CTN grep -q '"selection": {' /opt/data/pixin/models.json 2>/dev/null && break; sleep 3; done
 read -r PRIM NFB NOTHER _ _ _ <<< "$(cfg_py)"
 check "the primary is the OpenRouter stand-in (got: $PRIM)" "$(yn "$PRIM" openrouter)"
-check "config.yaml gives every model in the chain a time limit (stale_timeout_seconds: 4) and ONE attempt (agent.api_max_retries: 1)" "$(docker exec $CTN cat /opt/data/config.yaml | python3 -c '
-import sys, yaml
-c = yaml.safe_load(sys.stdin) or {}
-prov = c.get("providers") or {}
-names = [(c.get("model") or {}).get("provider")] + [f.get("provider") for f in c.get("fallback_providers") or []]
-print("yes" if (c.get("agent") or {}).get("api_max_retries") == 1 and names and all((prov.get(n) or {}).get("stale_timeout_seconds") == 4 for n in names) else "no")')"
 echo "  INFO  probe log: $(docker logs $CTN 2>&1 | grep -E 'pixin-probe\] (real-size|done|probing|the website)' | tail -12 | cut -c1-160 | tr '\n' '|')"
 echo "  INFO  models.json real-size fields: $(docker exec -i $CTN /opt/hermes/.venv/bin/python - <<'PYEND' 2>&1 | tail -3
 import json
@@ -888,59 +882,13 @@ chat = [e["model"] for e in roles.get("chat", [])]
 print("yes" if slow and fast and roles.get("writer") and roles.get("checker") and roles.get("reader") and chat and not any("c-0.9" in x for x in chat) else "no")
 PYEND
 )"
-login "$WORK/jar18" $PASS_WEB >/dev/null
-SID=$(curl -s -b "$WORK/jar18" -X POST -H 'Content-Type: application/json' -d '{}' $B/api/session/new | python3 -c 'import json,sys;print(json.load(sys.stdin)["session"]["session_id"])')
-R=$(ask18 "Hello, baseline before the hang")
-check "baseline: the primary answers normally ('$R')" "$(yn "$R" "Hello from the fake model.")"
-: > "$WORK/calls.jsonl"
-touch "$WORK/flag-hang"                  # from now on the primary accepts a chat request and does not answer for 25 s
-T0=$(date +%s)
-R=$(ask18 "Answer please, the first model hangs")
-T1=$(date +%s)
-check "the reply was NOT lost and did not wait for the hanging model: answered ('$R') in $((T1 - T0)) s (limit 60 s; the model limit is 4 s)" "$([ "$R" = "Hello from the fake model." ] && [ $((T1 - T0)) -le 60 ] && echo yes || echo no)"
-echo "  INFO  requests during the hang: $(python3 - "$WORK/calls.jsonl" <<'PYEND'
-import json, sys
-rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
-print([(r["server"], r["model"], r.get("status"), len(r.get("tools") or [])) for r in rows][:12])
-PYEND
-)"
-echo "  INFO  chat-slow.json: $(docker exec $CTN cat /opt/data/pixin/chat-slow.json 2>&1 | head -c 300) | chat-errors.log: $(docker exec $CTN tail -n 5 /opt/data/pixin/chat-errors.log 2>&1 | cut -c1-260 | tr '\n' '|')"
-echo "  INFO  hermes log: $(docker exec $CTN sh -c 'ls /opt/data/logs 2>/dev/null | head -5; tail -n 400 /opt/data/logs/agent.log /opt/data/logs/errors.log 2>/dev/null | grep -iE "timed out|stale|fallback|api_request_error|pixin-chain|plugin" | tail -8' 2>&1 | cut -c1-220 | tr '\n' '|')"
-check "the hanging primary was asked and ANOTHER provider answered" "$(python3 - "$WORK/calls.jsonl" <<'PYEND'
-import json, sys
-rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
-asked = any(r["server"] == "openrouter" and "clarify" in r["tools"] for r in rows)
-other = any(r["server"] != "openrouter" and r.get("status") == 200 and "clarify" in r["tools"] for r in rows)
-print("yes" if asked and other else "no")
-PYEND
-)"
-for i in $(seq 1 40); do docker exec $CTN cat /opt/data/pixin/chat-slow.json 2>/dev/null | grep -q 'openrouter|' && break; sleep 2; done
-check "the pixin-chain plugin noted the model that did not answer (chat-slow.json names the OpenRouter stand-in, for 2 minutes)" "$(docker exec $CTN cat /opt/data/pixin/chat-slow.json 2>/dev/null | grep -q 'openrouter|' && echo yes || echo no)"
-for i in $(seq 1 45); do read -r PRIM _ _ _ _ _ <<< "$(cfg_py)"; [ "$PRIM" != openrouter ] && break; sleep 3; done
-LASTFB=$(docker exec $CTN cat /opt/data/config.yaml | python3 -c 'import sys, yaml; c = yaml.safe_load(sys.stdin) or {}; print((c.get("fallback_providers") or [{}])[-1].get("provider"))')
-check "within a minute the config moved the hanging model to the END of the chain (primary now: $PRIM, last fallback: $LASTFB)" "$([ "$PRIM" != openrouter ] && [ "$LASTFB" = openrouter ] && echo yes || echo no)"
-: > "$WORK/calls.jsonl"
-SID=$(curl -s -b "$WORK/jar18" -X POST -H 'Content-Type: application/json' -d '{}' $B/api/session/new | python3 -c 'import json,sys;print(json.load(sys.stdin)["session"]["session_id"])')    # a NEW chat starts on the new first model (an open chat keeps the model it started with)
-T0=$(date +%s)
-R=$(ask18 "A second question while the model is demoted")
-T1=$(date +%s)
-check "a new chat goes straight to a working model: answered ('$R') in $((T1 - T0)) s with no new request to the hanging one" "$(python3 - "$WORK/calls.jsonl" "$((T1 - T0))" <<'PYEND'
-import json, sys
-rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
-hung = [r for r in rows if r["server"] == "openrouter" and "clarify" in r["tools"]]
-done = [r for r in rows if r["server"] != "openrouter" and r.get("status") == 200 and "clarify" in r["tools"]]
-print("yes" if not hung and done and int(sys.argv[2]) <= 20 else "no")
-PYEND
-)"
-rm -f "$WORK/flag-hang"
-for i in $(seq 1 90); do read -r PRIM _ _ _ _ _ <<< "$(cfg_py)"; [ "$PRIM" = openrouter ] && break; sleep 3; done
-check "after the 2 minutes the mark has run out and the model is back at the TOP of the chain (primary: $PRIM)" "$(yn "$PRIM" openrouter)"
 
+login "$WORK/jar18" $PASS_WEB >/dev/null                     # the next section talks to this container: a new login and a new chat
+SID=$(curl -s -b "$WORK/jar18" -X POST -H 'Content-Type: application/json' -d '{}' $B/api/session/new | python3 -c 'import json,sys;print(json.load(sys.stdin)["session"]["session_id"])')
 [ -n "${GATE_STOP_AFTER_18B:-}" ] && { echo "(GATE_STOP_AFTER_18B: stopped after 18b)"; exit 1; }
 
 echo "== 19. HTTP 400 'tool call validation failed' (a model that invents tool names): the reply is not lost, and the primary is not stopped"
 : > "$WORK/calls.jsonl"
-SID=$(curl -s -b "$WORK/jar18" -X POST -H 'Content-Type: application/json' -d '{}' $B/api/session/new | python3 -c 'import json,sys;print(json.load(sys.stdin)["session"]["session_id"])')    # a new chat: it starts on the primary again (the chat of section 18b was started while the primary was demoted)
 touch "$WORK/flag-badtool"               # from now on the primary answers Groq's 400 for every request that offers tools
 R=$(ask18 "Please list my drafts")
 rm -f "$WORK/flag-badtool"

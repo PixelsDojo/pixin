@@ -110,7 +110,7 @@ def lines(models, providers, now=None, ledger=None, budgets=None):
 
 
 def role_lines(sel, by_name, now):
-    """The chains by job (chat / writer / checker / reader), the real-size test results, and the models that did not answer in the chat and are moved to the end for a while."""
+    """The chains by job (chat / writer / checker / reader) and the real-size test results."""
     out = []
     roles = (sel or {}).get("roles") or {}
     for role, label in (("chat", "CHAT (what you talk to; the Llama family is left out)"), ("writer", "WRITER (night posts)"), ("checker", "CHECKER (second reader: strong models, never the writer's provider)"),
@@ -125,12 +125,9 @@ def role_lines(sel, by_name, now):
                 tested.append("%s/%s %s %.1f s%s" % (st["name"], r["model"], "answered" if r.get("realOk") else "FAILED", (r.get("realMs") or 0) / 1000.0,
                                                     (" (%s)" % r["realError"]) if r.get("realError") else ""))
     if tested:
-        out.append(P + "real-size request (about 5,900 tokens with the nine tools, the chat's own limit of %d s): %s" % (chain_roles.chat_stale_seconds(), "; ".join(tested[:10])))
+        out.append(P + "real-size request (about 5,900 tokens with the nine tools, the limit of %d s): %s" % (chain_roles.chat_stale_seconds(), "; ".join(tested[:10])))
     else:
         out.append(P + "real-size request: not tested yet (the probe runs it for the best models of each provider, a few a day)")
-    marks = chain_roles.read_marks(now)
-    if marks:
-        out.append(P + "moved to the END of the chat chain because they did not answer in the chat: " + ", ".join("%s (until %s)" % (k.replace("|", "/"), pm.utc(v)) for k, v in sorted(marks.items())))
     return out
 
 

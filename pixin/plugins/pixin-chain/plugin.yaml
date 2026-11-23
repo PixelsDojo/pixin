@@ -1,6 +1,0 @@
-name: pixin-chain
-version: "1.0.0"
-description: "Notes when a chat model does not answer (a timeout, a stalled stream, a server failure) in a small file on the volume. The config writer then moves that model to the end of the chain for 30 minutes and Hermes uses the next one. Writes one small file; no tools, no network."
-author: "Pixin"
-provides_hooks:
-  - api_request_error

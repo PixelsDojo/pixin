@@ -60,9 +60,12 @@ class NoDrift(unittest.TestCase):
         for bad in BANNED:
             self.assertNotIn(bad, text)
         for want in ("Step 1: ask Pixin", "Step 2: the usual problems", "Step 3: look at the logs", "Never delete the Railway volume", "Step 4: when you need Claude Code",
-                     "REPORT FIRST", "Never push to main unless the full scripts/gate.sh passes", "Push only to main", "PIXIN_RUN_ONCE=ama_content:2", "show dropped", "pixin-night"):
+                     "If chat is slow or doesn't answer: start a new chat. Old chats keep the model they started with.", "REPORT FIRST", "Never push to main unless the full scripts/gate.sh passes", "Push only to main", "PIXIN_RUN_ONCE=ama_content:2", "show dropped", "pixin-night"):
             self.assertIn(want, text)
         self.assertIn("never shows a secret", text)
+
+    def test_the_short_guide_says_to_start_a_new_chat(self):
+        self.assertIn("If chat is slow or doesn't answer: start a new chat. Old chats keep the model they started with.", manual.fix_short())
 
     def test_the_short_texts_fit_the_status_tool(self):
         self.assertLess(len(manual.manual_short()), 3000)

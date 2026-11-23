@@ -1,18 +1,14 @@
-"""The model chain by role: the probe's real-size test, the Llama family kept out of chat, the per-role lists (chat / writer / checker / reader), a model that does not answer demoted for
-30 minutes (chat too), and the stale limit and single attempt written into Hermes' config."""
-import importlib.util
+"""The model chain by role: the probe's real-size test, the Llama family kept out of chat, and the per-role lists (chat / writer / checker / reader)."""
 import json
 import os
 import sys
 import tempfile
 import time
-import types
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "pixin"))
-import apply_config  # noqa: E402
 import chain_report  # noqa: E402
 import chain_roles  # noqa: E402
 import probe_models as pm  # noqa: E402
@@ -27,13 +23,6 @@ PRIORITY = {"nvidia": 1, "mistral": 2, "gemini": 3, "cerebras": 4, "cloudflare":
 PROVIDERS = [{"name": n, "allowance": a} for n, a in (("nvidia", 600000), ("gemini", 1500000), ("groq", 500000), ("cloudflare", 150000), ("openrouter", 100000))]
 
 
-def plugin():
-    spec = importlib.util.spec_from_file_location("pixin_chain_test", os.path.join(ROOT, "pixin", "plugins", "pixin-chain", "__init__.py"))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
 def the_owners_providers():
     """Her chain of 15 Nov: NVIDIA nemotron, Cloudflare llama-4-scout, OpenRouter ernie, Groq qwen + gpt-oss, OpenRouter particle, Gemini."""
     return [TP.status("nvidia", TP.result("nvidia", "nemotron-3-ultra", hard_ms=900)),
@@ -41,51 +30,6 @@ def the_owners_providers():
             TP.status("openrouter", TP.result("openrouter", "ernie-5.5-flash:free", hard_ms=500), TP.result("openrouter", "particle-1:free", tier_hard=5, hard_ms=300)),
             TP.status("groq", TP.result("groq", "qwen3.8-27b", hard_ms=250), TP.result("groq", "gpt-oss-20b", tier_hard=5, hard_ms=150)),
             TP.status("gemini", TP.result("gemini", "gemini-flash-lite", kind="gemini", hard_ms=400))]
-
-
-class Marks(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.mkdtemp()
-        self.path = os.path.join(self.tmp, "chat-slow.json")
-
-    def test_a_model_that_does_not_answer_is_marked_for_30_minutes_then_comes_back(self):
-        self.assertTrue(chain_roles.write_mark("cloudflare", "llama-4-scout", now=1000, path=self.path))
-        self.assertEqual(chain_roles.read_marks(now=1000 + 29 * 60, path=self.path), {"cloudflare|llama-4-scout": 1000 + 30 * 60})
-        self.assertEqual(chain_roles.read_marks(now=1000 + 31 * 60, path=self.path), {})
-        chain_roles.write_mark("groq", "qwen", now=2000, path=self.path, minutes=5)
-        chain_roles.write_mark("cloudflare", "llama-4-scout", now=2001, path=self.path)
-        self.assertEqual(sorted(chain_roles.read_marks(now=2002, path=self.path)), ["cloudflare|llama-4-scout", "groq|qwen"])
-
-    def test_the_marked_models_go_last_in_their_old_order(self):
-        chain = [{"provider": "nvidia", "model": "n"}, {"provider": "cloudflare", "model": "l"}, {"provider": "groq", "model": "q"}, {"provider": "gemini", "model": "g"}]
-        out = chain_roles.demote(chain, {"nvidia|n": 9e99, "groq|q": 9e99}, lambda e: e["provider"])
-        self.assertEqual([e["model"] for e in out], ["l", "g", "n", "q"])
-        self.assertEqual(chain_roles.demote(chain, {}, lambda e: e["provider"]), chain)
-
-    def test_what_counts_as_not_answering(self):
-        for t in (("ReadTimeout", "x", None), ("APIConnectionError", "Connection error.", None), ("E", "Non-streaming API call timed out after 61s with no response", None), ("E", "stream stalled", None), ("APIError", "bad gateway", 502),
-                  ("APIError", "", 504), ("E", "server error", 500)):
-            self.assertTrue(chain_roles.is_timeout(*t), t)
-        for t in (("RateLimitError", "too many requests", 429), ("BadRequest", "tool call validation failed", 400), ("Auth", "no", 401), ("E", "overloaded", 529), ("E", "boring", None)):
-            self.assertFalse(chain_roles.is_timeout(*t), t)
-
-    def test_the_chat_plugin_decides_like_the_module_and_writes_the_same_file(self):
-        m = plugin()
-        for t in (("ReadTimeout", "x", None), ("E", "timed out", None), ("APIConnectionError", "Connection error.", None), ("A", "x", 502), ("R", "x", 429), ("B", "x", 400), ("E", "overloaded", 529), ("E", "boring", None)):
-            self.assertEqual(m.is_timeout(*t), chain_roles.is_timeout(*t), t)
-        path = os.path.join(self.tmp, "plug.json")
-        m._path = lambda: path
-        seen = []
-        m.register(types.SimpleNamespace(register_hook=lambda name, fn: seen.append((name, fn))))
-        self.assertEqual([n for n, _ in seen], ["api_request_error"])
-        seen[0][1](provider="cloudflare", model="llama-4-scout", error={"type": "ReadTimeout", "message": "timed out"}, status_code=None)
-        seen[0][1](provider="groq", model="qwen", error={"type": "RateLimitError", "message": "429"}, status_code=429)
-        self.assertEqual(list(chain_roles.read_marks(path=path)), ["cloudflare|llama-4-scout"])               # a 429 is Hermes' business, not a hang
-        manifest = open(os.path.join(ROOT, "pixin", "plugins", "pixin-chain", "plugin.yaml")).read()
-        self.assertIn("provides_hooks:\n  - api_request_error", manifest)
-        code = open(os.path.join(ROOT, "pixin", "plugins", "pixin-chain", "__init__.py")).read()
-        for bad in ("urllib", "socket", "subprocess", "requests", "register_tool", "environ[\"", "KEY"):
-            self.assertNotIn(bad, code)
 
 
 class RealRequest(unittest.TestCase):
@@ -287,58 +231,20 @@ class NightChains(unittest.TestCase):
         self.assertEqual(seen[0][1], 3)
 
 
-class HermesConfig(unittest.TestCase):
-    SELECTION = {"selection": {"primary": {"provider": "nvidia", "model": "n-1"}, "fallbacks": [{"provider": "gemini", "model": "g-1"}, {"provider": "cloudflare", "model": "l-1"},
-                                                                                              {"provider": "groq", "model": "q-1"}]}}
-
-    def test_each_model_gets_a_time_limit_and_one_attempt_so_a_hang_fails_over(self):
-        cfg = apply_config.build_config({"agent": {"other": 1}}, self.SELECTION, TP.PROVIDERS)
-        for name in ("nvidia", "gemini", "cloudflare", "groq"):
-            self.assertEqual(cfg["providers"][name]["stale_timeout_seconds"], 45, name)
-        self.assertEqual(cfg["agent"], {"other": 1, "api_max_retries": 1})
-        os.environ["PIXIN_CHAT_STALE_SECONDS"] = "30"
-        try:
-            self.assertEqual(apply_config.build_config({}, self.SELECTION, TP.PROVIDERS)["providers"]["groq"]["stale_timeout_seconds"], 30)
-        finally:
-            os.environ.pop("PIXIN_CHAT_STALE_SECONDS")
-
-    def test_a_marked_model_moves_to_the_end_and_comes_back_when_the_mark_runs_out(self):
-        base = apply_config.build_config({}, self.SELECTION, TP.PROVIDERS)
-        self.assertEqual((base["model"]["provider"], [f["provider"] for f in base["fallback_providers"]]), ("nvidia", ["gemini", "cloudflare", "groq"]))
-        marked = apply_config.build_config({}, self.SELECTION, TP.PROVIDERS, marks={"nvidia|n-1": time.time() + 600, "cloudflare|l-1": time.time() + 600})
-        self.assertEqual((marked["model"]["provider"], [f["provider"] for f in marked["fallback_providers"]]), ("gemini", ["groq", "nvidia", "cloudflare"]))
-        again = apply_config.build_config({}, self.SELECTION, TP.PROVIDERS, marks={})
-        self.assertEqual(again, base)                                                                          # the marks ran out: the old order is back, byte for byte
-
-    def test_the_drift_check_sees_a_new_mark_and_its_end(self):
-        tmp = tempfile.mkdtemp()
-        path = os.path.join(tmp, "chat-slow.json")
-        chain_roles.write_mark("nvidia", "n-1", path=path)
-        self.assertEqual(list(chain_roles.read_marks(path=path)), ["nvidia|n-1"])
-        self.assertEqual(chain_roles.read_marks(now=time.time() + 31 * 60, path=path), {})
-
-
 class Report(unittest.TestCase):
-    def test_the_chain_report_shows_the_roles_the_real_size_results_and_the_marks(self):
+    def test_the_chain_report_shows_the_roles_and_the_real_size_results(self):
         sts = the_owners_providers()
         sts[1]["results"][0].update(realTested=True, realOk=False, realMs=61000, realError="timeout", realAt=1)
         sts[0]["results"][0].update(realTested=True, realOk=True, realMs=7200, realAt=1)
         sel = pm.choose(sts, priority=PRIORITY, roles=ROLES, providers=PROVIDERS)
         models = {"selection": sel, "providers": sts, "probed_at": 1}
-        tmp = tempfile.mkdtemp()
-        os.environ["PIXIN_DATA_DIR"] = tmp
-        try:
-            chain_roles.write_mark("gemini", "gemini-flash-lite")
-            text = "\n".join(chain_report.lines(models, [{"name": s["name"], "kind": "openai", "baseUrl": "http://x", "keyEnv": "NOPE"} for s in sts]))
-        finally:
-            os.environ.pop("PIXIN_DATA_DIR")
+        text = "\n".join(chain_report.lines(models, [{"name": s["name"], "kind": "openai", "baseUrl": "http://x", "keyEnv": "NOPE"} for s in sts]))
         self.assertIn("CHAT (what you talk to; the Llama family is left out): nvidia/nemotron-3-ultra", text)
         self.assertIn("WRITER (night posts)", text)
         self.assertIn("CHECKER", text)
         self.assertIn("AMA READER (transcript parts, alternating between the 2 providers", text)
         self.assertIn("cloudflare/llama-4-scout-17b FAILED 61.0 s (timeout)", text)
         self.assertIn("nvidia/nemotron-3-ultra answered 7.2 s", text)
-        self.assertIn("moved to the END of the chat chain because they did not answer in the chat: gemini/gemini-flash-lite", text)
 
 
 if __name__ == "__main__":
