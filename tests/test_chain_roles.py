@@ -63,7 +63,7 @@ class Marks(unittest.TestCase):
         self.assertEqual(chain_roles.demote(chain, {}, lambda e: e["provider"]), chain)
 
     def test_what_counts_as_not_answering(self):
-        for t in (("ReadTimeout", "x", None), ("E", "Non-streaming API call timed out after 61s with no response", None), ("E", "stream stalled", None), ("APIError", "bad gateway", 502),
+        for t in (("ReadTimeout", "x", None), ("APIConnectionError", "Connection error.", None), ("E", "Non-streaming API call timed out after 61s with no response", None), ("E", "stream stalled", None), ("APIError", "bad gateway", 502),
                   ("APIError", "", 504), ("E", "server error", 500)):
             self.assertTrue(chain_roles.is_timeout(*t), t)
         for t in (("RateLimitError", "too many requests", 429), ("BadRequest", "tool call validation failed", 400), ("Auth", "no", 401), ("E", "overloaded", 529), ("E", "boring", None)):
@@ -71,7 +71,7 @@ class Marks(unittest.TestCase):
 
     def test_the_chat_plugin_decides_like_the_module_and_writes_the_same_file(self):
         m = plugin()
-        for t in (("ReadTimeout", "x", None), ("E", "timed out", None), ("A", "x", 502), ("R", "x", 429), ("B", "x", 400), ("E", "overloaded", 529), ("E", "boring", None)):
+        for t in (("ReadTimeout", "x", None), ("E", "timed out", None), ("APIConnectionError", "Connection error.", None), ("A", "x", 502), ("R", "x", 429), ("B", "x", 400), ("E", "overloaded", 529), ("E", "boring", None)):
             self.assertEqual(m.is_timeout(*t), chain_roles.is_timeout(*t), t)
         path = os.path.join(self.tmp, "plug.json")
         m._path = lambda: path

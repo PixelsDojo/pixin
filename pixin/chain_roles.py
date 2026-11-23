@@ -85,4 +85,4 @@ def is_timeout(error_type, message, status_code):
         return True
     if isinstance(status_code, int) and status_code in (429, 529) or (isinstance(status_code, int) and 400 <= status_code < 500):
         return False
-    return any(w in text for w in ("timeout", "timed out", "stale", "no response", "did not answer", "stalled", "read operation"))
+    return any(w in text for w in ("timeout", "timed out", "stale", "no response", "did not answer", "stalled", "read operation", "connection error", "apiconnectionerror", "apitimeouterror"))
