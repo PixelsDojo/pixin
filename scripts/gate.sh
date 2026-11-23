@@ -940,6 +940,7 @@ check "after the 2 minutes the mark has run out and the model is back at the TOP
 
 echo "== 19. HTTP 400 'tool call validation failed' (a model that invents tool names): the reply is not lost, and the primary is not stopped"
 : > "$WORK/calls.jsonl"
+SID=$(curl -s -b "$WORK/jar18" -X POST -H 'Content-Type: application/json' -d '{}' $B/api/session/new | python3 -c 'import json,sys;print(json.load(sys.stdin)["session"]["session_id"])')    # a new chat: it starts on the primary again (the chat of section 18b was started while the primary was demoted)
 touch "$WORK/flag-badtool"               # from now on the primary answers Groq's 400 for every request that offers tools
 R=$(ask18 "Please list my drafts")
 rm -f "$WORK/flag-badtool"
