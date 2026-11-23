@@ -862,6 +862,13 @@ c = yaml.safe_load(sys.stdin) or {}
 prov = c.get("providers") or {}
 names = [(c.get("model") or {}).get("provider")] + [f.get("provider") for f in c.get("fallback_providers") or []]
 print("yes" if (c.get("agent") or {}).get("api_max_retries") == 1 and names and all((prov.get(n) or {}).get("stale_timeout_seconds") == 4 for n in names) else "no")')"
+echo "  INFO  probe log: $(docker logs $CTN 2>&1 | grep -E 'pixin-probe\] (real-size|done|probing|the website)' | tail -12 | cut -c1-160 | tr '\n' '|')"
+echo "  INFO  models.json real-size fields: $(docker exec -i $CTN /opt/hermes/.venv/bin/python - <<'PYEND' 2>&1 | tail -3
+import json
+m = json.load(open("/opt/data/pixin/models.json"))
+print(m.get("probe_version"), [(r["model"], r.get("tier"), r.get("realTested"), r.get("realOk")) for st in m["providers"] for r in st.get("results", [])][:12])
+PYEND
+)"
 check "the probe sent the REAL-SIZE request (about 24,000 characters with the nine tools) to the models" "$(python3 - "$WORK/calls.jsonl" <<'PYEND'
 import json, sys
 rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
