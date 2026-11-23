@@ -851,7 +851,8 @@ PYEND
 echo "== 18b. the probe sends a REAL-SIZE request (system prompt + nine tools): a model that does not answer it in time is only a last resort; and the roles (chat / writer / checker / reader)"
 docker rm -f "$CTN" >/dev/null 2>&1
 rm -f "$WORK/flag-openrouter" "$WORK/flag-hang"
-docker volume rm -f "$VOL" >/dev/null 2>&1                  # a FRESH volume: results of earlier sections (made with the 60 s limit) must not be reused
+VOL_MAIN=$VOL; VOL=pixin-gate-data-18b                      # its OWN fresh volume: results of earlier sections (made with the 45 s limit) must not be reused, and these (4 s limit) must not leak into the next sections
+docker volume rm -f "$VOL" >/dev/null 2>&1
 : > "$WORK/calls.jsonl"
 start_container "${ALL_KEYS[@]}" "${RO_VARS[@]}" -e PIXIN_CHAT_STALE_SECONDS=4
 check "(real-size test) Pixin becomes healthy" "$(wait_health && echo yes || echo no)"
@@ -883,6 +884,9 @@ print("yes" if slow and fast and roles.get("writer") and roles.get("checker") an
 PYEND
 )"
 
+docker rm -f "$CTN" >/dev/null 2>&1; docker volume rm -f "$VOL" >/dev/null 2>&1; VOL=$VOL_MAIN
+start_container "${ALL_KEYS[@]}" "${RO_VARS[@]}"                  # back on the main volume, as it was after section 18
+wait_health >/dev/null
 login "$WORK/jar18" $PASS_WEB >/dev/null                     # the next section talks to this container: a new login and a new chat
 SID=$(curl -s -b "$WORK/jar18" -X POST -H 'Content-Type: application/json' -d '{}' $B/api/session/new | python3 -c 'import json,sys;print(json.load(sys.stdin)["session"]["session_id"])')
 [ -n "${GATE_STOP_AFTER_18B:-}" ] && { echo "(GATE_STOP_AFTER_18B: stopped after 18b)"; exit 1; }
