@@ -10,15 +10,13 @@ Keep it under 60 lines, plain words. Update it in EVERY release commit, never as
 - Read docs/p3-spec.md and both READMEs before work. REPORT FIRST if anything is unclear.
 
 ## Live state
-- Live before this release: pixin 921c599 (fixes release 13), site 2edb88f.
-- This release (manual release 14, the commit that adds this line): site 9e8bef2 + pin.
-  1. Site: suggested edits. Door POST/GET /wiki/suggestions, admin page /admin/suggestions (before/after, Approve / Reject). Nothing changes until Approve. No page is deleted.
-  2. Pixin: night step "suggestions" (03:00 SAST, night/suggest.py): at most 3 a night, missing summaries first, then thin pages (Beginner first). One Telegram line each, sent with the 04:30 list.
-  3. The hang release (was docs/hang-release.patch): time limit + one attempt in Hermes config, 30-minute demotion of a slow model (pixin-chain plugin). The patch file is removed.
-- Next (not built yet): R2 Google Drive save (GDRIVE_* vars), R3 auto-posting to X (X_POSTING + 4 X keys).
+- Live before this release: pixin 079ad17 (release 14: suggested edits + hang part), site 9e8bef2 (unchanged now).
+- This release (manual release 15, the commit that adds this line): Google Drive save. pixin/gdrive.py; hook in approvals._save_to_drive (background thread); doctor line in status.py; manual guide (GDRIVE_GUIDE).
+  Off unless GDRIVE_CLIENT_ID, GDRIVE_CLIENT_SECRET, GDRIVE_REFRESH_TOKEN, GDRIVE_ROOT_FOLDER_ID are all set. OAuth scope must be full "drive" (the folders already exist; drive.file cannot see them).
+- Next (not built yet): R3 auto-posting to X (X_POSTING + 4 X keys; links only on themed posts).
 
 ## Open bugs
-- Watch the first night after deploy: status should show the suggestions step done; /admin/suggestions lists what it made.
+- Watch the first night after the release-14 deploy: status should show the suggestions step done; /admin/suggestions lists what it made.
 - Summary-only suggestions can fail the number check when the page has few facts: they are just skipped (log: "suggestions: ... dropped").
 
 ## Gate gotchas

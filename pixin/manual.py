@@ -24,8 +24,9 @@ SHORT_FIX = "fix-short.txt"
 SOUL_SRC = os.environ.get("PIXIN_SOUL_SRC") or os.path.join(HERE, "SOUL.md")
 
 # the number of the release this manual is written for: raised in every release, with one plain line in RELEASES (a test keeps the two in step)
-RELEASE = 14
+RELEASE = 15
 RELEASES = [
+    (15, "Pixin can save every post you approve to Google Drive as a text file (06 Posts, one folder per platform). It is off until you set 4 variables; the manual has a 10-step guide with no computer tools. He only adds files under your one root folder and never deletes anything."),
     (14, "Pixin now suggests small fixes to existing wiki pages: up to 3 a night (missing summaries first, then short pages). Each one is a plain line in Telegram and waits on the site, under Suggested edits, with the text before and after: nothing changes until you press Approve. The chat now moves on to the next AI helper at once when one stops answering, and a helper that hangs is skipped for 30 minutes."),
     (13, "Fixes: a wiki draft always gets a summary the wiki accepts (and if the wiki still says no, the item stays on your list: type the same yes again). Prices like $0.12 are no longer split in the facts. Helpers that are out are never used for writing or checking. To clear Ready to post, type posted all (or posted N) on Telegram."),
     (12, "The AI helpers have jobs: chat uses NVIDIA first, then Gemini, then the best others, and never a Llama model. A helper that does not answer in time is skipped for 30 minutes. Type run models to see the lists."),
@@ -64,8 +65,24 @@ VAR_WORDS = {
     "PIXIN_X_HANDLE": "the Pixels Dojo X name used in giveaway posts", "PIXIN_NEWS_FEED_URL": "where Pixin reads the Pixels Post",
     "PIXIN_COMMUNITY_EVERY": "how often the Saturday community round-up runs (2 = every other Saturday)", "PIXIN_BEGINNER_TIP_EVERY_WEEKS": "how often a beginner tip Saturday comes",
     "PIXIN_NIGHT_DAILY_CALLS": "how many AI requests the night work may use per helper per day", "XFLUX_DAILY_CAP": "the most X reads per day",
+    "GDRIVE_CLIENT_ID": "Google Drive: the app's ID (optional)", "GDRIVE_CLIENT_SECRET": "Google Drive: the app's secret (optional)", "GDRIVE_REFRESH_TOKEN": "Google Drive: the permission you gave Pixin (optional)",
+    "GDRIVE_ROOT_FOLDER_ID": "Google Drive: the folder Pixin may save into (optional)",
     "PIXIN_LLM_SKIP_MINUTES": "how long a slow AI helper is skipped", "PIXIN_LLM_LONG_TIMEOUT": "how long a long job waits for an AI helper",
 }
+
+GDRIVE_GUIDE = """## Saving your approved posts to Google Drive (optional, 10 steps, no computer tools needed)
+When it is set up, every post you approve is also saved as a text file in your Drive folder "06 Posts", in a folder for its platform. Pixin never deletes or changes anything in Drive.
+1. Open console.cloud.google.com in your browser. Pick or make a project (name it Pixin).
+2. Menu, APIs and Services, Library. Search Google Drive API, press Enable.
+3. Menu, APIs and Services, OAuth consent screen (Google Auth Platform). Choose External, name Pixin, your own email. Add your email as a Test user. Then press Publish app (In production), or the key stops working after 7 days.
+4. Credentials, Create credentials, OAuth client ID, type Web application. Under Authorized redirect URIs add exactly: https://developers.google.com/oauthplayground  Press Create. Copy the Client ID and the Client secret.
+5. Open developers.google.com/oauthplayground. Press the gear at the top right, tick Use your own OAuth credentials, paste the Client ID and the Client secret, close the gear box.
+6. In the box on the left (Step 1) type exactly: https://www.googleapis.com/auth/drive and press Authorize APIs. Choose your Google account. If Google says the app is not verified, press Advanced, then Go to Pixin, then Allow.
+7. Step 2: press Exchange authorization code for tokens. Copy the Refresh token (a long text).
+8. In Google Drive open the folder where your Pixels Dojo files live. The address ends in /folders/ and then a long code: that code is the folder ID.
+9. In Railway, on the pixin service, add four variables: GDRIVE_CLIENT_ID (step 4), GDRIVE_CLIENT_SECRET (step 4), GDRIVE_REFRESH_TOKEN (step 7), GDRIVE_ROOT_FOLDER_ID (step 8). Pixin restarts by itself.
+10. Approve any post in Telegram. Within a minute a file like 2026-11-25 X post - topic.txt appears in 06 Posts. If not, type status: it tells you if Drive is off or why a save failed.
+"""
 
 DAILY_TWO = "Every day the list holds two posts: the daily post (a tip or news) and the themed post of that weekday."
 
@@ -209,7 +226,7 @@ Pixin only ever tells you the names, never the values.
 %s
 
 %s
-""" % (RELEASE, build_id(), schedule_text(), DAILY_TWO, week_text(), "Saturdays rotate between hints and tips, a beginner tip and the community requests round-up. Ask Pixin for the calendar to see which one is next.", commands_text(), jobs_text(), vars_text(), releases_text(), "")
+""" % (RELEASE, build_id(), schedule_text(), DAILY_TWO, week_text(), "Saturdays rotate between hints and tips, a beginner tip and the community requests round-up. Ask Pixin for the calendar to see which one is next.", commands_text(), jobs_text(), vars_text(), releases_text(), GDRIVE_GUIDE)
 
 
 def fix_full():

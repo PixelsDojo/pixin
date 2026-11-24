@@ -153,7 +153,7 @@ Data for P5 (tracker tables): `giveaways` (date, ends, prize, runner-up prizes, 
 ## Media
 - Graphics from Lizzy's Canva frames + text, plus images inspired by Pixels. Videos later (P6) from Lizzy's screenshots/recordings + music.
 
-## Google Drive (P3c)
+## Google Drive (P3c) - ONLY the post-save job was built (release 15); inventory, housekeeping and the rest below are NOT planned
 - Pixels Dojo Google account on normal free Gmail. OAuth app "In production", scope `drive`, "unverified app" warning expected. Authorize via Google's OAuth Playground with her own client (no shell). Token only in Pixin's variables. Tool limited to the root folder. Permanent delete blocked in code (bin only).
 - Variables: GDRIVE_CLIENT_ID, GDRIVE_CLIENT_SECRET, GDRIVE_REFRESH_TOKEN, GDRIVE_ROOT_FOLDER_ID.
 - Folders: 01 Inbox, 02 Brand, 03 Music, 04 Pixin Output, 05 Archive, 06 Posts (Facebook, X, TikTok, YouTube, Pixels Dojo Blog).

@@ -515,6 +515,17 @@ def run_checks(ctx):
     # 8. xflux
     if info and "XFLUX_API_KEY" not in names:
         out.append(check("info", "Reading X", "I cannot read X posts because that key is not set"))
+    # 8b. Google Drive (optional): one quiet line
+    try:
+        miss = [v for v in ("GDRIVE_CLIENT_ID", "GDRIVE_CLIENT_SECRET", "GDRIVE_REFRESH_TOKEN", "GDRIVE_ROOT_FOLDER_ID") if v not in names] if info else []   # names only: this module never imports the Drive tool
+        if info and miss:
+            out.append(check("info", "Google Drive", "not set up, so approved posts are not saved to Drive (this is fine)"))
+        elif info:
+            last = json.loads(t.get("drive_last", "{}") or "{}") if hasattr(t, "get") else {}
+            if last.get("ok") is False:
+                out.append(check("warn", "Google Drive", "the last save failed (%s)" % clip(last.get("why", ""), 100), "Type status again after the next approval; if it keeps failing, make a new Drive key (see the manual)"))
+    except Exception:
+        pass
     # 9. disk and tracker
     try:
         free = shutil.disk_usage(data_dir() if os.path.isdir(data_dir()) else "/").free / 1048576.0

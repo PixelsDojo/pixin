@@ -4,6 +4,7 @@ article, a wiki DRAFT is created through the wiki door, which cannot publish).""
 import datetime
 import os
 import re
+import threading
 
 from . import calendar, community_roundup, giveaways, ready, rules, telegram, words, writer
 
@@ -270,12 +271,22 @@ class Approvals:
                 fh.write(it["text"].strip() + "\n")
             extra = "I saved your writing style and will use it from tonight."
         self.store.set_status(it["id"], "approved")
+        self._save_to_drive(it)
         lid = self.store.add_ledger(self.list_day(), it["platform"], it["link"], it["topic"], item_id=it["id"])
         if it.get("idea_id"):
             self.store.mark_idea_covered(it["idea_id"], lid)
         if it["kind"] in ("alert", "giveaway", "voice_guide"):
             return "Done. Number %d is approved.%s" % (n, (" " + extra) if extra else ""), False
         return ("Done. Number %d is approved. %s" % (n, extra) if extra else ""), True
+
+    def _save_to_drive(self, it):
+        """Google Drive (only when its four variables are set): the approved text is saved as a .txt in 06 Posts/<platform>, in the background so the reply is never slow. Never raises."""
+        try:
+            import gdrive
+            if gdrive.configured() and it["kind"] in ("post", "news", "thread", "wiki_article"):
+                threading.Thread(target=gdrive.save_approved, args=(dict(it), self.list_day(), self.log, None, self.store), daemon=True).start()
+        except Exception as err:
+            self.log("drive: not started (%s)" % str(err)[:80])
 
     def _publish_community(self, it):
         """Approving a community round-up item: push the approved snapshot to the site's /community-requests page through the wiki door (replaces the page's list), then keep the
