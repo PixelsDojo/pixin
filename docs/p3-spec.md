@@ -48,7 +48,7 @@ Last updated: 15 Nov 2026. Add to this as new wishes come up; Code builds from i
 - P3c: Drive, text backups, housekeeping.
 - YouTube transcripts are blocked from cloud servers: fallback = video description/chapters + Lizzy pastes the transcript (Pixin asks her for it 24h after an AMA).
 
-## Editing existing pages (P3b)
+## Editing existing pages (P3b) - BUILT in release 14 (24 Nov)
 - Every edit is a SUGGESTED EDIT, never direct: exact-text suggestions (find + replace / insert, with a reason), because whole-page revisions would break the door's no-raw-HTML rule and rich pages.
 - /admin shows before/after with approve / reject. Nothing on a live page changes until Lizzy says yes.
 - Uses: summaries (meta descriptions) and keywords, beef up thin pages, fix out-of-date pages, merge duplicates.
@@ -258,7 +258,7 @@ Her chain of 15 Nov (NVIDIA nemotron-3-ultra, Cloudflare llama-4-scout, OpenRout
 - **Limit (WebUI):** a chat remembers the model it was started with, so the new chat order applies to every NEW chat; an old chat keeps its model. The manual and the how-to-fix guide say so: "If chat is slow or doesn't answer: start a new chat. Old chats keep the model they started with."
 
 ## NEXT small release: the chat hang part (not shipped; decided 23 Nov)
-Built and tested on 23 Nov, deliberately held back (it needs its own gate and a decision about open chats). The work is saved as `docs/hang-release.patch` (`git apply docs/hang-release.patch` on top of release 12, then the full gate). It holds:
+Built on 23 Nov and shipped in release 14 (24 Nov).
 - `apply_config`: `providers.<id>.stale_timeout_seconds` (45) for every model in the chain and `agent.api_max_retries: 1`, so Hermes gives up on a model that does not answer and tries the next one (Hermes' defaults wait minutes).
 - the plugin `pixin-chain` (`api_request_error` hook): a model that timed out or failed with a server error is written to `chat-slow.json`; a stale stream shows up in the hook as "Connection error" with no status after about the limit, and that counts. For 30 minutes (`PIXIN_CHAT_DEMOTE_MINUTES`) `build_config` puts the model at the END of the chain (the one-minute drift check applies it), then it comes back. 429 and 4xx are Hermes' own business and are not marked. It also writes `chat-errors.log` (one line per failed request).
 - gate section 18b (hang flag on the OpenRouter stand-in): the reply is not lost, the model is marked and moved to the end, a new chat goes straight to a working model, the mark runs out. On the real Hermes all of this worked; the open question is **open chats**: the WebUI pins each chat to the model it started with, so an open chat still asks the hanging model first and waits the limit on every message. Options for that release: accept it (documented), or move the pinned model of open chats.

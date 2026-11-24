@@ -137,6 +137,13 @@ class DoorClient:
     def create_draft(self, payload):
         return self._request("POST", "/wiki/drafts", body=payload)
 
+    def create_suggestion(self, payload):
+        """A SUGGESTED edit to an existing page (stored as pending; the owner approves it in /admin/suggestions)."""
+        return self._request("POST", "/wiki/suggestions", body=payload)
+
+    def list_suggestions(self):
+        return self._request("GET", "/wiki/suggestions")
+
     def list_drafts(self):
         return self._request("GET", "/wiki/drafts")
 

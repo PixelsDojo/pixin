@@ -24,10 +24,11 @@ SHORT_FIX = "fix-short.txt"
 SOUL_SRC = os.environ.get("PIXIN_SOUL_SRC") or os.path.join(HERE, "SOUL.md")
 
 # the number of the release this manual is written for: raised in every release, with one plain line in RELEASES (a test keeps the two in step)
-RELEASE = 13
+RELEASE = 14
 RELEASES = [
+    (14, "Pixin now suggests small fixes to existing wiki pages: up to 3 a night (missing summaries first, then short pages). Each one is a plain line in Telegram and waits on the site, under Suggested edits, with the text before and after: nothing changes until you press Approve. The chat now moves on to the next AI helper at once when one stops answering, and a helper that hangs is skipped for 30 minutes."),
     (13, "Fixes: a wiki draft always gets a summary the wiki accepts (and if the wiki still says no, the item stays on your list: type the same yes again). Prices like $0.12 are no longer split in the facts. Helpers that are out are never used for writing or checking. To clear Ready to post, type posted all (or posted N) on Telegram."),
-    (12, "The AI helpers have jobs: chat uses NVIDIA first, then Gemini, then the best others, and never a Llama model, and each helper is tested with a request as big as a real chat message. Type run models to see the lists. If chat is slow, start a new chat."),
+    (12, "The AI helpers have jobs: chat uses NVIDIA first, then Gemini, then the best others, and never a Llama model. A helper that does not answer in time is skipped for 30 minutes. Type run models to see the lists."),
     (11, "Each item keeps its number all day, so show 3 and yes 3 always mean the item you saw. Items with a doubt get their own line. Pixin can read you a waiting draft in the chat. The AMA checks use the whole transcript. run wiki makes a missing wiki recap draft."),
     (10, "You can start a job from Telegram: type run to see the jobs, then run night, run ama, run news or run roundup. No Railway needed."),
     (9, "Pixin now knows today's date on every message, shows you this manual, and rebuilds old chats after a release. Posts can no longer carry internal labels."),
@@ -45,6 +46,7 @@ STEP_WORDS = {
     "x_research_retry": "tries X again if the first read failed",
     "ama_content": "writes the AMA recap (X thread and wiki draft) from a transcript you sent",
     "extras": "writes news posts and the giveaway posts when they are due",
+    "suggestions": "suggests up to 3 small fixes to existing wiki pages (missing summaries first, then short pages); you approve or reject each on the site, under Suggested edits",
     "queue_files": "saves the queue backup files in the WebUI",
 }
 DAY_WORDS = {
@@ -64,6 +66,7 @@ VAR_WORDS = {
     "PIXIN_NIGHT_DAILY_CALLS": "how many AI requests the night work may use per helper per day", "XFLUX_DAILY_CAP": "the most X reads per day",
     "PIXIN_LLM_SKIP_MINUTES": "how long a slow AI helper is skipped", "PIXIN_LLM_LONG_TIMEOUT": "how long a long job waits for an AI helper",
 }
+
 DAILY_TWO = "Every day the list holds two posts: the daily post (a tip or news) and the themed post of that weekday."
 
 
@@ -185,9 +188,9 @@ He cannot publish, post, send, change his own settings or open files. He saves w
 
 ## Which AI helper does what
 Pixin tests the free AI helpers every few hours, including one request as big as a real chat message, and keeps the ones that really answer.
-Chat: NVIDIA's strongest first, then Gemini, then the best others. Llama models are never used in chat. This applies to every NEW chat: an old chat keeps the helper it started with.
+Chat: NVIDIA's strongest first, then Gemini, then the best others. Llama models are never used in chat. A helper that does not answer within 45 seconds is skipped for 30 minutes, then comes back. A chat you already opened keeps asking the helper it started with (and waits 45 seconds for it each time), so open a NEW chat if the answers are slow.
 Writer (night posts): the strongest first. Checker: a strong helper on a different company than the writer. AMA reader: alternates between the two helpers with the biggest free allowance.
-Type run models to see the lists and the test results.
+Type run models to see the lists, the test results and any helper that is being skipped.
 
 ## Starting a job now
 In Telegram type run to see the jobs in plain words, then for example run night (all of tonight's work and your list), run ama (the AMA recap), run news or run roundup (a trial of the Saturday community round-up, nothing is saved).
@@ -205,7 +208,8 @@ Pixin only ever tells you the names, never the values.
 ## What changed lately
 %s
 
-""" % (RELEASE, build_id(), schedule_text(), DAILY_TWO, week_text(), "Saturdays rotate between hints and tips, a beginner tip and the community requests round-up. Ask Pixin for the calendar to see which one is next.", commands_text(), jobs_text(), vars_text(), releases_text())
+%s
+""" % (RELEASE, build_id(), schedule_text(), DAILY_TWO, week_text(), "Saturdays rotate between hints and tips, a beginner tip and the community requests round-up. Ask Pixin for the calendar to see which one is next.", commands_text(), jobs_text(), vars_text(), releases_text(), "")
 
 
 def fix_full():
@@ -224,7 +228,6 @@ Pixin checks himself and says what is wrong and the one thing to do. Do that thi
 - The AMA recap has its X thread but no wiki draft: type run wiki. (The wiki draft is saved only when you approve the item, so the drafts list stays empty until then.)
 - A post was skipped: type show dropped to see why. Nothing is lost; you do not have to do anything.
 - Wiki draft was not saved: check that PIXIN_WIKI_TOKEN is exactly the same on the site and on the pixin service, and that the site is up. Then type the same yes again.
-- If chat is slow or doesn't answer: start a new chat. Old chats keep the model they started with.
 - Pixin does not answer in the chat: he may be busy. Wait a minute. If it stays, the AI helpers may be down: type status in Telegram, or type run models to see which helpers he uses.
 - Telegram is silent (so you cannot type run): in Railway set PIXIN_RUN_ONCE=telegram_test:2. If no test message arrives, check PIXIN_TELEGRAM_BOT_TOKEN and PIXIN_TELEGRAM_CHAT_ID in Railway.
 - The storage is full: in Railway make the pixin volume bigger.
@@ -269,8 +272,7 @@ def fix_short():
 4. AMA recap without a wiki draft: type run wiki. Post skipped: type show dropped. Nothing to do.
 5. Wiki draft not saved: PIXIN_WIKI_TOKEN must be the same on the site and on pixin; then type the same yes again.
 6. Telegram silent: PIXIN_RUN_ONCE=telegram_test:2, then check PIXIN_TELEGRAM_BOT_TOKEN and PIXIN_TELEGRAM_CHAT_ID.
-7. If chat is slow or doesn't answer: start a new chat. Old chats keep the model they started with.
-8. Logs: Railway > pixin > Deploy Logs, filter pixin-night or pixin-run-once. Or ask me "what went wrong lately?".
+7. Logs: Railway > pixin > Deploy Logs, filter pixin-night or pixin-run-once. Or ask me "what went wrong lately?".
 Never delete the volume. Never paste a key into the chat.
 Need Claude Code? Bring the status text, the log lines and what you typed. The start prompt is in the full guide."""
 

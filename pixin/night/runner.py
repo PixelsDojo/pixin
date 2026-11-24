@@ -13,7 +13,7 @@ from .calendar import SAST
 import status as status_mod
 
 LOG_PREFIX = "[pixin-night] "
-STEP_TIMES = [("news", 1, 0), ("ama_watch", 1, 10), ("x_research", 1, 20), ("voice_guide", 1, 40), ("slots", 2, 0), ("x_research_retry", 2, 20), ("ama_content", 2, 30), ("extras", 2, 40), ("queue_files", 3, 20)]
+STEP_TIMES = [("news", 1, 0), ("ama_watch", 1, 10), ("x_research", 1, 20), ("voice_guide", 1, 40), ("slots", 2, 0), ("x_research_retry", 2, 20), ("ama_content", 2, 30), ("extras", 2, 40), ("suggestions", 3, 0), ("queue_files", 3, 20)]
 LIST_AT = (4, 30)
 WORKSPACE = os.environ.get("PIXIN_QUEUE_DIR", os.path.join(os.environ.get("HERMES_HOME", "/opt/data"), "workspace", "pixin-queue"))
 MAX_NEWS_EXTRAS = 2
@@ -1034,6 +1034,15 @@ class Engine:
         self.write_ready()
         return approvals.render_item(it) + "\n\nReply: yes %d (approve; it goes to 'Ready to post')." % n
 
+    def step_suggestions(self, day):
+        """At most 3 suggested edits to existing pages (summaries first, then thin pages). Each is one plain line to the owner with the morning list; nothing changes until she approves on the site."""
+        if not self.door:
+            return
+        from . import suggest
+        lines = suggest.run(self.door, self.store, log, day)
+        if lines:
+            self.store.put("suggest_lines_" + day, json.dumps(lines))
+
     def step_queue_files(self, day):
         write_queue_file(self.store, day)
         self.write_ready()
@@ -1079,6 +1088,12 @@ class Engine:
         else:
             log("Telegram is not set up (PIXIN_TELEGRAM_BOT_TOKEN / PIXIN_TELEGRAM_CHAT_ID): the list is in the queue files only")
         self.store.step(day, "list_sent", "done")
+        try:
+            for line in json.loads(self.store.get("suggest_lines_" + day, "[]") or "[]"):
+                self.bot.send(line) if self.bot else None
+            self.store.put("suggest_lines_" + day, "[]")
+        except (ValueError, telegram.TelegramError) as err:
+            log("could not send the suggestion lines: %s" % str(err)[:100])
         return True
 
     def tick(self):
