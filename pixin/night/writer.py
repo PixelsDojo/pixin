@@ -82,11 +82,13 @@ CHECK_FACTS = 6000          # the checker sees AT LEAST everything the writer sa
 MAX_REWRITES = 2
 
 
-def make(slot, instruction, facts, needs_tag=True, platform="X", log=None, basic_terms=None, tags=(), allow_basic=False, link="", tweets=None, audience="advanced", check_facts=None):
+def make(slot, instruction, facts, needs_tag=True, platform="X", log=None, basic_terms=None, tags=(), allow_basic=False, link="", tweets=None, audience="advanced", check_facts=None, allow_link=True):
     """-> {"text", "writer", "checker", "flags": [..]}. Writes, fixes the mechanical things in code (links, thread split, the @ rule), then checks with code rules, the
     number/handle check against the facts, and the strict fact-checker on ANOTHER provider. Any problem: rewrite (at most 2 rewrites). Still failing:
     raise Dropped(reason). Beginner material raises TooBasic."""
     log = log or (lambda m: None)
+    if not allow_link and platform == "X":                                         # X charges more for a post with a link: this kind of post has none
+        instruction = re.sub(r"\s*(The one link is \S+|End with the page address\.)", "", instruction) + " Do NOT write any link or URL."
     advanced = audience == "advanced" and not allow_basic                          # the "mid to advanced" rule is only for topics Pixin picks himself
     audience = audience if advanced or audience != "advanced" else "any"
     system = system_prompt(platform, audience)
@@ -101,7 +103,7 @@ def make(slot, instruction, facts, needs_tag=True, platform="X", log=None, basic
             text = rules.fb_normalize(rules.clean(res["text"]), link)
             problems = rules.fb_check(text, link)
         else:
-            text = rules.normalize(rules.clean(res["text"]), platform, needs_tag, tags)
+            text = rules.normalize(rules.clean(res["text"]), platform, needs_tag, tags, allow_link=allow_link)
             problems = rules.rule_check(text, platform, needs_tag, basic_terms)
             if tweets and not (tweets[0] <= len(rules.split_thread(text)) <= tweets[1]):
                 problems.append("the thread must have %d to %d tweets (it has %d)" % (tweets[0], tweets[1], len(rules.split_thread(text))))

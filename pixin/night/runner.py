@@ -808,13 +808,14 @@ class Engine:
 
     def make_post(self, day, slot, spec, kind="post", needs_tag=True):
         audience = spec.get("audience", "advanced")                                  # the "mid to advanced" rule is only for what Pixin picks himself
+        linked = rules.link_allowed(slot)                                            # only themed posts that point to a page get a link (X costs more for it); tips and news have none
         draft = writer.make(slot, spec["instruction"], spec["facts"], needs_tag=needs_tag, log=log, audience=audience, tags=tuple(spec.get("tags") or ()),
-                            basic_terms=self.store.too_basic_terms() if audience == "advanced" else None)
+                            basic_terms=self.store.too_basic_terms() if audience == "advanced" else None, allow_link=linked)
         payload = {"facts": spec["facts"][:3500]}
         if spec.get("note"):
             payload["note"] = spec["note"]
         topic = spec["topic"]
-        item = self.store.add_item(day, slot, kind, "X", topic, draft["text"], link=spec.get("link", ""), writer=draft["writer"], checker=draft["checker"],
+        item = self.store.add_item(day, slot, kind, "X", topic, draft["text"], link=spec.get("link", "") if linked else "", writer=draft["writer"], checker=draft["checker"],
                                    flags=draft["flags"] + ([spec["note"]] if spec.get("note") else []), payload=payload, idea_id=spec.get("idea_id"))
         return item, draft
 
@@ -1043,6 +1044,19 @@ class Engine:
         if lines:
             self.store.put("suggest_lines_" + day, json.dumps(lines))
 
+    def xpost_throttled(self, every=60):
+        """Auto-posting to X (only when X_POSTING is on and the four keys are set; see xpost.py). Never raises."""
+        now = time.time()
+        if now - getattr(self, "_xpost_at", 0) < every:
+            return
+        self._xpost_at = now
+        try:
+            from . import xpost
+            if xpost.tick(self.store, self._say, log):
+                self.write_ready()
+        except Exception as err:
+            log("x post: %s %s" % (type(err).__name__, str(err)[:120]))
+
     def step_queue_files(self, day):
         write_queue_file(self.store, day)
         self.write_ready()
@@ -1120,6 +1134,7 @@ class Engine:
         except Exception as err:
             log("data fix: %s %s" % (type(err).__name__, str(err)[:120]))
         self.events_tick()
+        self.xpost_throttled()
         self.sync_inbox_throttled()
         self.process_articles_throttled()
         self.check_published_throttled()

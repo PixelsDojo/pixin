@@ -120,7 +120,16 @@ def _split_text(text, limit):
     return out
 
 
-def normalize(text, platform="X", needs_tag=True, tags=()):
+# X charges more for a post with a link: only the themed posts that point to a page get one (promos, wiki article shares, AMA threads, round-ups), in the LAST tweet.
+# Daily tips, news, creator spotlights, the week ahead and the hints / beginner tips carry no link.
+LINK_SLOT_PREFIXES = ("companion_promo", "nft_promo", "wiki_article", "ama", "community")
+
+
+def link_allowed(slot):
+    return str(slot or "").startswith(LINK_SLOT_PREFIXES)
+
+
+def normalize(text, platform="X", needs_tag=True, tags=(), allow_link=True):
     """The mechanical fixes, done in code (the model is not asked): a Substack link becomes the Pixels Dojo news page; ONE link per post, placed in the last
     tweet; a post over 280 characters becomes a thread; the post never starts with @ and @pixels_online ends the FIRST tweet."""
     if platform != "X":
@@ -130,7 +139,7 @@ def normalize(text, platform="X", needs_tag=True, tags=()):
     link = ""
     for t in tweets:
         for u in URL_RE.findall(t):
-            if not link:
+            if not link and allow_link:
                 link = u.rstrip(".,)")
     body = []
     for t in tweets:

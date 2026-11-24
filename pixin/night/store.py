@@ -297,7 +297,7 @@ class Store:
                         "ORDER BY decided DESC, id DESC LIMIT ?", (int(limit),))
         return [self._decode(r) for r in rows]
 
-    def mark_posted(self, item_ids, today, now=None):
+    def mark_posted(self, item_ids, today, now=None, link=None):
         """The owner posted these approved items: they leave 'Ready to post' and are logged in the ledger (date, platform, topic, link) so Pixin knows they went out.
         -> [the items that were marked]. Only approved items can be marked; asking twice does nothing."""
         done = []
@@ -306,7 +306,7 @@ class Store:
             if not it or it["status"] != "approved":
                 continue
             self.exec("UPDATE items SET status = 'posted', decided = ? WHERE id = ?", (now_iso(now), it["id"]))
-            self.add_ledger(today, it["platform"], it["link"], it["topic"], item_id=it["id"], source="posted")
+            self.add_ledger(today, it["platform"], link or it["link"], it["topic"], item_id=it["id"], source="posted")
             done.append(it)
         return done
 

@@ -526,6 +526,17 @@ def run_checks(ctx):
                 out.append(check("warn", "Google Drive", "the last save failed (%s)" % clip(last.get("why", ""), 100), "Type status again after the next approval; if it keeps failing, make a new Drive key (see the manual)"))
     except Exception:
         pass
+    # 8c. posting to X by himself (optional)
+    try:
+        xp = (info.get("values") or {}).get("X_POSTING", "").strip().lower() if info else ""
+        if info and xp in ("on", "1", "true", "yes"):
+            miss = [v for v in ("X_API_KEY", "X_API_SECRET", "X_ACCESS_TOKEN", "X_ACCESS_TOKEN_SECRET") if v not in names]
+            if miss:
+                out.append(check("warn", "Posting to X", "it is switched on but these X keys are missing: %s" % ", ".join(miss), "Add them in Railway on the pixin service"))
+            else:
+                out.append(check("info", "Posting to X", "it is on: I post your approved X posts in the daytime (at most 3 a day)"))
+    except Exception:
+        pass
     # 9. disk and tracker
     try:
         free = shutil.disk_usage(data_dir() if os.path.isdir(data_dir()) else "/").free / 1048576.0

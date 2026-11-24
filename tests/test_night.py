@@ -1049,9 +1049,21 @@ class JobsAndWiringTests(Env):
         for f in glob.glob(os.path.join(ROOT, "pixin", "night", "*.py")) + [os.path.join(ROOT, "pixin", "night_job.py")]:
             with open(f, encoding="utf-8") as fh:
                 src = fh.read()
-            self.assertNotRegex(src, r"method=\"(POST|PUT|DELETE|PATCH)\"" if "telegram" not in f and "llm" not in f else r"NEVER-MATCHES-XYZ", f)
+            self.assertNotRegex(src, r"method=\"(POST|PUT|DELETE|PATCH)\"" if not any(w in f for w in ("telegram", "llm", "xpost")) else r"NEVER-MATCHES-XYZ", f)
             self.assertNotIn("api.twitter.com", src, f)
+            if "xpost" not in f:
+                self.assertNotIn("api.x.com", src, f)                                           # the ONE file that may post to X is xpost.py (off unless X_POSTING is on)
             self.assertNotIn("status=published", src, f)
+
+    def test_the_one_poster_to_x_is_off_unless_switched_on(self):
+        from night import xpost
+        self.assertFalse(xpost.enabled({}))
+        self.assertFalse(xpost.enabled({"X_POSTING": "off"}))
+        self.assertEqual(xpost.tick(None, print, print, env={"X_POSTING": "on"}), "")            # on, but the four keys are missing: nothing happens (the store is not even touched)
+        with open(os.path.join(ROOT, "pixin", "night", "xpost.py"), encoding="utf-8") as fh:
+            src = fh.read()
+        self.assertEqual(src.count("api.x.com"), 1)
+        self.assertIn("/2/tweets", src)
 
     def test_the_kill_switch(self):
         os.environ["PIXIN_NIGHT"] = "off"

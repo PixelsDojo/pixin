@@ -262,3 +262,13 @@ Built on 23 Nov and shipped in release 14 (24 Nov).
 - `apply_config`: `providers.<id>.stale_timeout_seconds` (45) for every model in the chain and `agent.api_max_retries: 1`, so Hermes gives up on a model that does not answer and tries the next one (Hermes' defaults wait minutes).
 - the plugin `pixin-chain` (`api_request_error` hook): a model that timed out or failed with a server error is written to `chat-slow.json`; a stale stream shows up in the hook as "Connection error" with no status after about the limit, and that counts. For 30 minutes (`PIXIN_CHAT_DEMOTE_MINUTES`) `build_config` puts the model at the END of the chain (the one-minute drift check applies it), then it comes back. 429 and 4xx are Hermes' own business and are not marked. It also writes `chat-errors.log` (one line per failed request).
 - gate section 18b (hang flag on the OpenRouter stand-in): the reply is not lost, the model is marked and moved to the end, a new chat goes straight to a working model, the mark runs out. On the real Hermes all of this worked; the open question is **open chats**: the WebUI pins each chat to the model it started with, so an open chat still asks the hanging model first and waits the limit on every message. Options for that release: accept it (documented), or move the pinned model of open chats.
+
+## Later (not planned)
+The project is finished at release 16. These were wished for and are NOT planned or built:
+- replies when someone tags Pixels Dojo (P5)
+- giveaway checks (likers, tag replies, follow check, a fair logged random spin)
+- Discord
+- Dojo Picks
+- wiki auto-publish (Pixin never publishes; she does)
+- standing approvals per post type
+- merging duplicate wiki pages

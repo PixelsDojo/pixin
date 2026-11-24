@@ -24,8 +24,9 @@ SHORT_FIX = "fix-short.txt"
 SOUL_SRC = os.environ.get("PIXIN_SOUL_SRC") or os.path.join(HERE, "SOUL.md")
 
 # the number of the release this manual is written for: raised in every release, with one plain line in RELEASES (a test keeps the two in step)
-RELEASE = 15
+RELEASE = 16
 RELEASES = [
+    (16, "Pixin can post your approved X posts himself, in the daytime, at most 3 a day (off until you set X_POSTING to on and add the four X keys). Only themed posts (promos, wiki article shares, AMA threads, round-ups) now carry a pixelsdojo.xyz link, in the last tweet; daily tips and news have none, to save X costs."),
     (15, "Pixin can save every post you approve to Google Drive as a text file (06 Posts, one folder per platform). It is off until you set 4 variables; the manual has a 10-step guide with no computer tools. He only adds files under your one root folder and never deletes anything."),
     (14, "Pixin now suggests small fixes to existing wiki pages: up to 3 a night (missing summaries first, then short pages). Each one is a plain line in Telegram and waits on the site, under Suggested edits, with the text before and after: nothing changes until you press Approve. The chat now moves on to the next AI helper at once when one stops answering, and a helper that hangs is skipped for 30 minutes."),
     (13, "Fixes: a wiki draft always gets a summary the wiki accepts (and if the wiki still says no, the item stays on your list: type the same yes again). Prices like $0.12 are no longer split in the facts. Helpers that are out are never used for writing or checking. To clear Ready to post, type posted all (or posted N) on Telegram."),
@@ -67,8 +68,17 @@ VAR_WORDS = {
     "PIXIN_NIGHT_DAILY_CALLS": "how many AI requests the night work may use per helper per day", "XFLUX_DAILY_CAP": "the most X reads per day",
     "GDRIVE_CLIENT_ID": "Google Drive: the app's ID (optional)", "GDRIVE_CLIENT_SECRET": "Google Drive: the app's secret (optional)", "GDRIVE_REFRESH_TOKEN": "Google Drive: the permission you gave Pixin (optional)",
     "GDRIVE_ROOT_FOLDER_ID": "Google Drive: the folder Pixin may save into (optional)",
+    "X_POSTING": "on = Pixin posts your approved X posts himself (default off)", "X_API_KEY": "X posting: your X app's API key", "X_API_SECRET": "X posting: your X app's API key secret",
+    "X_ACCESS_TOKEN": "X posting: your access token (the app needs Read and Write)", "X_ACCESS_TOKEN_SECRET": "X posting: your access token secret",
     "PIXIN_LLM_SKIP_MINUTES": "how long a slow AI helper is skipped", "PIXIN_LLM_LONG_TIMEOUT": "how long a long job waits for an AI helper",
 }
+
+XPOST_TEXT = """## Posting to X by himself (optional, off by default)
+Set X_POSTING to on in Railway (and the four X keys) and Pixin posts the posts you approved, so you do not have to copy them. Set it to off, or remove it, to stop at once.
+He posts only in the daytime (9 in the morning to 7 in the evening South African time), at most 3 a day and at least 2 hours apart, oldest approved first. A thread goes out as replies to its first tweet.
+After each post he tells you "Posted: <topic>" and the post leaves Ready to post. Wiki article share posts are NOT posted by him: you post those yourself after you publish the article.
+If X refuses (no credit, a limit, an error) he tries once more after 10 minutes, then tells you in plain words and the post stays in Ready to post for you.
+"""
 
 GDRIVE_GUIDE = """## Saving your approved posts to Google Drive (optional, 10 steps, no computer tools needed)
 When it is set up, every post you approve is also saved as a text file in your Drive folder "06 Posts", in a folder for its platform. Pixin never deletes or changes anything in Drive.
@@ -226,7 +236,7 @@ Pixin only ever tells you the names, never the values.
 %s
 
 %s
-""" % (RELEASE, build_id(), schedule_text(), DAILY_TWO, week_text(), "Saturdays rotate between hints and tips, a beginner tip and the community requests round-up. Ask Pixin for the calendar to see which one is next.", commands_text(), jobs_text(), vars_text(), releases_text(), GDRIVE_GUIDE)
+""" % (RELEASE, build_id(), schedule_text(), DAILY_TWO, week_text(), "Saturdays rotate between hints and tips, a beginner tip and the community requests round-up. Ask Pixin for the calendar to see which one is next.", commands_text(), jobs_text(), vars_text(), releases_text(), XPOST_TEXT + "\n" + GDRIVE_GUIDE)
 
 
 def fix_full():
