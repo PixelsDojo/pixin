@@ -1265,6 +1265,24 @@ def _by_allowance(seq, providers, rank):
     return [r for n in order for r in seq if r["provider"] == n]
 
 
+REFUSED_ERRORS = ("refused", "plan-gated", "not-served", "wrong-api")
+
+
+def out_providers(statuses, chat_providers=None):
+    """Names of the providers that are OUT right now (what `status` reports as "OUT <name>"): a key problem, nothing usable, backing off with nothing usable, or not in the chat chain
+    while it has refused models (Cloudflare's free plan refusing). The writer, checker and reader lists never use them. `chat_providers`: the providers of the chat chain (None = unknown)."""
+    out = set()
+    for st in statuses or []:
+        results = st.get("results") or []
+        usable = [r for r in results if r.get("tier") is not None and not real_failed(r)]
+        refused = any(r.get("error") in REFUSED_ERRORS for r in results)
+        if st.get("keyState") in ("missing", "unsendable", "rejected", "blocked") or st.get("configured", True) is False or not usable:
+            out.add(st["name"])
+        elif chat_providers is not None and st["name"] not in chat_providers and refused:
+            out.add(st["name"])
+    return out
+
+
 def choose(statuses, max_fallbacks=None, priority=None, roles=None, providers=None):
     """The model chain in a FIXED order, not newest-first:
        1. the STRONG models (tier 0: 6/6 on the hard canary + tools + the real-size request): the best strong model of the first provider in the priority
@@ -1296,6 +1314,10 @@ def choose(statuses, max_fallbacks=None, priority=None, roles=None, providers=No
         out["note"] = note
     if roles:
         writer_cfg, checker_cfg, reader_cfg = roles.get("writer") or {}, roles.get("checker") or {}, roles.get("reader") or {}
+        gone = out_providers(statuses, {r["provider"] for r in seq})
+        live = [st for st in statuses if st["name"] not in gone]
+        if live:                                                                                                                    # providers that are OUT are never used by the night roles
+            statuses = live
         writer = _sequence(statuses, rank, prefer=writer_cfg.get("prefer") or ()) or _sequence(statuses, rank, prefer=writer_cfg.get("prefer") or (), allow_failed=True)
         ex = checker_cfg.get("exclude") or ()
         check_ms = chain_roles.chat_max_ms() * 2                                                                                    # a checker answer that takes longer than 30 s would time out in the night job

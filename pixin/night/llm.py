@@ -40,14 +40,24 @@ def roles():
     return sel.get("roles") or {}
 
 
+def out_now():
+    """Providers that are OUT right now by the probe's latest results (also for a role list written before they went out)."""
+    data = voice_check.load_json(os.path.join(probe_models.DATA_DIR, "models.json")) or {}
+    try:
+        return probe_models.out_providers(data.get("providers") or [], {c[0] for c in chain()})
+    except Exception:
+        return set()
+
+
 def role_chain(role, prompt_chars=0, spread=None):
     """[(provider, model)] for a job: "writer" (posts), "checker" (the second reader: strong models only), "reader" (the AMA transcript parts: spread over the providers with the biggest
     free allowance; `spread` is the part number, so part 1 starts on the first provider, part 2 on the second ...). A long prompt leaves out the families in roles.long_exclude (Llama)
     unless nothing else is left."""
     rl = roles()
-    lst = [(e["provider"], e["model"]) for e in (rl.get(role or "writer") or [])]
+    gone = out_now()
+    lst = [(e["provider"], e["model"]) for e in (rl.get(role or "writer") or []) if e["provider"] not in gone]
     if not lst:
-        return chain()
+        return [m for m in chain() if m[0] not in gone] or chain()
     if prompt_chars > LONG_CHARS and rl.get("long_exclude"):
         kept = [m for m in lst if not any(re.search(p, m[1], re.I) for p in rl["long_exclude"])]
         lst = kept or lst

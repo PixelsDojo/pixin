@@ -15,8 +15,10 @@ EVENT_WORDS = re.compile(r"\b(event|tournament|giveaway|festival|season|launch|l
 
 def plain(text):
     text = re.sub(r"(?is)<(script|style).*?</\1>", " ", text or "")
+    text = re.sub(r"(?is)</?(?:span|b|strong|i|em|u|a|code|small|sup|sub|mark|font|abbr|time)\b[^>]*>", "", text)   # inline tags sit INSIDE a word or number ($0.<b>12</b>): no gap
     text = re.sub(r"(?s)<[^>]+>", " ", text)
-    return re.sub(r"\s+", " ", html.unescape(text)).strip()
+    text = re.sub(r"\s+", " ", html.unescape(text)).strip()
+    return re.sub(r"(?<![\w.])([$\u20ac\u00a3]\s?\d[\d,]*)\.\s+(\d)", r"\1.\2", text)         # "$0. 12" is the price $0.12 split by markup; "in 2025. 12 players" is not touched (no currency sign)
 
 
 def fetch(url, opener=None):

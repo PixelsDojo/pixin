@@ -207,7 +207,8 @@ def make_article(title_hint, source, categories, related, log, blocks_from_text,
         text, cat, diff, kws = parse(res["text"], categories)
         t, summary, blocks = blocks_from_text(text)
         blocks, model_pos, model_caps = strip_markers(blocks)                       # the checks see the TEXT only; the pictures are placed after they pass
-        article = {"title": (t or title_hint or "")[:200], "summary": summary[:160], "category": cat, "difficulty": level or diff, "keywords": kws, "blocks": blocks}
+        title_now = (t or title_hint or "")[:200]
+        article = {"title": title_now, "summary": rules.fit_summary(summary, title_now, blocks), "category": cat, "difficulty": level or diff, "keywords": kws, "blocks": blocks}
         probs, body = problems_for(article, source)
         checked = None
         if not probs:

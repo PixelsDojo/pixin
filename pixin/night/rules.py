@@ -173,6 +173,44 @@ def _numbers(text):
     return out
 
 
+SUMMARY_MIN, SUMMARY_MAX = 40, 160                  # the wiki door's meta description rule
+
+
+def _cut_words(text, limit):
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    ends = [m.end() for m in re.finditer(r"[.!?](?=\s|$)", cut)]
+    if ends and ends[-1] >= SUMMARY_MIN:
+        return cut[:ends[-1]].strip()
+    cut = cut[:cut.rfind(" ")] if " " in cut else cut[:limit - 1]
+    return cut.rstrip(" ,;:-\u2013\u2014") + "."
+
+
+def fit_summary(summary, title="", blocks=()):
+    """A summary of 40 to 160 characters ALWAYS (the wiki door refuses anything else). A good one is only tidied; a short or empty one is built from the writer's own
+    words (its TLDR, then its first paragraphs, then the title) so no new fact is added; a long one is cut at a sentence or word end."""
+    s = re.sub(r"\s+", " ", summary or "").strip()
+    if SUMMARY_MIN <= len(s) <= SUMMARY_MAX:
+        return s
+    if len(s) < SUMMARY_MIN:
+        cands = [b.get("text") or "" for b in blocks or () if b.get("type") == "tldr"] + [b.get("text") or "" for b in blocks or () if b.get("type") == "p"][:3]
+        for c in cands:
+            c = re.sub(r"\s+", " ", c).strip()
+            if c and len(s) < SUMMARY_MIN:
+                s = (s + (" " if s and s[-1:] in ".!?" else (". " if s else "")) + c).strip()
+        if len(s) < SUMMARY_MIN:
+            t = re.sub(r"\s+", " ", title or "").strip()
+            s = ((s + ". " if s else "") + "A Pixels Dojo wiki guide: " + t).strip() if t else (s + " A Pixels Dojo wiki guide for Pixels players.").strip()
+        if len(s) < SUMMARY_MIN:
+            s = (s + " A Pixels Dojo wiki guide for Pixels players.").strip()
+    return _cut_words(s, SUMMARY_MAX)
+
+
+def summary_ok(summary):
+    return SUMMARY_MIN <= len((summary or "").strip()) <= SUMMARY_MAX
+
+
 KEYCAP_RE = re.compile("[0-9]\ufe0f?\u20e3|\U0001F51F")
 LEAD_RE = re.compile(
     r"(?im)^[ \t]*(?:\U0001F9F5[ \t]*)?(?:"

@@ -211,15 +211,22 @@ def sec_ama(ctx):
     return "AMAs (waiting = no transcript yet; got = transcript stored):\n" + "\n".join(out)
 
 
+def nocode(text):
+    """Topics may carry internal codes (week codes like 2026-W48): the chat must not show them."""
+    return re.sub(r"\s*\b20\d\d-W\d{2}\b", "", text or "").strip()
+
+
 def sec_queue(ctx):
     t = ctx["tracker"]
     day = t.get("list_day") or ctx["now"].strftime("%Y-%m-%d")
     items = t.all("SELECT number, kind, status, topic FROM items WHERE day = ? ORDER BY COALESCE(number, 9999), id", (day,))
     out = ["Approval list of %s: %d item(s)." % (day, len(items))]
     for it in items[:14]:
-        out.append("%s. %s [%s] %s" % (it["number"] or "-", it["kind"], it["status"], clip(it["topic"], 50)))
+        out.append("%s. %s [%s] %s" % (it["number"] or "-", it["kind"], it["status"], clip(nocode(it["topic"]), 50)))
     ready = t.all("SELECT id, kind, platform, topic, decided FROM items WHERE status = 'approved' AND kind IN ('post', 'news', 'thread', 'wiki_article') ORDER BY decided DESC LIMIT 12")
-    out.append("Ready to post (approved, not yet marked posted): %d%s" % (len(ready), ": " + "; ".join("#%d %s" % (r["id"], clip(r["topic"], 30)) for r in ready[:8]) if ready else "."))
+    out.append("Ready to post (approved, not yet marked posted): %d%s" % (len(ready), ": " + "; ".join(clip(nocode(r["topic"]), 30) for r in ready[:8]) if ready else "."))
+    if ready:
+        out.append("To clear Ready to post: on Telegram type posted all (or posted N). The chat cannot do it. Do not show item codes like #25 to the owner; say the topic.")
     pend = t.one("SELECT COUNT(*) AS c FROM items WHERE status = 'pending'")
     out.append("Pending decisions in total: %d." % (pend or {}).get("c", 0))
     return "\n".join(out)

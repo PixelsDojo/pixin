@@ -24,8 +24,9 @@ SHORT_FIX = "fix-short.txt"
 SOUL_SRC = os.environ.get("PIXIN_SOUL_SRC") or os.path.join(HERE, "SOUL.md")
 
 # the number of the release this manual is written for: raised in every release, with one plain line in RELEASES (a test keeps the two in step)
-RELEASE = 12
+RELEASE = 13
 RELEASES = [
+    (13, "Fixes: a wiki draft always gets a summary the wiki accepts (and if the wiki still says no, the item stays on your list: type the same yes again). Prices like $0.12 are no longer split in the facts. Helpers that are out are never used for writing or checking. To clear Ready to post, type posted all (or posted N) on Telegram."),
     (12, "The AI helpers have jobs: chat uses NVIDIA first, then Gemini, then the best others, and never a Llama model, and each helper is tested with a request as big as a real chat message. Type run models to see the lists. If chat is slow, start a new chat."),
     (11, "Each item keeps its number all day, so show 3 and yes 3 always mean the item you saw. Items with a doubt get their own line. Pixin can read you a waiting draft in the chat. The AMA checks use the whole transcript. run wiki makes a missing wiki recap draft."),
     (10, "You can start a job from Telegram: type run to see the jobs, then run night, run ama, run news or run roundup. No Railway needed."),
@@ -152,7 +153,7 @@ Pixin is your assistant for Pixels Dojo. At night he reads the news, writes post
 
 %s
 You read the list in Telegram. Each item is one line, and its number never changes during the day (a new item gets the next number), so show 3, yes 3 and no 3 always mean the item you saw as 3. If I doubt an item, it has its own line under it saying why. Type show 2 to read number 2 in full, yes 2 to approve it, no 2 to throw it away, or edit 2: shorter to have it rewritten.
-Approved posts wait in your WebUI file "Ready to post.md". You post them yourself, then type posted 2.
+Approved posts wait in your WebUI file "Ready to post.md". You post them yourself, then type posted 2 (one post) or posted all (everything) on Telegram. That is the only way a post leaves "Ready to post". Pixin in the WebUI chat cannot clear it for you.
 
 The posts by weekday:
 %s

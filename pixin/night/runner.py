@@ -832,7 +832,8 @@ class Engine:
         title, summary, blocks = blocks_from_text(res["text"])
         cats = self.facts.categories()
         words = [w for w in re.findall(r"[A-Za-z]+", spec["article_topic"]) if len(w) > 3][:4]
-        article = {"title": title or spec["article_topic"], "summary": summary[:160], "category": cats[0] if cats else "Guides", "difficulty": "Intermediate",
+        summary = rules.fit_summary(summary, title or spec["article_topic"], blocks)           # always 40 to 160 characters: the door refuses anything else
+        article = {"title": title or spec["article_topic"], "summary": summary, "category": cats[0] if cats else "Guides", "difficulty": "Intermediate",
                    "keywords": words, "blocks": blocks}
         problems = []
         if not (40 <= len(summary) <= 160):

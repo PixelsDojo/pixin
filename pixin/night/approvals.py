@@ -346,13 +346,15 @@ class Approvals:
         if not art or not self.door:
             return "The wiki cannot take the article right now, so nothing was saved. Try the same yes again in a few minutes."
         body = dict(art)
+        body["summary"] = rules.fit_summary(body.get("summary"), body.get("title"), body.get("blocks") or ())     # checked before sending, also for items made before this rule
         body["idempotency_key"] = "pixin-item-%d" % it["id"]
         try:
             res = self.door.create_draft(body)
         except Exception as err:
             probs = getattr(err, "problems", None) or []
             self.log("wiki refused the draft: %s %s" % (str(err)[:120], "; ".join(probs[:3])))
-            return "The wiki did not accept the article, so nothing was saved. Try again in a few minutes. If it keeps happening, type status."
+            return ("The wiki did not accept this article, so nothing was saved. It is still on your list, not lost. Type the same yes again in a few minutes to try again. "
+                    "If it keeps happening, type status.")
         return "Saved as a wiki draft (nobody can see it yet): %s. When you like it, publish it in the admin page." % res.get("slug")
 
     def _edit(self, n, instruction):
