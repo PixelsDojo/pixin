@@ -284,6 +284,15 @@ class Store:
         r = self.one("SELECT * FROM items WHERE day = ? AND number = ? ORDER BY (status = 'pending') DESC, id DESC LIMIT 1", (day, number))
         return self._decode(r)
 
+    def replace_number(self, old_id, new_id, now=None):
+        """'redo N': the new item takes over the old item's number (so the owner's list keeps its numbers); the old one is rejected and loses the number."""
+        old = self.item(old_id)
+        if not old or not old.get("number"):
+            return None
+        self.exec("UPDATE items SET number = NULL, status = 'rejected', decided = ? WHERE id = ?", (now_iso(now), old_id))
+        self.exec("UPDATE items SET number = ? WHERE id = ?", (old["number"], new_id))
+        return old["number"]
+
     def set_status(self, item_id, status, now=None):
         self.exec("UPDATE items SET status = ?, decided = ? WHERE id = ?", (status, now_iso(now), item_id))
 

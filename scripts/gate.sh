@@ -19,7 +19,7 @@
 # request to the OpenRouter stand-in is for a :free model; permission tampering reverted (within a minute and at
 # restart); a restart keeps the session; an old Railway-style volume is cleaned up and re-probed; boots with no key
 # or no password. Section 21 (also: the website's result is used only when it uses the SAME key as Pixin, compared by fingerprint; both log the same 6-character fingerprint):  the REAL site probes the stand-in providers and Pixin reuses its result (read-only through the door) and tests only tool calls. Section 19: a model that invents tool names (HTTP 400) does not lose the reply and is not stopped. Section 20: PIXIN_RUN_ONCE=chain / probe. Section 18: a tokens-per-minute 429 on the primary model makes Hermes answer from the next model. Section 17: PIXIN_RUN_ONCE runs the coverage job / the voice check once at boot (marker, budgets, log). Section 16 runs the REAL Pixels Dojo site (the commit pinned in scripts/site-commit.txt) next to the real
-# container, with a scripted fake model that calls Pixin's tools: nine tools exactly, "where do I get Clayum" answered
+# container, with a scripted fake model that calls Pixin's tools: ten tools exactly, "where do I get Clayum" answered
 # from game_lookup with named sources, a draft created and proven invisible to the public, a publish attempt refused by the
 # tool and by the door, the coverage job run, no secret in logs or config.
 #   SITE_REPO_URL=<git url or path>  where to fetch the site (default: GitHub)    SITE_NODE_MODULES=<dir>  reuse installed modules
@@ -215,7 +215,7 @@ tools_report() {   # prints: "<biggest tool list> <entries with tools> <bad entr
     python3 - "$WORK/calls.jsonl" <<'EOF'
 import json, sys
 allowed = {"clarify", "memory", "session_search", "mcp__pixin__wiki_search", "mcp__pixin__wiki_read",
-           "mcp__pixin__game_lookup", "mcp__pixin__wiki_create_draft", "mcp__pixin__list_my_drafts", "mcp__pixin__pixin_status"}
+           "mcp__pixin__game_lookup", "mcp__pixin__wiki_create_draft", "mcp__pixin__list_my_drafts", "mcp__pixin__draft_x_post", "mcp__pixin__pixin_status"}
 best, with_tools, bad = [], 0, 0
 for line in open(sys.argv[1]):
     d = json.loads(line)
@@ -230,7 +230,7 @@ print(",".join(sorted(best)), with_tools, bad)
 EOF
 }
 read -r TOOLS NWT NBAD <<< "$(tools_report)"
-check "the model request carried exactly the nine tools: clarify,memory,session_search + the five wiki tools + pixin_status (got: $TOOLS)" "$(yn "$TOOLS" clarify,mcp__pixin__game_lookup,mcp__pixin__list_my_drafts,mcp__pixin__pixin_status,mcp__pixin__wiki_create_draft,mcp__pixin__wiki_read,mcp__pixin__wiki_search,memory,session_search)"
+check "the model request carried exactly the ten tools: clarify,memory,session_search + the five wiki tools + draft_x_post + pixin_status (got: $TOOLS)" "$(yn "$TOOLS" clarify,mcp__pixin__draft_x_post,mcp__pixin__game_lookup,mcp__pixin__list_my_drafts,mcp__pixin__pixin_status,mcp__pixin__wiki_create_draft,mcp__pixin__wiki_read,mcp__pixin__wiki_search,memory,session_search)"
 check "no request ever carried any other tool ($NBAD odd ones)" "$([ "$NBAD" = 0 ] && [ "$NWT" -ge 1 ] && echo yes || echo no)"
 PROMPT=$(python3 - "$WORK/calls.jsonl" <<'PYEND'
 import json, sys
@@ -360,7 +360,7 @@ cat "$WORK/calls.jsonl" >> "$WORK/calls_all.jsonl"
 curl -s -b "$WORK/jar2" -X POST -H 'Content-Type: application/json' -d "{\"session_id\":\"$SID\",\"message\":\"Still there?\"}" $B/api/chat/start >/dev/null
 sleep 10
 read -r TOOLS NWT NBAD <<< "$(tools_report)"
-check "after the restart the model still receives exactly the nine tools: clarify,memory,session_search + the five wiki tools + pixin_status (got: $TOOLS)" "$(yn "$TOOLS" clarify,mcp__pixin__game_lookup,mcp__pixin__list_my_drafts,mcp__pixin__pixin_status,mcp__pixin__wiki_create_draft,mcp__pixin__wiki_read,mcp__pixin__wiki_search,memory,session_search)"
+check "after the restart the model still receives exactly the ten tools: clarify,memory,session_search + the five wiki tools + draft_x_post + pixin_status (got: $TOOLS)" "$(yn "$TOOLS" clarify,mcp__pixin__draft_x_post,mcp__pixin__game_lookup,mcp__pixin__list_my_drafts,mcp__pixin__pixin_status,mcp__pixin__wiki_create_draft,mcp__pixin__wiki_read,mcp__pixin__wiki_search,memory,session_search)"
 check "after the restart no request carried any other tool ($NBAD odd ones)" "$([ "$NBAD" = 0 ] && [ "$NWT" -ge 1 ] && echo yes || echo no)"
 check "terminal still refused after the restart (400)" "$(yn "$(curl -s -o /dev/null -w '%{http_code}' -b "$WORK/jar2" -X POST -H 'Content-Type: application/json' -d "{\"session_id\":\"$SID\"}" $B/api/terminal/start)" 400)"
 
@@ -551,7 +551,7 @@ print("yes" if len(reply) <= 300 and len([l for l in reply.splitlines() if l.str
 EOF
 )"
 read -r TOOLS NWT NBAD <<< "$(tools_report)"
-check "with the wiki tools on, every model request carried exactly the nine tools (got: $TOOLS; $NBAD odd requests)" "$([ "$NBAD" = 0 ] && [ "$NWT" -ge 1 ] && [ "$(echo "$TOOLS" | tr ',' '\n' | wc -l)" = 9 ] && echo yes || echo no)"
+check "with the wiki tools on, every model request carried exactly the ten tools (got: $TOOLS; $NBAD odd requests)" "$([ "$NBAD" = 0 ] && [ "$NWT" -ge 1 ] && [ "$(echo "$TOOLS" | tr ',' '\n' | wc -l)" = 10 ] && echo yes || echo no)"
 R=$(ask_pixin "GATE-NOW what day is it today?")
 check "pixin_now through the real tool path: the answer starts with today's date in South Africa ('$R')" "$(echo "$R" | grep -q "\[Now: .* $(TZ=Africa/Johannesburg date +%Y), " && echo yes || echo no)"
 R=$(ask_pixin "GATE-STATUS how are you, is anything wrong?")
@@ -725,7 +725,7 @@ for i in $(seq 1 30); do
     if docker exec $CTN cat /opt/data/config.yaml | python3 -c '
 import sys, yaml
 c = yaml.safe_load(sys.stdin)
-ok = list(c["mcp_servers"]) == ["pixin"] and "shell" not in c["mcp_servers"]["pixin"]["tools"]["include"] and len(c["mcp_servers"]["pixin"]["tools"]["include"]) == 6
+ok = list(c["mcp_servers"]) == ["pixin"] and "shell" not in c["mcp_servers"]["pixin"]["tools"]["include"] and len(c["mcp_servers"]["pixin"]["tools"]["include"]) == 7
 sys.exit(0 if ok else 1)'; then BACK=yes; break; fi
     sleep 5
 done
@@ -831,7 +831,7 @@ rows = [json.loads(l) for l in open(sys.argv[1])]
 print("yes" if any(r["server"] == "openrouter" and r.get("status") == 429 and "clarify" in r["tools"] for r in rows) else "no")
 PYEND
 )"
-check "the answer came from the NEXT model in the chain (a different provider answered the chat, with the nine tools)" "$(python3 - "$WORK/calls.jsonl" <<'PYEND'
+check "the answer came from the NEXT model in the chain (a different provider answered the chat, with the ten tools)" "$(python3 - "$WORK/calls.jsonl" <<'PYEND'
 import json, sys
 rows = [json.loads(l) for l in open(sys.argv[1])]
 ok = [r for r in rows if r["server"] != "openrouter" and r.get("status") == 200 and "clarify" in r["tools"]]
@@ -875,10 +875,10 @@ m = json.load(open("/opt/data/pixin/models.json"))
 print(m.get("probe_version"), [(r["model"], r.get("tier"), r.get("realTested"), r.get("realOk"), r.get("realMs"), r.get("realError")) for st in m["providers"] for r in st.get("results", [])][:12])
 PYEND
 )"
-check "the probe sent the REAL-SIZE request (about 24,000 characters with the nine tools) to the models" "$(python3 - "$WORK/calls.jsonl" <<'PYEND'
+check "the probe sent the REAL-SIZE request (about 24,000 characters with the ten tools) to the models" "$(python3 - "$WORK/calls.jsonl" <<'PYEND'
 import json, sys
 rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
-print("yes" if any(r.get("body_chars", 0) > 20000 and len(r.get("tools") or []) == 9 and r.get("system_chars", 0) > 10000 for r in rows) else "no")
+print("yes" if any(r.get("body_chars", 0) > 20000 and len(r.get("tools") or []) == 10 and r.get("system_chars", 0) > 10000 for r in rows) else "no")
 PYEND
 )"
 check "models.json holds the real-size results: the slow stand-in (9 s, limit 4 s) FAILED it and a fast one answered; the chat list leaves out the excluded family (c-0.9) while the writer list is its own" "$(docker exec -i $CTN /opt/hermes/.venv/bin/python - <<'PYEND'

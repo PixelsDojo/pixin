@@ -29,6 +29,7 @@ class Facts:
         self._pages = None
         self.used_slugs = set()
         self.used_news = set()
+        self.skip_topics = set()                      # topics the owner threw away with 'redo N' (lower case): not picked again today
 
     # ---- the wiki ----
     def pages(self):
@@ -58,7 +59,7 @@ class Facts:
             d = parse_date(it.get("published"))
             if d and (now - d).days > within_days:
                 continue
-            if self.store.seen("news-used", it["key"]) or it["key"] in self.used_news or self.store.covered(it["title"]):
+            if self.store.seen("news-used", it["key"]) or it["key"] in self.used_news or self.store.covered(it["title"]) or it["title"].lower() in self.skip_topics:
                 continue
             out.append(it)
         return out
@@ -67,7 +68,7 @@ class Facts:
     def tip(self, avoid_slugs=()):
         for p in self.pages():
             slug = p["slug"]
-            if slug in avoid_slugs or slug in self.used_slugs or self.store.covered("wiki tip " + p["title"]):
+            if slug in avoid_slugs or slug in self.used_slugs or self.store.covered("wiki tip " + p["title"]) or ("wiki tip " + p["title"]).lower() in self.skip_topics:
                 continue
             if str(p.get("difficulty") or "Beginner").lower() == "beginner" or self.store.is_too_basic(p["title"]) or self.store.seen("tip-basic", slug):
                 continue                                   # beginner pages stay on the wiki's beginner pages: daily posts are for mid to advanced players
@@ -84,7 +85,7 @@ class Facts:
         """The weekly Beginner tip: a beginner-level wiki page (these are the ones the other slots never use). The too-basic list does not apply: basics are the point."""
         for p in self.pages():
             slug = p["slug"]
-            if slug in self.used_slugs or self.store.covered("beginner tip " + p["title"]):
+            if slug in self.used_slugs or self.store.covered("beginner tip " + p["title"]) or ("beginner tip " + p["title"]).lower() in self.skip_topics:
                 continue
             if str(p.get("difficulty") or "Beginner").lower() != "beginner":
                 continue
@@ -113,7 +114,7 @@ class Facts:
             if self.store.is_too_basic(q):
                 continue
             topic = "companion promo: " + q
-            if self.store.covered(topic + " " + week) or self.store.covered(topic):
+            if self.store.covered(topic + " " + week) or self.store.covered(topic) or (topic + " " + week).lower() in self.skip_topics:
                 continue
             try:
                 r = self.door.lookup(q)
@@ -160,8 +161,9 @@ class Facts:
         if not creators_mod.get(self.store):
             return {"ok": False, "topic": "creator spotlight", "ask": "My creator list is empty. Add creators (their X handles) in the admin page, Pixin tab, and I will read their posts. " + ask_tail}
         best = None
-        for r in self.store.creator_posts(days=8):
-            if r["text"].startswith("@") or self.store.covered("creator spotlight " + r["tid"]):
+        asof = datetime.datetime.combine(datetime.date.fromisoformat(self.day), datetime.time(12, 0))              # the night job's own day (not the wall clock)
+        for r in self.store.creator_posts(days=8, now=asof):
+            if r["text"].startswith("@") or self.store.covered("creator spotlight " + r["tid"]) or ("creator spotlight " + r["tid"]).lower() in self.skip_topics:
                 continue
             best = r
             break
@@ -201,6 +203,18 @@ class Facts:
                 return {"ok": False, "topic": idea["text"], "idea_id": idea["id"], "ask": "For the \"%s\" article I do not have enough information. Send me what you know. Type: note N: <what you know>" % topic}
             return {"ok": True, "topic": idea["text"], "idea_id": idea["id"], "facts": body, "link": "", "article_topic": topic, "audience": "advanced"}
         return {"ok": False, "topic": "wiki article", "ask": "I have no wiki article idea ready. Give me a topic. Type: note N: <topic>"}
+
+    def new_topic_for_slot(self, slot, old_topic):
+        """'redo N': the same slot, a NEW topic (never the one thrown away). -> the spec, or {"ok": False, "ask": why}. Slots with only one possible topic (the weekly promo, the week ahead) have no other."""
+        old = str(old_topic or "").strip().lower()
+        self.skip_topics.add(old)
+        for _ in range(6):
+            spec = self.for_slot(slot)
+            if not spec.get("ok"):
+                return spec
+            if str(spec.get("topic") or "").strip().lower() != old:
+                return spec
+        return {"ok": False, "topic": old_topic, "ask": "There is no other topic for this post (it is always about the same thing). Use edit N: <what to change> to rewrite it."}
 
     def for_slot(self, slot):
         return {"daily": self.daily, "companion_promo": self.companion_promo, "nft_promo": self.nft_promo, "week_ahead": self.week_ahead,

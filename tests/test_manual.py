@@ -21,7 +21,7 @@ class NoDrift(unittest.TestCase):
     def test_every_command_in_the_code_is_in_the_help_groups_and_so_in_the_manual(self):
         cmds = manual.commands_text()
         full = manual.manual_full()
-        for root in ("yes", "no", "edit", "show", "note", "basic", "giveaway", "winner", "runnerup", "voice", "posted", "list", "status", "help", "ama list", "ama date", "ama done", "ama skip",
+        for root in ("yes", "no", "edit", "redo", "show", "note", "basic", "giveaway", "winner", "runnerup", "voice", "posted", "list", "status", "help", "ama list", "ama date", "ama done", "ama skip",
                      "ama redo", "event list", "event time", "event skip", "share", "article redo", "handle", "transcript"):
             self.assertRegex(cmds, r"(?m)(^|\s)%s\b" % re.escape(root), root)
             self.assertIn(root, full)

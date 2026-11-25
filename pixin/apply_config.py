@@ -35,7 +35,7 @@ FALLBACK_CONFIG_VERSION = 51  # Hermes Agent v0.22.5; the real value is read fro
 PIXIN_SKILLS_DIR = "/opt/pixin/skills"  # Pixin's own skills (read-only, in the image); none yet
 
 # The only tools Pixin has. Names are Hermes Agent v0.22.5 toolset names. The four built-in ones, plus "pixin":
-# his own wiki tools (one MCP server, below). The model sees exactly nine tools: clarify, memory, session_search
+# his own wiki tools (one MCP server, below). The model sees exactly ten tools: clarify, memory, session_search
 # (the three built-in ones; "todo" was dropped to save about 340 tokens on every call), the five wiki tools and one READ-ONLY self-knowledge tool (pixin_status).
 # Today's date is not a tool: the pixin-clock plugin adds it to every turn (pre_llm_call hook).
 BASE_TOOLSETS = ["memory", "session_search", "clarify"]
@@ -43,7 +43,7 @@ PIXIN_TOOLSETS = BASE_TOOLSETS + ["pixin"]
 PIXIN_MCP_SERVER = "pixin"
 PIXIN_MCP_COMMAND = "/opt/hermes/.venv/bin/python"
 PIXIN_MCP_SCRIPT = "/opt/pixin/pixin_mcp.py"
-PIXIN_MCP_TOOLS = ["wiki_search", "wiki_read", "game_lookup", "wiki_create_draft", "list_my_drafts", "pixin_status"]
+PIXIN_MCP_TOOLS = ["wiki_search", "wiki_read", "game_lookup", "wiki_create_draft", "list_my_drafts", "draft_x_post", "pixin_status"]
 PLUGINS_SRC = os.path.join(HERE, "plugins")                     # Pixin's own plugins (the date line on every turn), copied into HERMES_HOME/plugins
 PLUGINS_DEST = os.path.join(HERMES_HOME, "plugins")
 PIXIN_PLUGINS = ["pixin-clock", "pixin-chain"]
@@ -413,6 +413,11 @@ def main(argv=()):
     install_soul(owner)
     install_plugins(owner)
     write_env_info(owner)
+    try:
+        import memory_clean
+        memory_clean.clean_dir(os.path.join(HERMES_HOME, "memories"))      # an old memory entry that makes him open sentences with a catchphrase is removed (chats started after this boot read the clean memory)
+    except Exception as err:
+        print("[pixin-memory] skipped: %s" % type(err).__name__, flush=True)
     moved = quarantine_bundled_skills(SKILLS_DIR, QUARANTINE_DIR, owner)
     if moved:
         print("[pixin-config] moved %d bundled skill folders out of skills/ into %s" % (len(moved), QUARANTINE_DIR))

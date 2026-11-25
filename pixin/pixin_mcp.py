@@ -21,6 +21,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from door_client import DoorClient, DoorError  # noqa: E402
 import status  # noqa: E402  (read-only; opens the tracker with mode=ro, never writes)
+import chat_requests  # noqa: E402  (the hand-over folder for draft_x_post: no tracker, no keys, no network)
 
 SERVER_NAME = "pixin"
 SERVER_VERSION = "1.0"
@@ -135,28 +136,45 @@ def tool_pixin_status(client, args):
     return status.section(args.get("section") or "doctor", door=client, item=args.get("item"))
 
 
+def tool_draft_x_post(client, args):
+    """The owner asks for an X post in the chat: the night service writes it, the second reader checks it, and it lands on her Telegram approval list. Nothing is posted."""
+    topic = args.get("topic") if isinstance(args.get("topic"), str) else ""
+    text = args.get("text") if isinstance(args.get("text"), str) else ""
+    if not topic.strip() and not text.strip():
+        raise ToolRefused("Say what the post is about (topic) or give her own words (text).")
+    data = status.data_dir()
+    rid = chat_requests.submit(data, topic, text)
+    res = chat_requests.wait(data, rid, 30)
+    if res is None:
+        return "Started. Writing and checking take about a minute. The post will arrive on her Telegram approval list as a new number; she types yes <number> to approve it. Nothing is posted by me."
+    if not res.get("ok"):
+        return "No post was made: %s" % _clip(str(res.get("why") or "unknown reason"), 300)
+    return ("Drafted and checked. It is number %s on her Telegram approval list (NOT approved, NOT posted). She types yes %s to approve it.\nDraft:\n%s"
+            % (res.get("number"), res.get("number"), _clip(str(res.get("text") or ""), 900)))
+
+
 def _schema(props, required=()):
     return {"type": "object", "properties": props, "required": list(required)}
 
 
 TOOLS = {
-    "wiki_search": (tool_wiki_search, "Search published wiki pages (up to 5: title, link, summary).",
+    "wiki_search": (tool_wiki_search, "Search published wiki pages.",
                     _schema({"query": {"type": "string"}, "limit": {"type": "integer"}})),
     "wiki_read": (tool_wiki_read, "Read one published wiki page by slug.",
                   _schema({"slug": {"type": "string"}}, ["slug"])),
-    "game_lookup": (tool_game_lookup, "Game data (items, recipes, where to get things): a short sourced fact, or 'Not found.'",
+    "game_lookup": (tool_game_lookup, "Sourced game fact, or 'Not found.'",
                     _schema({"question": {"type": "string"}}, ["question"])),
     "wiki_create_draft": (tool_wiki_create_draft,
-                          "Save a wiki DRAFT (never public; only the owner publishes). title, summary (40-160 chars), category, blocks (h2/h3/p/tldr: text; ul/ol: items), "
-                          "keywords, sources [{label,url}], idempotency_key. Links only to pixelsdojo.xyz as [label](url).",
+                          "Save a wiki DRAFT (never public; the owner publishes). summary 40-160 chars; blocks h2/h3/p/tldr (text), ul/ol (items); "
+                          "links only to pixelsdojo.xyz.",
                           _schema({"title": {"type": "string"}, "summary": {"type": "string"}, "category": {"type": "string"},
                                    "keywords": {"type": "array", "items": {"type": "string"}},
-                                   "blocks": {"type": "array", "items": {"type": "object", "properties": {
-                                       "type": {"type": "string", "enum": list(BLOCK_TYPES)}, "text": {"type": "string"},
-                                       "items": {"type": "array", "items": {"type": "string"}}}, "required": ["type"]}},
+                                   "blocks": {"type": "array", "items": {"type": "object"}},
                                    "sources": {"type": "array", "items": {"type": "object"}},
                                    "idempotency_key": {"type": "string"}}, ["title", "summary", "category", "blocks"])),
-    "list_my_drafts": (tool_list_my_drafts, "Your pages and their status (draft = waiting for the owner, published = approved).", _schema({})),
+    "list_my_drafts": (tool_list_my_drafts, "Your pages and their status.", _schema({})),
+    "draft_x_post": (tool_draft_x_post, "X POST draft for her approval list (topic or her text). Never posts. Use for X posts, not wiki_create_draft.",
+                     _schema({"topic": {"type": "string"}, "text": {"type": "string"}})),
     "pixin_status": (tool_pixin_status, "Read-only look at YOUR OWN jobs and health, not wiki pages.",
                      _schema({"section": {"type": "string", "enum": list(status.SECTIONS)}, "item": {"type": "integer"}})),
 }

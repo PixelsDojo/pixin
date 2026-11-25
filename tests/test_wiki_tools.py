@@ -110,8 +110,8 @@ class ToolTests(DoorCase):
 
     def test_exactly_six_tools_with_the_agreed_names(self):
         self.assertEqual(sorted(t["name"] for t in pixin_mcp.tool_definitions()),
-                         sorted(["wiki_search", "wiki_read", "game_lookup", "wiki_create_draft", "list_my_drafts", "pixin_status"]))        # five wiki tools + one READ-ONLY self-knowledge tool (the date is a plugin, not a tool)
-        self.assertEqual(len(pixin_mcp.TOOLS), 6)
+                         sorted(["wiki_search", "wiki_read", "game_lookup", "wiki_create_draft", "list_my_drafts", "draft_x_post", "pixin_status"]))        # five wiki tools + one READ-ONLY self-knowledge tool (the date is a plugin, not a tool)
+        self.assertEqual(len(pixin_mcp.TOOLS), 7)
         for name in pixin_mcp.TOOL_NAMES:
             self.assertNotRegex(name, r"publish|delete|edit|update")
 

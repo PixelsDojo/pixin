@@ -1178,7 +1178,7 @@ def tier_of(r):
     if not tool_ok(r):
         return None
     if r.get("realTested") and r.get("realOk") is False:
-        return 2            # it passed the small canaries but did not answer Pixin's REAL request (about 5,900 tokens with the nine tools) in time: not a strong chat model
+        return 2            # it passed the small canaries but did not answer Pixin's REAL request (about 5,900 tokens with the ten tools) in time: not a strong chat model
     if r.get("hardFull"):
         return 0
     if r.get("hardOk"):

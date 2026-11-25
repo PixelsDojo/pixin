@@ -93,7 +93,7 @@ class RealRequest(unittest.TestCase):
         self.assertGreater(len(real_test.system_text()), 11500)
         tools = real_test.tools()
         self.assertGreater(len(str(tools)), 10500)
-        self.assertEqual(len(tools), 9)                                                                       # six of Pixin's, three built-in
+        self.assertEqual(len(tools), 10)                                                                      # seven of Pixin's, three built-in
         names = [t["function"]["name"] for t in tools]
         self.assertIn("mcp__pixin__list_my_drafts", names)
         self.assertIn("clarify", names)

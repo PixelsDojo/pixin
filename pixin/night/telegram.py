@@ -101,7 +101,7 @@ class Bot:
         return data
 
 
-COMMAND = re.compile(r"^\s*(yes|y|no|n|edit|show|note|basic|giveaway|winner|runner-?ups?|voice|posted|list|status|help|run)\b\s*(.*)$", re.I | re.S)
+COMMAND = re.compile(r"^\s*(yes|y|no|n|edit|show|note|basic|redo|giveaway|winner|runner-?ups?|voice|posted|list|status|help|run)\b\s*(.*)$", re.I | re.S)
 
 
 def parse_reply(text):
@@ -158,6 +158,9 @@ def parse_reply(text):
             return ("basic", [int(n) for n in re.findall(r"\d+", rest)])
         term = re.sub(r"^[:\-]\s*", "", rest).strip()
         return ("basicterm", term) if term else ("unknown",)
+    if cmd == "redo":
+        m2 = re.fullmatch(r"#?(\d+)", rest)
+        return ("redo", int(m2.group(1))) if m2 else ("unknown",)
     if cmd in ("edit", "note"):
         m2 = re.match(r"^(\d+)\s*[:\-]?\s*(.+)$", rest, re.S)
         return (cmd, [int(m2.group(1))], m2.group(2).strip()) if m2 else ("unknown",)

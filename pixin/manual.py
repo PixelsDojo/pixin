@@ -24,8 +24,9 @@ SHORT_FIX = "fix-short.txt"
 SOUL_SRC = os.environ.get("PIXIN_SOUL_SRC") or os.path.join(HERE, "SOUL.md")
 
 # the number of the release this manual is written for: raised in every release, with one plain line in RELEASES (a test keeps the two in step)
-RELEASE = 16
+RELEASE = 17
 RELEASES = [
+    (17, "New in Telegram: redo 3 gives you a new post on a NEW topic in place of number 3. New in the chat: ask for an X post and Pixin drafts it and puts it on your approval list (he never posts it himself). Pixin no longer starts his sentences with a catchphrase like Hop, and an old memory that told him to is removed."),
     (16, "Pixin can post your approved X posts himself, in the daytime, at most 3 a day (off until you set X_POSTING to on and add the four X keys). Only themed posts (promos, wiki article shares, AMA threads, round-ups) now carry a pixelsdojo.xyz link, in the last tweet; daily tips and news have none, to save X costs."),
     (15, "Pixin can save every post you approve to Google Drive as a text file (06 Posts, one folder per platform). It is off until you set 4 variables; the manual has a 10-step guide with no computer tools. He only adds files under your one root folder and never deletes anything."),
     (14, "Pixin now suggests small fixes to existing wiki pages: up to 3 a night (missing summaries first, then short pages). Each one is a plain line in Telegram and waits on the site, under Suggested edits, with the text before and after: nothing changes until you press Approve. The chat now moves on to the next AI helper at once when one stops answering, and a helper that hangs is skipped for 30 minutes."),
@@ -203,6 +204,8 @@ Type help to see the groups, or help daily, help amas, help events, help giveawa
 
 ## The chat page
 You can ask Pixin about the game, the wiki, and about himself. Useful questions: "what day is it?", "show me draft 3" (he reads you the full text of number 3 on the list), "is anything wrong?" (he runs his check), "what happened last night?", "what is waiting?", "show me the manual", "how do I fix Pixin?".
+Asking for an X post: say it in the chat, for example \"write an X post about the Honey hives\" or paste your own words. Pixin writes it, a second AI helper checks it, and it arrives on your Telegram approval list as a new number (and in the chat). Nothing is posted by him until you type yes and, if you switched it on, the X posting runs. He uses this tool, not the wiki draft tool, for X posts. If the chat says it is still writing, look in Telegram in a minute.
+A post you do not like: type redo 3 in Telegram. He picks a NEW topic for that same post (it is not a rewrite; for a rewrite use edit 3: <what to change>), writes and checks it, and it replaces number 3.
 He cannot publish, post, send, change his own settings or open files. He saves wiki drafts only, and only you publish them in the admin page.
 
 ## Rules he always keeps

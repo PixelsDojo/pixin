@@ -58,8 +58,8 @@ class Config(unittest.TestCase):
         self.assertIs(cfg["memory"]["write_approval"], False)
         self.assertIs(cfg["skills"]["write_approval"], False)
 
-    def test_nine_tools_and_no_pixin_now(self):
-        self.assertEqual(apply_config.PIXIN_MCP_TOOLS, ["wiki_search", "wiki_read", "game_lookup", "wiki_create_draft", "list_my_drafts", "pixin_status"])
+    def test_ten_tools_and_no_pixin_now(self):
+        self.assertEqual(apply_config.PIXIN_MCP_TOOLS, ["wiki_search", "wiki_read", "game_lookup", "wiki_create_draft", "list_my_drafts", "draft_x_post", "pixin_status"])
 
     def test_the_plugin_is_copied_read_only_and_a_change_is_noticed(self):
         tmp = tempfile.mkdtemp()

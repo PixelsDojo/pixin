@@ -84,6 +84,7 @@ class Engine:
         self.running_step = ""                                      # the night step that is working right now (a job started from Telegram waits for it)
         self.jobs = runjobs.JobRunner(send=self._say, engine_busy=lambda: self.running_step, now=lambda: clock().timestamp(), day_fn=lambda: calendar.day_str(calendar.now_sast(clock())), log=log)
         self.approvals.on_run = self.jobs.handle                    # "run <job>" in Telegram
+        self.approvals.on_redo = self.redo_item                      # "redo N" in Telegram
         self.intake = intake_mod.Intake(store, bot, log=log, now_fn=lambda: clock().timestamp(), on_transcript=self.on_transcript, on_article=self.on_article, on_change=self.write_ama_file, on_share=self.share_now, on_ama_date=self.ama_set_date,
                                     day_fn=lambda: calendar.day_str(calendar.now_sast(clock())))
 
@@ -1035,6 +1036,114 @@ class Engine:
         self.write_ready()
         return approvals.render_item(it) + "\n\nReply: yes %d (approve; it goes to 'Ready to post')." % n
 
+    # ---- "redo N": a NEW topic for the same post ----
+    REDO_SLOTS = ("daily", "hints_or_board", "beginner_tip", "companion_promo", "creator_spotlight")
+
+    def redo_item(self, n):
+        """Telegram 'redo N': the same slot and day, a NEW topic (not a rewrite of the same one), written and checked like every post; it takes over number N. -> the reply text"""
+        today = calendar.day_str(calendar.now_sast(clock()))
+        day = self.store.get("list_day") or today
+        it = self.store.by_number(day, n)
+        if not it:
+            return "Number %d is not on today's list." % n
+        if it["status"] != "pending":
+            return "Number %d is %s, so I leave it. I can only redo a post that is still waiting." % (n, words.STATUS_WORDS.get(it["status"], it["status"]))
+        if it["kind"] != "post" or it["slot"] not in self.REDO_SLOTS:
+            return "I cannot pick a new topic for number %d. Type edit %d: <what to change> to rewrite it, or no %d to drop it." % (n, n, n)
+        if not self.facts or getattr(self.facts, "day", None) != day:
+            self.prepare(day)
+        if self.bot:
+            try:
+                self.bot.send("Looking for a new topic for number %d. This takes about a minute." % n)
+            except telegram.TelegramError:
+                pass
+        for _ in range(3):
+            spec = self.facts.new_topic_for_slot(it["slot"], it["topic"])
+            if not spec.get("ok"):
+                return re.sub(r"note N:", "note %d:" % n, spec.get("ask") or "I could not find another topic.")
+            try:
+                iid, _d = self.make_post(day, it["slot"], spec)
+            except writer.Dropped as err:
+                log("redo %d: topic '%s' dropped (%s)" % (n, str(spec.get("topic"))[:60], str(err)[:100]))
+                self.facts.skip_topics.add(str(spec.get("topic") or "").lower())
+                continue
+            except writer.TooBasic as err:
+                log("redo %d: topic '%s' skipped, beginner material (%s)" % (n, str(spec.get("topic"))[:60], str(err)[:100]))
+                if spec.get("slug"):
+                    self.store.mark_seen("tip-basic", spec["slug"])
+                self.facts.skip_topics.add(str(spec.get("topic") or "").lower())
+                continue
+            except llm.LLMUnavailable:
+                return "My writing helpers are busy right now, so nothing changed. Number %d is still the old post. Type redo %d again in a few minutes." % (n, n)
+            if spec.get("news_key"):
+                self.store.mark_seen("news-used", spec["news_key"])
+            self.store.replace_number(it["id"], iid)
+            self.write_ready()
+            new = self.store.item(iid)
+            return "Here is a new post for number %d (a different topic):\n%s\n\nReply: yes %d to approve it, redo %d for another topic." % (n, approvals.render_item(new), n, n)
+        return "I tried three new topics and none passed my checks. Number %d is still the old post. Type edit %d: <what to change>, or no %d." % (n, n, n)
+
+    # ---- the chat's tool "draft X post": the request comes from the WebUI chat (chat_requests.py), the answer goes back to it and to Telegram ----
+    def chat_requests_throttled(self, every=4):
+        now = time.time()
+        if now - getattr(self, "_chatreq_at", 0) < every:
+            return
+        self._chatreq_at = now
+        try:
+            import chat_requests
+            data = status_mod.data_dir()
+            for req in chat_requests.pending(data)[:1]:
+                try:
+                    res = self.draft_chat_post(req)
+                except Exception as err:
+                    log("chat post request failed: %s %s" % (type(err).__name__, str(err)[:120]))
+                    res = {"ok": False, "why": "something went wrong on my side; try again in a few minutes"}
+                chat_requests.finish(data, req["id"], res)
+        except Exception as err:
+            log("chat requests: %s %s" % (type(err).__name__, str(err)[:120]))
+
+    def draft_chat_post(self, req):
+        """One X post asked for in the chat: topic (facts from the wiki and the game data) or the owner's own text; writer + checker like every post; it is added to the approval list. -> {"ok", "number", "text"} or {"ok": False, "why"}"""
+        day = self.store.get("list_day") or calendar.day_str(calendar.now_sast(clock()))
+        topic, text = (req.get("topic") or "").strip(), (req.get("text") or "").strip()
+        if text:
+            facts = text + (("\n\nTopic: " + topic) if topic else "")
+            instruction = "Turn the owner's own text into ONE X post in her voice. Keep every fact and number exactly as written; add nothing."
+            label = topic or text[:40]
+        else:
+            facts_list = []
+            try:
+                r = self.door.lookup(topic) if self.door else {}
+                if r.get("found"):
+                    facts_list.append("Game data (%s): %s" % ("; ".join("%s: %s" % (s.get("type"), s.get("title")) for s in (r.get("sources") or [])[:3]), r.get("answer", "")))
+                for p in ((self.door.search(topic, limit=2).get("results") if self.door else []) or [])[:2]:
+                    facts_list.append("Wiki page '%s': %s" % (p.get("title"), (self.door.page(p["slug"]).get("text") or "")[:1200]))
+            except Exception as err:
+                log("chat post: facts lookup failed: %s" % str(err)[:100])
+            facts = "\n\n".join(facts_list)
+            if len(facts) < 120:
+                return {"ok": False, "why": "I do not have enough facts about \"%s\" in the wiki or the game data. Give me her own text or the facts, and I will write the post from that." % topic[:80]}
+            instruction = "Write ONE X post about: %s. Use only the facts." % topic
+            label = topic
+        spec = {"topic": "chat post: " + label[:80], "facts": facts, "instruction": instruction, "audience": "any", "link": ""}
+        try:
+            iid, _d = self.make_post(day, "chat_post", spec)
+        except writer.Dropped as err:
+            log("chat post: dropped (%s)" % str(err)[:120])
+            return {"ok": False, "why": "the post did not pass my checks twice, so I made none. Try other words or give her own text."}
+        except llm.LLMUnavailable:
+            return {"ok": False, "why": "my writing helpers are busy right now; try again in a few minutes"}
+        number = self.store.append_numbers(day, [iid])[iid]
+        item = self.store.item(iid)
+        item["number"] = number
+        self.write_ready()
+        if self.bot:
+            try:
+                self.bot.send("From the chat: here is a new X post, number %d.\n%s\n\nReply: yes %d to approve it." % (number, approvals.render_item(item), number))
+            except telegram.TelegramError:
+                pass
+        return {"ok": True, "number": number, "text": item["text"]}
+
     def step_suggestions(self, day):
         """At most 3 suggested edits to existing pages (summaries first, then thin pages). Each is one plain line to the owner with the morning list; nothing changes until she approves on the site."""
         if not self.door:
@@ -1135,6 +1244,7 @@ class Engine:
             log("data fix: %s %s" % (type(err).__name__, str(err)[:120]))
         self.events_tick()
         self.xpost_throttled()
+        self.chat_requests_throttled()
         self.sync_inbox_throttled()
         self.process_articles_throttled()
         self.check_published_throttled()

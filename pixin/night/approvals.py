@@ -19,6 +19,7 @@ GROUPS = [
         "no 2  (reject it)",
         "show 2  (read it in full)    list  (the list again)",
         "edit 2: shorter  (I rewrite it and send it back)",
+        "redo 2  (a NEW topic for that post, not a rewrite)",
         "note 4: <your answer>  (when I ask you a question)",
         "basic 2  (too basic: reject it and never use that topic again)    basic: clayum  (never post about a topic)",
         "posted 14  (you posted it)    posted all",
@@ -139,6 +140,7 @@ class Approvals:
         self.facts_for = facts_for                  # item -> the facts text used when it was written (for edits), optional
         self.on_giveaway = None                     # 'post' / 'winners': draft the giveaway post now (set by the engine)
         self.on_run = None                          # 'run <job>': start a job now (set by the engine)
+        self.on_redo = None                         # 'redo N': a new topic for the same post (set by the engine)
 
     def list_day(self):
         return self.store.get("list_day") or self.day_fn()
@@ -173,6 +175,8 @@ class Approvals:
             return "Sorry, I did not get that. Type help to see what you can say."
         if cmd[0] == "run":
             return self.on_run(cmd[1]) if self.on_run else "I cannot start jobs right now."
+        if cmd[0] == "redo":
+            return self.on_redo(cmd[1]) if self.on_redo else "I cannot make a new post right now."
         if cmd[0] == "showdropped":
             return self._show_dropped()
         if cmd[0] == "list":
