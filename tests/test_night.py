@@ -194,15 +194,30 @@ class XfluxTests(Env):
     def test_reads_the_user_and_the_timeline_with_a_bearer_key_and_only_ever_gets(self):
         xf = self.xf()
         self.assertEqual(xf.user("pixelsdojo")["data"]["username"], "pixelsdojo")
-        self.assertEqual(xf.timeline("pixelsdojo")[0], [])                              # the live API: the timeline BY HANDLE is empty for @pixelsdojo
-        tweets, cur, _ = xf.timeline("4242")
+        self.assertEqual(xf.user("pixelsdojo")["data"]["id"], "4242")                    # an id is a STRING
+        tweets, cur, _ = xf.timeline("pixelsdojo")                                       # BY HANDLE, as xflux's docs say
         self.assertEqual((len(tweets), cur), (6, "p2"))
-        t2, cur2, _ = xf.timeline("4242", cur)
+        t2, cur2, _ = xf.timeline("@pixelsdojo", cur)
         self.assertEqual((len(t2), cur2), (6, None))
+        self.assertEqual(self.xsrv["calls"][2:], ["/api/v1/users/pixelsdojo/tweets?limit=20", "/api/v1/users/pixelsdojo/tweets?limit=20&cursor=p2"])
+        with self.assertRaises(xflux.XfluxError) as cm:                                  # the OLD call (a numeric id in the path) is what the live API refused with 502
+            xf.timeline("4242")
+        self.assertEqual(cm.exception.status, 502)
         self.assertTrue(all(a == "Bearer " + nf.XFLUX_KEY for a in self.xsrv["auth"]))
         self.assertEqual(set(self.xsrv["methods"]), {"GET"})
         self.assertTrue(self.xsrv["calls"][0].startswith("/api/v1/users/pixelsdojo"))
-        self.assertEqual(xf.used_today(), 4)
+        self.assertEqual(xf.used_today(), 5)
+
+    def test_search_uses_the_search_path_with_a_limit_and_the_old_path_is_gone(self):
+        xf = self.xf()
+        tweets, _, _ = xf.search("from:pixels_online", limit=5)
+        self.assertEqual(len(tweets), 1)
+        self.assertEqual(self.xsrv["calls"][0], "/api/v1/search?q=from%3Apixels_online&limit=5")
+        self.assertFalse(any("/tweets/search" in c for c in self.xsrv["calls"]))
+        os.environ["XFLUX_PATH_SEARCH"] = "/tweets/search"                              # a stale Railway override would bring the 502 back: the job warns about it
+        with self.assertRaises(xflux.XfluxError) as cm:
+            self.xf().search("from:pixels_online")
+        self.assertEqual(cm.exception.status, 502)
 
     def test_hard_cap_of_25_a_day_stops_the_26th_call_before_it_is_made(self):
         xf = self.xf()
@@ -239,7 +254,7 @@ class XfluxTests(Env):
         self.assertEqual((got[0]["id"], got[0]["url"]), ("5", "https://twitter.com/a/status/5"))
         self.assertEqual(xflux.next_cursor({"pagination": {"next": "c2"}}), "c2")
         os.environ["XFLUX_PATH_TIMELINE"] = "/users/{username}/tweets"
-        self.assertEqual(len(self.xf().timeline("4242")[0]), 6)
+        self.assertEqual(len(self.xf().timeline("pixelsdojo")[0]), 6)
 
 
 class SourcesRulesTests(Env):
@@ -429,24 +444,25 @@ class FirstNightFixesTests(Env):
         self.assertEqual(res["provider"], "p2")
         self.assertTrue(any("p1/p1-model: HTTP 401" in l for l in logs), logs)
 
-    def test_the_voice_study_reads_the_account_by_its_numeric_id_and_remembers_the_route(self):
+    def test_the_voice_study_reads_the_account_by_handle_and_remembers_the_route(self):
         xf = self.xf()
         logs = []
         posts, n, problem = voice.study(xf, log=logs.append)
         self.assertGreaterEqual(len(posts), 10)
-        self.assertEqual(self.xsrv["calls"][:2], ["/api/v1/users/pixelsdojo", "/api/v1/users/4242/tweets"])      # the handle timeline is never used
-        self.assertEqual((self.store.get("voice_route"), self.store.get("x_uid:pixelsdojo")), ("id", "4242"))
-        self.assertTrue(any("route 'id' returned" in l for l in logs), logs)
+        self.assertEqual(self.xsrv["calls"][:2], ["/api/v1/users/pixelsdojo/tweets?limit=20", "/api/v1/users/pixelsdojo/tweets?limit=20&cursor=p2"])      # by handle: no user lookup, no id
+        self.assertEqual((self.store.get("voice_route"), self.store.get("x_uid:pixelsdojo")), ("handle", None))
+        self.assertTrue(any("route 'handle' returned" in l for l in logs), logs)
         before = len(self.xsrv["calls"])
-        voice.study(self.xf(), log=logs.append)                                                                   # the next night: no user lookup, straight to the id route
-        self.assertEqual(self.xsrv["calls"][before], "/api/v1/users/4242/tweets")
+        self.store.put("voice_route", "id")                                                                       # an old remembered route is read as 'handle'
+        voice.study(self.xf(), log=logs.append)
+        self.assertEqual(self.xsrv["calls"][before], "/api/v1/users/pixelsdojo/tweets?limit=20")
 
     def test_the_voice_study_falls_back_to_the_search_and_spends_at_most_three_calls_finding_a_route(self):
         xf = self.xf()
         xf.timeline = lambda key, cursor=None: ([], None, {"weird": {"items": [{"a": 1}]}})
         logs = []
         posts, n, problem = voice.study(xf, log=logs.append)
-        self.assertEqual(n, 3)                                                                                    # user + id timeline + ONE search
+        self.assertEqual(n, 2)                                                                                    # the handle timeline + ONE search
         self.assertTrue(any("structure:" in l and "weird" in l for l in logs), logs)
         self.assertTrue(any("from%3Apixelsdojo" in c for c in self.xsrv["calls"]))
         self.assertIn("no posts", problem)
@@ -588,7 +604,7 @@ class FactsTests(Env):
         f = self.facts()
         with contextlib.redirect_stdout(io.StringIO()):
             stats = creator_feed.refresh(self.store, f.xf, creators.get(self.store))
-        self.assertEqual((stats["read"], stats["calls"]), (["FarmQueen", "BuilderBob", "QuietCat"], 6))        # 3 id lookups + 3 timelines
+        self.assertEqual((stats["read"], stats["calls"]), (["FarmQueen", "BuilderBob", "QuietCat"], 3))        # 3 timelines by handle
         s = f.creator_spotlight()
         self.assertTrue(s["ok"])
         self.assertEqual(s["creator"], "FarmQueen")                                                       # 321 likes; the retweet (999) is never a candidate
@@ -596,21 +612,21 @@ class FactsTests(Env):
         self.assertIn("twitter.com/FarmQueen/status/77001", s["facts"])
         self.assertIn("Dojo Picks", s["note"])
         self.assertEqual([c for c in self.xsrv["calls"] if "/tweets/search" in c], [])
-        self.assertEqual(f.xf.used_today(), 6)                                                            # the spotlight itself costs no call
+        self.assertEqual(f.xf.used_today(), 3)                                                            # the spotlight itself costs no call
 
     def test_the_creators_are_read_in_turn_inside_the_nightly_call_budget_and_the_ids_are_remembered(self):
         from night import creator_feed, creators
         creators.save(self.store, ["FarmQueen", "BuilderBob", "QuietCat"])
         xf = self.xf()
         with contextlib.redirect_stdout(io.StringIO()):
-            s1 = creator_feed.refresh(self.store, xf, creators.get(self.store), max_calls=4)
-            s2 = creator_feed.refresh(self.store, xf, creators.get(self.store), max_calls=4)
-        self.assertEqual((s1["read"], s1["calls"]), (["FarmQueen", "BuilderBob"], 4))
+            s1 = creator_feed.refresh(self.store, xf, creators.get(self.store), max_calls=2)
+            s2 = creator_feed.refresh(self.store, xf, creators.get(self.store), max_calls=2)
+        self.assertEqual((s1["read"], s1["calls"]), (["FarmQueen", "BuilderBob"], 2))                       # one call each: by handle, no id lookup
         self.assertEqual(s2["read"][0], "QuietCat")                                                        # the next night starts where the last one stopped
-        self.assertEqual(self.store.get("x_uid:farmqueen"), "77")
+        self.assertIsNone(self.store.get("x_uid:farmqueen"))                                                  # no ids are kept any more
         with contextlib.redirect_stdout(io.StringIO()):
             s3 = creator_feed.refresh(self.store, xf, ["FarmQueen"], max_calls=4)
-        self.assertEqual(s3["calls"], 1)                                                                   # the id is known: one call
+        self.assertEqual(s3["calls"], 1)
         with contextlib.redirect_stdout(io.StringIO()):
             s4 = creator_feed.refresh(self.store, xf, creators.get(self.store), max_calls=50, reserve=xf.remaining())
         self.assertEqual(s4["calls"], 0)                                                                   # the reserve of the daily cap is never spent
@@ -839,7 +855,7 @@ class EngineTests(Env):
         self.assertEqual(len(guides), 1)
         self.assertIn("Voice guide", guides[0]["text"])
         self.assertEqual(self.store.get("voice_guide_drafted"), "yes")
-        timeline_calls = [c for c in self.xsrv["calls"] if c.startswith("/api/v1/users/4242/tweets")]
+        timeline_calls = [c for c in self.xsrv["calls"] if c.startswith("/api/v1/users/pixelsdojo/tweets")]
         self.assertEqual(len(timeline_calls), 2)                                              # two pages: 12 posts, then the cursor ended
         eng3 = self.engine()
         self.store.exec("DELETE FROM runs")
@@ -965,15 +981,15 @@ class JobsAndWiringTests(Env):
     def test_xflux_test_shows_what_came_back_and_how_many_calls_it_used(self):
         code, out = self.run_job("xflux_test")
         self.assertEqual(code, 0, out)
-        self.assertIn("GET user pixelsdojo: OK", out)
-        self.assertIn("timeline pixelsdojo (by id): 6 tweet-like objects recognised; next page cursor: yes", out)
-        self.assertIn("numeric id of pixelsdojo: 4242", out)
-        self.assertIn("timeline pixels_online: 2 tweet-like objects recognised; next page cursor: yes", out)       # X-API-v2 shape: data + includes + meta.next_token
+        self.assertIn("timeline pixelsdojo (by handle): 6 tweet-like objects recognised; next page cursor: yes", out)
+        self.assertIn("timeline pixels_online (by handle): 2 tweet-like objects recognised; next page cursor: yes", out)       # X-API-v2 shape: data + includes + meta.next_token
+        self.assertIn("search from:pixels_online: 1 tweet-like objects recognised", out)
         self.assertIn("structure: top-level: data(list[2]), includes(dict), meta(dict)", out)
         self.assertIn("first item: id(str), text(str), author_id(str), created_at(str), public_metrics{like_count,retweet_count}", out)
         self.assertIn("https://twitter.com/pixels_online/status/9101", out)                                          # author found through includes.users; never x.com
-        self.assertIn("calls used today: 3 of 25", out)                                                              # the user + two timelines: at most 3 calls
+        self.assertIn("calls used today: 3 of 25", out)                                                              # two timelines + one search: 3 calls
         self.assertEqual(len(self.xsrv["calls"]), 3)
+        self.assertEqual(self.xsrv["calls"][2], "/api/v1/search?q=from%3Apixels_online&limit=3")
         self.assertNotIn(nf.XFLUX_KEY, out)
 
     def test_the_parser_reads_the_common_response_shapes_and_describe_shows_only_the_shape(self):
@@ -999,8 +1015,8 @@ class JobsAndWiringTests(Env):
     def test_xflux_test_says_what_to_set_when_the_path_is_wrong(self):
         os.environ["XFLUX_PATH_TIMELINE"] = "/nope/{username}"
         code, out = self.run_job("xflux_test")
-        self.assertEqual(code, 1)
-        self.assertIn("XFLUX_PATH_TIMELINE", out)
+        self.assertIn("XFLUX_PATH_TIMELINE", out)                                          # the job names the Railway variable that overrides the right path
+        self.assertIn("failed", out)
 
     def test_telegram_test_names_the_bot_and_never_shows_the_token(self):
         code, out = self.run_job("telegram_test")

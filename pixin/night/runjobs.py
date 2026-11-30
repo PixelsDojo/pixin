@@ -31,7 +31,7 @@ CATALOG = [
     ("creators", "creators_check", "reads the creators' X posts and shows the best one (uses X reads)", "a minute", "check"),
     ("amas", "ama_check", "can I read the Pixels YouTube channel, which videos look like AMAs, what is waiting", "a minute", "check"),
     ("hub", "community_test", "can I read the community hub? (one test request, uses the hub's daily limit)", "a minute", "check"),
-    ("xflux", "xflux_test", "two test reads of X (uses 2 of the daily X reads)", "a minute", "check"),
+    ("xflux", "xflux_test", "three test reads of X: two timelines and a search (uses 3 of the daily X reads)", "a minute", "check"),
     ("telegram", "telegram_test", "sends you one test message", "a few seconds", "check"),
     ("files", "ready_check", "why the file area in the WebUI may look empty", "a few seconds", "check"),
     ("notebook", "tracker", "shows what my notebook holds", "a few seconds", "check"),

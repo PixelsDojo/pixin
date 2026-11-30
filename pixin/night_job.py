@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """One-off jobs for PIXIN_RUN_ONCE (results in the deploy log): night_now, xflux_test, tracker, queue, voice_guide, telegram_test.
   night_now      run every night step for today NOW and send the approval list to Telegram now (for testing; the real list goes at 04:30 SAST)
-  xflux_test     call xflux twice (the account, then its timeline) and show what came back, so a wrong path or key is visible. Uses 2 of the 25 daily calls.
+  xflux_test     call xflux three times (two timelines by handle, one search) and show what came back, so a wrong path or key is visible. Uses 3 of the 25 daily calls.
   tracker        what the tracker holds: ledger, idea bank, today's items, the xflux counter
   queue          today's list as it would be sent, without sending it
   ready_check    why does the WebUI file area show nothing: the path of "Ready to post.md", whether it exists, owner/permissions, the WebUI's workspace folders
@@ -50,44 +50,40 @@ def job_ama_wiki(eng, day):
 
 
 def job_xflux_test(eng, day):
+    """Three test reads, the paths of xflux's docs: the timeline BY HANDLE of the Pixels Dojo account and of the official account, then a search (limit 3)."""
     xf = eng.xf
     if not xf.key:
         out("XFLUX_API_KEY is not set on this service.")
         return 1
     out("xflux base %s; calls used today before this test: %d of %d" % (xflux.BASE, xf.used_today(), xflux.DAILY_CAP))
+    for var in ("XFLUX_PATH_TIMELINE", "XFLUX_PATH_SEARCH"):
+        if os.environ.get(var):
+            out("NOTE: the Railway variable %s is set (%s) and overrides the documented path. Remove it unless xflux told you to use it." % (var, os.environ[var]))
     try:
-        u = xf.user(voice.HANDLE)
-        out("GET user %s: OK. Top-level keys: %s" % (voice.HANDLE, ", ".join(sorted(u.keys()))[:200] if isinstance(u, dict) else type(u).__name__))
-        out("  structure: " + xflux.describe(u))
+        from night import creator_feed
+        creator_feed.clear_old_blocks(eng.store, out)                    # once: the old search block and remembered ids are forgotten
     except Exception as err:
-        out("GET user %s failed: %s" % (voice.HANDLE, err))
-        return 1
+        out("(could not clear the old blocks: %s)" % type(err).__name__)
     shown, failed = 0, False
-    uid = voice._user_id(u)
-    out("  numeric id of %s: %s" % (voice.HANDLE, uid or "NOT FOUND in the answer"))
-    # the timeline BY HANDLE is empty for @pixelsdojo on the live API, so the account is read BY ITS NUMERIC ID; at most 3 calls in this test: user + two timelines
-    for label, key in (("%s (by id)" % voice.HANDLE, uid), ("pixels_online", "pixels_online")):
-        if xf.calls_this_run >= 3 or not key:
+    steps = (("timeline %s (by handle)" % voice.HANDLE, lambda: xf.timeline(voice.HANDLE, limit=3)),
+             ("timeline pixels_online (by handle)", lambda: xf.timeline("pixels_online", limit=3)),
+             ("search from:pixels_online", lambda: xf.search("from:pixels_online", limit=3)))
+    for label, call in steps:
+        if xf.calls_this_run >= 3:
             break
         try:
-            tweets, cursor, raw = xf.timeline(key)
+            tweets, cursor, raw = call()
         except Exception as err:
-            out("timeline %s failed: %s (if the path is different, set XFLUX_PATH_TIMELINE; now %s)" % (label, err, os.environ.get("XFLUX_PATH_TIMELINE", "/users/{username}/tweets")))
+            out("%s failed: %s" % (label, err))
             failed = True
             continue
-        out("timeline %s: %d tweet-like objects recognised; next page cursor: %s" % (label, len(tweets), "yes" if cursor else "no"))
+        out("%s: %d tweet-like objects recognised; next page cursor: %s" % (label, len(tweets), "yes" if cursor else "no"))
         out("  structure: " + xflux.describe(raw))
         for t in tweets[:3]:
             out("  - %s | %s | likes %s | %s" % (t["id"], t["text"][:80].replace("\n", " "), t["likes"], t["url"]))
-        if not tweets:
-            out("  No tweets were recognised for %s. The structure line shows what came back; if the path is different, set XFLUX_PATH_TIMELINE (now %s)." % (
-                label, os.environ.get("XFLUX_PATH_TIMELINE", "/users/{username}/tweets")))
         shown += len(tweets)
-    if failed and not shown:
-        out("calls used today: %d of %d" % (xf.used_today(), xflux.DAILY_CAP))
-        return 1
     out("calls used today: %d of %d" % (xf.used_today(), xflux.DAILY_CAP))
-    return 0
+    return 1 if failed and not shown else 0
 
 
 def job_tracker(eng, day):

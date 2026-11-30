@@ -24,8 +24,9 @@ SHORT_FIX = "fix-short.txt"
 SOUL_SRC = os.environ.get("PIXIN_SOUL_SRC") or os.path.join(HERE, "SOUL.md")
 
 # the number of the release this manual is written for: raised in every release, with one plain line in RELEASES (a test keeps the two in step)
-RELEASE = 17
+RELEASE = 18
 RELEASES = [
+    (18, "Pixin can read X again. Since 23 Nov every X read failed because he asked xflux the wrong way (a number instead of the account name, and a wrong search address). Now he reads by name, which also costs one read per creator instead of two. To test it, type run xflux in Telegram (3 reads)."),
     (17, "New in Telegram: redo 3 gives you a new post on a NEW topic in place of number 3. New in the chat: ask for an X post and Pixin drafts it and puts it on your approval list (he never posts it himself). Pixin no longer starts his sentences with a catchphrase like Hop, and an old memory that told him to is removed."),
     (16, "Pixin can post your approved X posts himself, in the daytime, at most 3 a day (off until you set X_POSTING to on and add the four X keys). Only themed posts (promos, wiki article shares, AMA threads, round-ups) now carry a pixelsdojo.xyz link, in the last tweet; daily tips and news have none, to save X costs."),
     (15, "Pixin can save every post you approve to Google Drive as a text file (06 Posts, one folder per platform). It is off until you set 4 variables; the manual has a 10-step guide with no computer tools. He only adds files under your one root folder and never deletes anything."),

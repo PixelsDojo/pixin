@@ -1,5 +1,5 @@
 """Reading X through xflux WITHOUT its tweet search (which fails with HTTP 502 on xflux's side): the timelines of the creators the owner listed in the site's
-Pixin tab, and of the official account. A timeline is read BY THE ACCOUNT'S NUMERIC ID (the lookup is made once and remembered: 1 call, then 1 call per read).
+Pixin tab, and of the official account. A timeline is read BY HANDLE (GET /users/<handle>/tweets?limit=N, 1 call per read, no id lookup; xflux's docs). Ids are not used any more.
 The day's 25 calls are shared: the official account first, then the creators in turn (a few each night, round robin), and a reserve is always left.
 Search stays only as a fallback, and is not tried again for 3 days after it failed."""
 import datetime
@@ -13,32 +13,10 @@ MAX_CREATOR_CALLS = int(os.environ.get("PIXIN_CREATOR_CALLS", "8") or 8)        
 SEARCH_RETRY_DAYS = 3
 
 
-def uid_for(xf, store, handle):
-    """The numeric id of a handle: remembered, else ONE user lookup. -> (id or '', calls used)"""
-    key = "x_uid:" + handle.lower()
-    uid = store.get(key) or ""
-    if uid:
-        return uid, 0
-    u = xf.user(handle)
-    uid = voice._user_id(u)
-    if uid:
-        store.put(key, uid)
-    return uid, 1
-
-
 def read_timeline(xf, store, handle, with_handle_fallback=False):
-    """-> (tweets, calls used, note). Raises XfluxError on a failing call (the caller decides). tweets: [{id, text, created_at, likes, url}]"""
-    uid, calls = uid_for(xf, store, handle)
-    if not uid:
-        return [], calls, "no id found for @%s" % handle
-    tweets, _, _ = xf.timeline(uid)
-    calls += 1
-    note = ""
-    if not tweets and with_handle_fallback:
-        tweets, _, _ = xf.timeline(handle)                  # the timeline by handle works for some accounts and not for others
-        calls += 1
-        note = "(by handle)"
-    return tweets, calls, note
+    """-> (tweets, calls used, note). Raises XfluxError on a failing call (the caller decides). tweets: [{id, text, created_at, likes, url}]. One call, by handle."""
+    tweets, _, _ = xf.timeline(handle)
+    return tweets, 1, ""
 
 
 def refresh(store, xf, handles, log=print, max_calls=None, reserve=None):
@@ -53,7 +31,7 @@ def refresh(store, xf, handles, log=print, max_calls=None, reserve=None):
     order = handles[start:] + handles[:start]
     done = 0
     for h in order:
-        need = 1 if store.get("x_uid:" + h.lower()) else 2
+        need = 1
         if out["calls"] + need > max_calls or xf.remaining() - need < reserve:
             break
         try:
@@ -94,3 +72,20 @@ def search_failed(store, today):
 
 def search_worked(store):
     store.put("x_search_failed", "")
+
+
+FIX_MARK = "xflux_paths_fixed_2026_11_30"
+OLD_KEYS = ("x_search_failed", "voice_route", "voice_xflux_empty")
+
+
+def clear_old_blocks(store, log=print):
+    """ONCE (after the path fix): the 3-day block on search, the remembered voice route ('id'), the 'xflux was empty' mark, the stored numeric ids and the retry marks of the broken days are
+    forgotten, so tonight really tries the corrected calls. Returns True when it cleared something."""
+    if store.get(FIX_MARK):
+        return False
+    for k in OLD_KEYS:
+        store.put(k, "")
+    store.exec("DELETE FROM meta WHERE key LIKE 'x_uid:%' OR key LIKE 'x_retry:%'")
+    store.put(FIX_MARK, "yes")
+    log("x_research: the xflux paths were corrected (timeline by handle, /search); the old blocks (search 3-day wait, remembered ids and routes) are cleared")
+    return True

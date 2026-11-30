@@ -743,6 +743,7 @@ class Engine:
         if not (self.xf and self.xf.key):
             log("x_research: no XFLUX_API_KEY, skipped")
             return
+        creator_feed.clear_old_blocks(self.store, log)                      # once, after the path fix: forget the old 3-day search block, remembered ids and routes
         tweets, problem = [], ""
         try:
             tweets, used, note = creator_feed.read_timeline(self.xf, self.store, creator_feed.OFFICIAL, with_handle_fallback=True)

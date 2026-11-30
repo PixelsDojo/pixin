@@ -53,39 +53,21 @@ def _user_id(u):
 
 
 def study(xf, max_calls=MAX_CALLS, log=None):
-    """Reads the account's posts through xflux. -> (posts, calls_used, problem). The timeline BY HANDLE is empty for @pixelsdojo, so the routes are, in order:
-    1. the user's numeric id (one lookup, remembered), then /users/{id}/tweets; 2. a search 'from:<handle>'. At most 3 calls are spent looking for a route that works
-    (user lookup + two routes); the route that returned posts is remembered and used first on later nights. Every call counts against the daily cap; the last 3 calls
+    """Reads the account's posts through xflux. -> (posts, calls_used, problem). Routes, in order: 1. the timeline BY HANDLE (GET /users/<handle>/tweets?limit=N, xflux's docs);
+    2. a search 'from:<handle>' (GET /search). The route that returned posts is remembered and used first on later nights. Every call counts against the daily cap; the last 3 calls
     of the day always stay free for the night's research."""
     log = log or (lambda m: None)
     st = xf.store
     posts, calls = [], 0
     route = st.get("voice_route")
-    uid = st.get("x_uid:" + HANDLE) or ""
-    routes = [route] if route in ("id", "search") else ["id", "search"]
+    route = "handle" if route == "id" else route                      # an old remembered route
+    routes = [route] if route in ("handle", "search") else ["handle", "search"]
     notes = []
     for name in routes:
-        if name == "id" and not uid:
-            if xf.remaining() <= 3 or calls >= max_calls:
-                notes.append("no calls left for the user lookup")
-                continue
-            try:
-                u = xf.user(HANDLE)
-            except Exception as err:
-                calls += 1
-                notes.append("user lookup: %s" % str(err)[:100])
-                continue
-            calls += 1
-            uid = _user_id(u)
-            if not uid:
-                log("voice_guide: the user answer has no id. structure: " + xflux_mod.describe(u))
-                notes.append("the user answer has no id")
-                continue
-            st.put("x_uid:" + HANDLE, uid)
         cursor, first = None, True
         while calls < max_calls and xf.remaining() > 3:
             try:
-                tweets, cursor, raw = xf.timeline(uid, cursor) if name == "id" else xf.search("from:" + HANDLE, cursor)
+                tweets, cursor, raw = xf.timeline(HANDLE, cursor) if name == "handle" else xf.search("from:" + HANDLE, cursor)
             except Exception as err:
                 calls += 1
                 notes.append("%s route: %s" % (name, str(err)[:100]))

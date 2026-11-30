@@ -117,7 +117,7 @@ def _inject(url, chat, text):
 
 
 def fake_xflux(port=0, tweets=None):
-    """GET /api/v1/users/<name>, /users/<name>/tweets (two pages), /tweets/search. state['calls'] = paths called; state['auth'] = the Authorization headers seen."""
+    """GET /api/v1/users/<name>, /users/<HANDLE>/tweets (two pages for @pixelsdojo), /search; the old numeric-id timeline and /tweets/search answer 502 like the live API. state['calls'] = paths called; state['auth'] = the Authorization headers seen."""
     mine = tweets if tweets is not None else [
         {"id": str(1000 + i), "text": "gm Pixels farmers! Tip %d: water your crops every day, it is simple and it works 🐰 https://www.pixelsdojo.xyz/pages/farming-basics" % i,
          "created_at": "2026-11-0%dT09:00:00Z" % (i % 9 + 1), "like_count": i} for i in range(12)]
@@ -147,32 +147,35 @@ def fake_xflux(port=0, tweets=None):
                 return self._json({"error": "boom"}, state["fail"])
             if self.headers.get("Authorization") != "Bearer " + XFLUX_KEY:
                 return self._json({"error": "bad key"}, 401)
-            CREATORS = {"pixels_online": "55", "farmqueen": "77", "builderbob": "78", "quietcat": "79"}
+            # like the LIVE API (xflux's docs): a timeline is GET /users/<HANDLE>/tweets?limit=N; a search is GET /search?q=...&limit=N.
+            # The old calls (a timeline by numeric id, /tweets/search = "search" read as a tweet id) answer HTTP 502 UPSTREAM_ERROR, exactly as the live API did on 23-26 Nov.
+            def upstream():
+                return self._json({"error": {"code": "UPSTREAM_ERROR", "message": "TweetResultByRestId failed"}}, 502)
+            if re.match(r"^/api/v1/users/\d+/tweets$", u.path) or u.path == "/api/v1/tweets/search":
+                return upstream()
+            CREATORS = {"pixels_online": "55", "farmqueen": "77", "builderbob": "78", "quietcat": "79", "pixelsdojo": "4242"}
             m_user = re.match(r"^/api/v1/users/([A-Za-z0-9_]+)$", u.path)
-            if m_user and m_user.group(1).lower() in CREATORS:                                      # a user lookup: the numeric id
-                return self._json({"data": {"id": CREATORS[m_user.group(1).lower()], "username": m_user.group(1), "name": m_user.group(1)}})
-            m_tl = re.match(r"^/api/v1/users/(55|77|78|79)/tweets$", u.path)                          # timelines BY ID (the live search is broken: HTTP 502)
-            if m_tl and m_tl.group(1) != "55":
-                who = {"77": "FarmQueen", "78": "BuilderBob", "79": "QuietCat"}[m_tl.group(1)]
-                likes = {"77": 321, "78": 150, "79": 5}[m_tl.group(1)]
-                return self._json({"data": [{"id": m_tl.group(1) + "001", "text": "Look at my amazing farm layout in Pixels, 30 hours of work! @pixels_online", "author_id": m_tl.group(1), "created_at": "2026-11-16T09:00:00Z",
-                                             "public_metrics": {"like_count": likes}}, {"id": m_tl.group(1) + "002", "text": "RT @someone: nice", "author_id": m_tl.group(1), "public_metrics": {"like_count": 999}}],
-                                   "includes": {"users": [{"id": m_tl.group(1), "username": who}]}})
-            if u.path == "/api/v1/users/pixelsdojo":
-                return self._json({"data": {"id": "4242", "username": "pixelsdojo", "name": "Pixels Dojo", "followers_count": 1234}})
-            if u.path == "/api/v1/users/pixelsdojo/tweets":               # like the live API: the timeline BY HANDLE is empty for @pixelsdojo
-                return self._json({"data": [], "meta": {"count": 0}})
-            if u.path == "/api/v1/users/4242/tweets":
+            if m_user and m_user.group(1).lower() in CREATORS:                                      # the account itself (a numeric id is a STRING in the answer)
+                return self._json({"data": {"id": CREATORS[m_user.group(1).lower()], "username": m_user.group(1), "name": m_user.group(1), "followers_count": 1234}})
+            m_tl = re.match(r"^/api/v1/users/(farmqueen|builderbob|quietcat)/tweets$", u.path.lower())
+            if m_tl:
+                uid = CREATORS[m_tl.group(1)]
+                who = {"farmqueen": "FarmQueen", "builderbob": "BuilderBob", "quietcat": "QuietCat"}[m_tl.group(1)]
+                likes = {"farmqueen": 321, "builderbob": 150, "quietcat": 5}[m_tl.group(1)]
+                return self._json({"data": [{"id": uid + "001", "text": "Look at my amazing farm layout in Pixels, 30 hours of work! @pixels_online", "author_id": uid, "created_at": "2026-11-16T09:00:00Z",
+                                             "public_metrics": {"like_count": likes}}, {"id": uid + "002", "text": "RT @someone: nice", "author_id": uid, "public_metrics": {"like_count": 999}}],
+                                   "includes": {"users": [{"id": uid, "username": who}]}})
+            if u.path == "/api/v1/users/pixelsdojo/tweets":
                 page2 = q.get("cursor") == ["p2"]
                 chunk = mine[6:] if page2 else mine[:6]
                 return self._json({"data": {"tweets": [dict(t, user={"username": "pixelsdojo"}) for t in chunk]}, "next_cursor": None if page2 else "p2"})
-            if u.path in ("/api/v1/users/pixels_online/tweets", "/api/v1/users/55/tweets"):          # the X-API-v2 shape: data + includes.users + meta.next_token
+            if u.path == "/api/v1/users/pixels_online/tweets":                                        # the X-API-v2 shape: data + includes.users + meta.next_token
                 return self._json({"data": [{"id": "9101", "text": "Official: the Neon Zone update is live on Pixels today with new quests and a new area to explore.", "author_id": "55",
                                              "created_at": "2026-11-16T07:00:00Z", "public_metrics": {"like_count": 480, "retweet_count": 90}},
                                             {"id": "9102", "text": "Farming Festival starts Friday: prizes for the top farmers and new limited items in the shop.", "author_id": "55",
                                              "created_at": "2026-11-15T07:00:00Z", "public_metrics": {"like_count": 300}}],
                                    "includes": {"users": [{"id": "55", "username": "pixels_online", "name": "Pixels"}]}, "meta": {"result_count": 2, "next_token": "n1"}})
-            if u.path == "/api/v1/tweets/search":
+            if u.path == "/api/v1/search":
                 query = (q.get("q") or [""])[0]
                 if query.strip() == "from:pixels_online":
                     return self._json({"data": [{"id": "9001", "text": "Official: the Neon Zone update is live on Pixels today, with new quests and a new area to explore for everyone.",

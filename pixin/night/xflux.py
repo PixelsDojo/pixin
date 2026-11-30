@@ -2,9 +2,10 @@
 A HARD cap of 25 calls a day (the plan is 1,000 a month), counted in the tracker BEFORE each call, whatever the call's result. Nothing here can
 post, reply, like or follow: only GET requests exist in this client.
 
-Confirmed in the spec: GET /users/<username>. The paths for a user's timeline, a tweet search and a single tweet are settings with sensible defaults
-(XFLUX_PATH_TIMELINE, XFLUX_PATH_SEARCH, XFLUX_PATH_TWEET) because the docs could not be read when this was written; `PIXIN_RUN_ONCE=xflux_test` calls the
-live API once and shows what came back, so a wrong path is visible at once instead of silently burning the cap.
+Paths, from xflux's docs (xfluxapi.com/docs/api): GET /users/<username> (the account), GET /users/<HANDLE>/tweets?limit=N (a timeline: it takes the HANDLE, never a numeric id),
+GET /search?q=...&limit=N (a search: NOT /tweets/search, which xflux reads as a tweet id). The paths stay settings (XFLUX_PATH_TIMELINE, XFLUX_PATH_SEARCH, XFLUX_PATH_TWEET) in case
+xflux changes them; a Railway variable with an old wrong path would override the defaults, so remove it. `PIXIN_RUN_ONCE=xflux_test` (Telegram: run xflux) calls the live API and shows what came back.
+Any id kept anywhere is kept as a STRING: tweet and user ids are bigger than a float can hold.
 The response parser does not assume one schema: it collects every object that looks like a tweet.
 """
 import json
@@ -19,6 +20,7 @@ DAILY_CAP = int(os.environ.get("XFLUX_DAILY_CAP", "25") or 25)
 CAP_NAME = "xflux"
 TIMEOUT = 25
 UA = "node"
+LIMIT = int(os.environ.get("XFLUX_LIMIT", "20") or 20)       # posts asked for per call (a call costs the same whatever the limit)
 
 
 class XfluxError(Exception):
@@ -221,16 +223,20 @@ class Xflux:
     def user(self, username):
         return self._get(os.environ.get("XFLUX_PATH_USER", "/users/{username}").format(username=urllib.parse.quote(username)))
 
-    def timeline(self, username, cursor=None):
-        params = {"cursor": cursor} if cursor else None
-        data = self._get(os.environ.get("XFLUX_PATH_TIMELINE", "/users/{username}/tweets").format(username=urllib.parse.quote(username)), params)
-        return extract_tweets(data), next_cursor(data), data
-
-    def search(self, query, cursor=None):
-        params = {"q": query}
+    def timeline(self, username, cursor=None, limit=LIMIT):
+        """A timeline BY HANDLE (no @): GET /users/<handle>/tweets?limit=N"""
+        params = {"limit": int(limit)}
         if cursor:
             params["cursor"] = cursor
-        data = self._get(os.environ.get("XFLUX_PATH_SEARCH", "/tweets/search"), params)
+        data = self._get(os.environ.get("XFLUX_PATH_TIMELINE", "/users/{username}/tweets").format(username=urllib.parse.quote(str(username).lstrip("@"))), params)
+        return extract_tweets(data), next_cursor(data), data
+
+    def search(self, query, cursor=None, limit=LIMIT):
+        """GET /search?q=...&limit=N"""
+        params = {"q": query, "limit": int(limit)}
+        if cursor:
+            params["cursor"] = cursor
+        data = self._get(os.environ.get("XFLUX_PATH_SEARCH", "/search"), params)
         return extract_tweets(data), next_cursor(data), data
 
     def tweet(self, tweet_id):

@@ -10,9 +10,9 @@ Keep it under 60 lines, plain words. Update it in EVERY release commit, never as
 - Read docs/p3-spec.md and both READMEs before work. REPORT FIRST if anything is unclear.
 
 ## Live state
-- Live before this release: pixin eae2197 (release 16: X posting), site 9e8bef2 (unchanged).
-- This release (manual release 17, the commit that adds this line): usability. (1) SOUL no longer invites "Hop"; memory_clean.py removes old catchphrase entries at boot. (2) Telegram "redo N" (runner.redo_item). (3) Chat tool draft_x_post (pixin_mcp.py -> chat-requests folder -> runner.chat_requests_throttled -> approval list). Ten tools now: SOUL, apply_config, gate and tests say ten; the prompt limit stays 5,950 (Groq free per-minute tokens): tool descriptions and SOUL were trimmed to fit (measured 5,929).
-- The project's planned work is finished: see "Later (not planned)" in docs/p3-spec.md.
+- Live before this release: pixin 3c59c57 (release 17: usability), site 9e8bef2 (unchanged).
+- This release (manual release 18, the commit that adds this line): xflux paths fixed. Timelines BY HANDLE (/users/<handle>/tweets?limit=20), search at /search?q&limit (xflux docs); no ids kept; creator_feed.clear_old_blocks runs once; `run xflux` = 3 test reads. The test fake (night_fakes.fake_xflux) now answers 502 on the old calls, like the live API did.
+- If X reads fail again: run xflux in Telegram; check no Railway variable XFLUX_PATH_TIMELINE / XFLUX_PATH_SEARCH overrides the paths; the cap is 25 calls a day.
 
 ## Open bugs
 - Watch the first night after the release-14 deploy: status should show the suggestions step done; /admin/suggestions lists what it made.
