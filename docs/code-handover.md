@@ -10,9 +10,9 @@ Keep it under 60 lines, plain words. Update it in EVERY release commit, never as
 - Read docs/p3-spec.md and both READMEs before work. REPORT FIRST if anything is unclear.
 
 ## Live state
-- Live before this release: pixin 3c59c57 (release 17: usability), site 9e8bef2 (unchanged).
-- This release (manual release 18, the commit that adds this line): xflux paths fixed. Timelines BY HANDLE (/users/<handle>/tweets?limit=20), search at /search?q&limit (xflux docs); no ids kept; creator_feed.clear_old_blocks runs once; `run xflux` = 3 test reads. The test fake (night_fakes.fake_xflux) now answers 502 on the old calls, like the live API did.
-- If X reads fail again: run xflux in Telegram; check no Railway variable XFLUX_PATH_TIMELINE / XFLUX_PATH_SEARCH overrides the paths; the cap is 25 calls a day.
+- Live before this release: pixin 58cd333 (release 18: xflux paths), site unchanged. Do not touch the companion, Content-HQ, or the site companion routes.
+- This release (manual release 19, the commit that adds this line): behaviour files in the WebUI folder pixin-behaviour (seeded once, an edit is never overwritten, a bad edit falls back to the built-in text and says so). Chat tools behaviour_read and behaviour_write (preview, then save). Telegram: setMyCommands, /command and /command@bot, Yes/No/Edit buttons, send retries. Gemini is not called (GEMINI_API_KEY stays set). xflux HTTP 429 stops that night's creator reads, waits once for Retry-After (max 20 s), and does not count the refused call.
+- No new Railway variables. Nothing to approve on Railway for this release. Do not push around 04:30 SAST.
 
 ## Open bugs
 - Watch the first night after the release-14 deploy: status should show the suggestions step done; /admin/suggestions lists what it made.

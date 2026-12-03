@@ -56,14 +56,25 @@ GROUPS = [
 ]
 
 
+def active_groups():
+    """The help text: the behaviour file when it is valid, otherwise the repo text. A bad group keeps its built-in lines."""
+    try:
+        from . import behaviour
+        got = behaviour.help_groups(GROUPS)
+    except Exception:
+        got = None
+    return got or GROUPS
+
+
 def help_text(which=""):
     """'help' -> every group; 'help daily' (or amas, events, giveaways, articles) -> one group."""
     which = (which or "").strip().lower()
-    chosen = [g for g in GROUPS if which and (g[0] == which or g[1].lower() == which)]
+    groups = active_groups()
+    chosen = [g for g in groups if which and (g[0] == which or g[1].lower() == which)]
     if which and not chosen:
         return "I do not know that group. Type help, or help daily, help amas, help events, help giveaways or help articles."
     out = []
-    for key, title, lines in (chosen or GROUPS):
+    for key, title, lines in (chosen or groups):
         out.append("%s (help %s)" % (title, key))
         out += ["  " + l for l in lines]
         out.append("")

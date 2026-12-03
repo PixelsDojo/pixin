@@ -134,7 +134,7 @@ class Intake:
         return reply
 
     def _handle(self, msg):
-        text, caption, doc = (msg.get("text") or "").strip(), (msg.get("caption") or "").strip(), msg.get("document")
+        text, caption, doc = telegram.normalize_command((msg.get("text") or "").strip()), (msg.get("caption") or "").strip(), msg.get("document")
         low = text.lower()
         if re.match(r"^events?\b", low):
             now = self.now_aware()

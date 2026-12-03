@@ -158,6 +158,21 @@ class Store:
             finally:
                 con.close()
 
+    def give_back(self, day, name):
+        """Undo one counted use. A refused rate-limit call must not spend the daily cap. Never goes below zero."""
+        with _lock:
+            con = self._con()
+            try:
+                con.execute("BEGIN IMMEDIATE")
+                row = con.execute("SELECT n FROM counters WHERE day = ? AND name = ?", (day, name)).fetchone()
+                n = row["n"] if row else 0
+                if n > 0:
+                    con.execute("UPDATE counters SET n = ? WHERE day = ? AND name = ?", (n - 1, day, name))
+                con.execute("COMMIT")
+                return max(0, n - 1)
+            finally:
+                con.close()
+
     def used(self, day, name):
         r = self.one("SELECT n FROM counters WHERE day = ? AND name = ?", (day, name))
         return r["n"] if r else 0

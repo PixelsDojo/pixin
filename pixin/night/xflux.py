@@ -11,6 +11,7 @@ The response parser does not assume one schema: it collects every object that lo
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -184,13 +185,34 @@ def describe(obj, limit=300):
     return ("; ".join(parts))[:limit]
 
 
+TIMELINE_GAP = 2.5          # seconds between timeline calls
+RETRY_CAP = 20              # the one Retry-After wait is never longer than this
+
+
+def _retry_after(err, body):
+    raw = None
+    try:
+        raw = err.headers.get("Retry-After") if getattr(err, "headers", None) else None
+    except Exception:
+        raw = None
+    if raw is None:
+        m = re.search(r"retry[-_ ]after[\"']?\s*[:=]\s*\"?(\d+(?:\.\d+)?)", body or "", re.I)
+        raw = m.group(1) if m else None
+    try:
+        return min(RETRY_CAP, max(0.0, float(raw)))
+    except (TypeError, ValueError):
+        return 2.0
+
+
 class Xflux:
     def __init__(self, store, key=None, day=None, opener=None, sleep=None):
         self.store = store
         self.key = (key if key is not None else os.environ.get("XFLUX_API_KEY") or "").strip()
         self.day = day
         self._open = opener or urllib.request.urlopen
+        self.sleep = sleep if sleep is not None else time.sleep
         self.calls_this_run = 0
+        self._timeline_done = False
 
     def used_today(self):
         return self.store.used(self.day, CAP_NAME)
@@ -198,7 +220,13 @@ class Xflux:
     def remaining(self):
         return max(0, DAILY_CAP - self.used_today())
 
-    def _get(self, path, params=None):
+    def _refund(self):
+        """A refused rate-limit call is not counted against the daily cap."""
+        self.calls_this_run = max(0, self.calls_this_run - 1)
+        if hasattr(self.store, "give_back"):
+            self.store.give_back(self.day, CAP_NAME)
+
+    def _once(self, path, params):
         if not self.key:
             raise XfluxError("XFLUX_API_KEY is not set", "no_key")
         ok, n = self.store.take(self.day, CAP_NAME, DAILY_CAP)      # counted BEFORE the call, in one transaction
@@ -211,8 +239,12 @@ class Xflux:
             with self._open(req, timeout=TIMEOUT) as resp:
                 raw = resp.read(4 * 1024 * 1024)
         except urllib.error.HTTPError as err:
-            body = _scrub(err.read(300).decode("utf-8", "replace"), self.key)
-            raise XfluxError("xflux answered HTTP %s for %s: %s" % (err.code, path, body[:160]), "http", err.code)
+            body = err.read(300).decode("utf-8", "replace")
+            if err.code == 429:
+                self._refund()
+                self._last_retry = _retry_after(err, body)
+                raise XfluxError("xflux answered HTTP 429 for %s: %s" % (path, _scrub(body, self.key)[:160]), "rate_limit", 429)
+            raise XfluxError("xflux answered HTTP %s for %s: %s" % (err.code, path, _scrub(body, self.key)[:160]), "http", err.code)
         except (urllib.error.URLError, OSError) as err:
             raise XfluxError("xflux is not reachable: %s" % _scrub(getattr(err, "reason", err), self.key), "network")
         try:
@@ -220,11 +252,29 @@ class Xflux:
         except ValueError:
             raise XfluxError("xflux answered something that is not JSON for %s" % path, "parse")
 
+    def _get(self, path, params=None):
+        """One GET. On HTTP 429: do not count it, wait once for Retry-After (at most 20 s) and try once more. A second 429 is raised as rate_limit."""
+        try:
+            return self._once(path, params)
+        except XfluxError as err:
+            if err.kind != "rate_limit":
+                raise
+            self.sleep(self._last_retry if getattr(self, "_last_retry", None) is not None else 2)
+            try:
+                return self._once(path, params)
+            except XfluxError as again:
+                if again.kind == "rate_limit":
+                    raise XfluxError("xflux rate limit after one retry for %s" % path, "rate_limit", 429)
+                raise
+
     def user(self, username):
         return self._get(os.environ.get("XFLUX_PATH_USER", "/users/{username}").format(username=urllib.parse.quote(username)))
 
     def timeline(self, username, cursor=None, limit=LIMIT):
-        """A timeline BY HANDLE (no @): GET /users/<handle>/tweets?limit=N"""
+        """A timeline BY HANDLE (no @): GET /users/<handle>/tweets?limit=N. Calls are spaced 2.5 s apart."""
+        if self._timeline_done:
+            self.sleep(TIMELINE_GAP)
+        self._timeline_done = True
         params = {"limit": int(limit)}
         if cursor:
             params["cursor"] = cursor

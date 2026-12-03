@@ -151,19 +151,8 @@ def method_c(vid):
 
 
 def method_d(vid):
-    try:
-        import gemini_transcript as gt
-    except Exception as err:
-        return "", "the Gemini transcript helper could not be loaded (%s)" % type(err).__name__
-    full = os.environ.get("PIXIN_TRANSCRIPT_FULL", "").strip().lower() in ("1", "yes", "true")
-    try:
-        r = gt.transcribe(vid, max_chunks=None if full else 1, log=say)
-    except gt.TranscribeError as err:
-        return "", "%s: %s" % (err.kind, str(err)[:260])
-    speakers = sorted(set(re.findall(r"\]\s*([A-Z][A-Za-z0-9 .'-]{1,24}):", r["text"])))
-    say("Gemini (%s) read %d piece(s) = %d:%02d of video, %d tokens; %s" % (r["model"], r["pieces"], r["seconds"] // 60, r["seconds"] % 60, r["tokens"], r["ended"]))
-    say("speakers named: %s" % (", ".join(speakers[:8]) or "none"))
-    return r["text"], ""
+    """Gemini is not used, even when GEMINI_API_KEY is set. The key is left in place and this method makes no call."""
+    return "", "Gemini is not used (the key stays set and is never called)"
 
 
 def reachable(vid):

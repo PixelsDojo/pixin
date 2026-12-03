@@ -24,14 +24,14 @@ def voice():
         with open(VOICE_FILE, "r", encoding="utf-8") as fh:
             approved = fh.read().strip()
         if approved:
-            return rules.BASELINE_VOICE + "\n\nVoice guide approved by the owner (follow it):\n" + approved[:2500]
+            return rules.baseline_voice() + "\n\nVoice guide approved by the owner (follow it):\n" + approved[:2500]
     except OSError:
         pass
-    return rules.BASELINE_VOICE
+    return rules.baseline_voice()
 
 
 def system_prompt(platform="X", audience="advanced"):
-    return voice() + "\n\n" + (rules.RULES_FB if platform == "Facebook" else rules.rules_for(audience))
+    return voice() + "\n\n" + (rules.rules_fb() if platform == "Facebook" else rules.rules_for(audience))
 
 
 PUBLIC_ONLY = ("The post is public text only: never write internal labels, ids or notes about this task (no week codes like 2026-W47, no names with underscores, no words like "

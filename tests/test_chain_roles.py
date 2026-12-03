@@ -93,7 +93,7 @@ class RealRequest(unittest.TestCase):
         self.assertGreater(len(real_test.system_text()), 11500)
         tools = real_test.tools()
         self.assertGreater(len(str(tools)), 10500)
-        self.assertEqual(len(tools), 10)                                                                      # seven of Pixin's, three built-in
+        self.assertEqual(len(tools), 12)                                                                      # nine of Pixin's, three built-in
         names = [t["function"]["name"] for t in tools]
         self.assertIn("mcp__pixin__list_my_drafts", names)
         self.assertIn("clarify", names)
@@ -194,9 +194,9 @@ class Roles(unittest.TestCase):
         sel = self.sel()
         chat = [(sel["primary"]["provider"], sel["primary"]["model"])] + [(f["provider"], f["model"]) for f in sel["fallbacks"]]
         self.assertEqual(chat[0], ("nvidia", "nemotron-3-ultra"))
-        self.assertEqual(chat[1], ("gemini", "gemini-flash-lite"))
+        self.assertFalse([p for p, _m in chat if p == "gemini"])                                              # Gemini is never in the chat chain
         self.assertFalse([m for p, m in chat if "llama" in m])                                                # llama-4-scout never answers in chat
-        self.assertEqual(sorted(m for _, m in chat), sorted(["nemotron-3-ultra", "gemini-flash-lite", "qwen3.8-27b", "ernie-5.5-flash:free", "gpt-oss-20b", "particle-1:free"]))
+        self.assertEqual(sorted(m for _, m in chat), sorted(["nemotron-3-ultra", "qwen3.8-27b", "ernie-5.5-flash:free", "gpt-oss-20b", "particle-1:free"]))
 
     def test_without_roles_the_chain_is_the_old_one(self):
         plain = pm.choose(the_owners_providers(), priority=PRIORITY)
@@ -218,7 +218,8 @@ class Roles(unittest.TestCase):
 
     def test_the_reader_starts_with_the_providers_with_the_biggest_free_allowance(self):
         reader = [e["provider"] for e in self.sel()["roles"]["reader"]]
-        self.assertEqual(list(dict.fromkeys(reader))[:2], ["gemini", "nvidia"])                              # 1.5 M and 600 k tokens a day
+        self.assertEqual(list(dict.fromkeys(reader))[0], "nvidia")                                           # NVIDIA first, then the biggest remaining allowances
+        self.assertNotIn("gemini", reader)
         self.assertEqual(self.sel()["roles"]["reader_spread"], 2)
 
     def test_only_llama_usable_means_llama_in_chat_with_a_note(self):
@@ -228,7 +229,11 @@ class Roles(unittest.TestCase):
 
     def test_the_real_providers_file_has_the_roles_and_keeps_openrouter_free_only(self):
         d = json.load(open(os.path.join(ROOT, "pixin", "providers.json")))
-        self.assertEqual(d["roles"]["chat"]["prefer"], ["nvidia", "gemini"])
+        self.assertEqual(d["roles"]["chat"]["prefer"], ["nvidia"])
+        self.assertEqual(d["roles"]["writer"]["prefer"], ["nvidia"])
+        self.assertEqual(d["roles"]["checker"]["prefer"], ["nvidia"])
+        self.assertEqual(d["roles"]["reader"]["prefer"], ["nvidia"])
+        self.assertTrue(all(p.get("name") != "gemini" or p.get("use") is False for p in d["providers"]))
         self.assertIn("llama", d["roles"]["chat"]["exclude"])
         self.assertTrue(all(isinstance(p.get("allowance"), (int, float)) and p["allowance"] > 0 for p in d["providers"]))
         self.assertTrue([p for p in d["providers"] if p["name"] == "openrouter"][0]["freeOnly"])              # free only, unchanged
@@ -262,8 +267,10 @@ class NightChains(unittest.TestCase):
 
     def test_the_reader_alternates_between_the_two_biggest_free_allowances_part_by_part(self):
         firsts = [llm.role_chain("reader", spread=i)[0][0] for i in range(6)]
-        self.assertEqual(firsts, ["gemini", "nvidia", "gemini", "nvidia", "gemini", "nvidia"])
-        self.assertEqual(llm.role_chain("reader", spread=1)[0][0], "nvidia")
+        self.assertEqual(firsts[0], "nvidia")
+        self.assertNotIn("gemini", firsts)
+        self.assertEqual(firsts[0], firsts[2])
+        self.assertNotEqual(firsts[0], firsts[1])
         self.assertEqual(len(llm.role_chain("reader", spread=1)), len(llm.role_chain("reader")))          # nobody is lost, only the start moves
 
     def test_without_role_lists_every_job_uses_the_chat_chain(self):
@@ -292,8 +299,9 @@ class HermesConfig(unittest.TestCase):
 
     def test_each_model_gets_a_time_limit_and_one_attempt_so_a_hang_fails_over(self):
         cfg = apply_config.build_config({"agent": {"other": 1}}, self.SELECTION, TP.PROVIDERS)
-        for name in ("nvidia", "gemini", "cloudflare", "groq"):
+        for name in ("nvidia", "cloudflare", "groq"):
             self.assertEqual(cfg["providers"][name]["stale_timeout_seconds"], 45, name)
+        self.assertNotIn("gemini", [cfg["model"]["provider"]] + [f["provider"] for f in cfg["fallback_providers"]])
         self.assertEqual(cfg["agent"], {"other": 1, "api_max_retries": 1})
         os.environ["PIXIN_CHAT_STALE_SECONDS"] = "30"
         try:
@@ -303,9 +311,9 @@ class HermesConfig(unittest.TestCase):
 
     def test_a_marked_model_moves_to_the_end_and_comes_back_when_the_mark_runs_out(self):
         base = apply_config.build_config({}, self.SELECTION, TP.PROVIDERS)
-        self.assertEqual((base["model"]["provider"], [f["provider"] for f in base["fallback_providers"]]), ("nvidia", ["gemini", "cloudflare", "groq"]))
+        self.assertEqual((base["model"]["provider"], [f["provider"] for f in base["fallback_providers"]]), ("nvidia", ["cloudflare", "groq"]))
         marked = apply_config.build_config({}, self.SELECTION, TP.PROVIDERS, marks={"nvidia|n-1": time.time() + 600, "cloudflare|l-1": time.time() + 600})
-        self.assertEqual((marked["model"]["provider"], [f["provider"] for f in marked["fallback_providers"]]), ("gemini", ["groq", "nvidia", "cloudflare"]))
+        self.assertEqual((marked["model"]["provider"], [f["provider"] for f in marked["fallback_providers"]]), ("groq", ["nvidia", "cloudflare"]))
         again = apply_config.build_config({}, self.SELECTION, TP.PROVIDERS, marks={})
         self.assertEqual(again, base)                                                                          # the marks ran out: the old order is back, byte for byte
 
@@ -366,7 +374,8 @@ class FixRelease(unittest.TestCase):
         gflash = real(TP.result("gemini", "gemini-3.5-flash-lite", kind="gemini", tier_hard=5), True, 5000)
         g120 = real(TP.result("groq", "gpt-oss-120b"), False, 400, "http-4xx")
         qwen = real(TP.result("groq", "qwen3.8-27b", hard_ms=250), True, 4000)
-        return [TP.status("nvidia", nano), TP.status("gemini", slow, gflash), TP.status("groq", g120, qwen)]
+        ernie = real(TP.result("openrouter", "ernie-5.5-flash:free", hard_ms=500), True, 4000)
+        return [TP.status("nvidia", nano), TP.status("gemini", slow, gflash), TP.status("groq", g120, qwen), TP.status("openrouter", ernie)]
 
     def chat(self, sel):
         return [sel["primary"]["model"]] + [f["model"] for f in sel["fallbacks"]]
@@ -386,17 +395,18 @@ class FixRelease(unittest.TestCase):
         nano = real(TP.result("nvidia", "nemotron-3-nano-omni"), False, 3000, "invents-tool-names")
         sts = [TP.status("nvidia", nano), TP.status("groq", real(TP.result("groq", "qwen3.8-27b"), True, 4000)), TP.status("gemini", real(TP.result("gemini", "gemini-flash", kind="gemini"), True, 5000))]
         sel = pm.choose(sts, priority=PRIORITY, roles=ROLES, providers=PROVIDERS)
-        self.assertEqual(sel["primary"]["model"], "gemini-flash")                                           # NVIDIA has nothing that passed: Gemini is next in the owner's order
+        self.assertEqual(sel["primary"]["model"], "qwen3.8-27b")                                            # NVIDIA has nothing that passed, and Gemini is not used: Groq is next
+        self.assertNotIn("gemini", [sel["primary"]["provider"]] + [f["provider"] for f in sel["fallbacks"]])
         self.assertNotIn("nemotron-3-nano-omni", self.chat(sel))
 
     def test_models_slower_than_15_seconds_on_the_real_request_are_not_in_chat(self):
         sel = pm.choose(self.live(), priority=PRIORITY, roles=ROLES, providers=PROVIDERS)
-        self.assertNotIn("gemini-3.1-flash-lite-preview", self.chat(sel))                                    # 44.2 s
-        self.assertIn("gemini-3.5-flash-lite", self.chat(sel))                                               # 5 s
+        self.assertNotIn("gemini-3.1-flash-lite-preview", self.chat(sel))                                    # Gemini is not used
+        self.assertNotIn("gemini-3.5-flash-lite", self.chat(sel))
         self.assertIn("ernie-5.5-flash:free", self.chat(sel))                                                # 9 s is fine
         os.environ["PIXIN_CHAT_MAX_SECONDS"] = "60"
         try:
-            self.assertIn("gemini-3.1-flash-lite-preview", self.chat(pm.choose(self.live(), priority=PRIORITY, roles=ROLES, providers=PROVIDERS)))
+            self.assertNotIn("gemini-3.1-flash-lite-preview", self.chat(pm.choose(self.live(), priority=PRIORITY, roles=ROLES, providers=PROVIDERS)))
         finally:
             os.environ.pop("PIXIN_CHAT_MAX_SECONDS")
 
@@ -418,7 +428,8 @@ class FixRelease(unittest.TestCase):
         self.assertGreaterEqual(len(checker), 2)
         self.assertGreaterEqual(len({e["provider"] for e in checker}), 2)
         self.assertEqual(checker[0]["tier"], "strong")                                                        # strong ones first, the "good" ones only added to reach two providers
-        self.assertIn("gemini-3.5-flash-lite", [e["model"] for e in checker])
+        self.assertNotIn("gemini", [e["provider"] for e in checker])
+        self.assertIn("ernie-5.5-flash:free", [e["model"] for e in checker])
         self.assertFalse([e for e in checker if e["model"] in ("nemotron-3-nano-omni", "gpt-oss-120b")])
         # never the writer's provider: at call time the checker is asked on another provider than the writer's, and there is always one
         for writer_provider in {e["provider"] for e in checker}:

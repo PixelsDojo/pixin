@@ -222,8 +222,9 @@ def last_stamp(text):
 
 # ---- the whole thing ----
 def transcribe(video, key=None, base=None, chunk_s=None, start_s=0, max_chunks=None, log=print, sleep=time.sleep, ledger=None):
-    """-> {"text", "pieces", "tokens", "seconds", "model", "ended"}. Pieces of chunk_s seconds, until the video ends, max_chunks, or the daily allowance."""
-    url = video_url(video)
+    """Gemini is not used. This returns before any network call, even when a key is passed in. The key variable is left set on the service."""
+    raise TranscribeError("disabled", "Gemini is not used. The key stays set and is never called.")
+    url = video_url(video)  # unreachable: kept so the old body is not the path that runs
     key = key or api_key()
     if not url:
         raise TranscribeError("parse", "that is not a YouTube address or id")

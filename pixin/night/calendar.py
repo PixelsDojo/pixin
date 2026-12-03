@@ -42,9 +42,31 @@ def saturday_index(date):
     return (date - ANCHOR).days // 7
 
 
+def _rotation():
+    """(beginner every N weeks, community every N). The behaviour file when it is valid, otherwise the repo settings."""
+    try:
+        from . import behaviour
+        got = behaviour.saturday()
+    except Exception:
+        got = None
+    if not got:
+        return max(1, BEGINNER_EVERY_WEEKS), max(1, COMMUNITY_EVERY)
+    return max(1, got["beginner_every_weeks"]), max(1, got["community_every"])
+
+
+def _themed_map():
+    try:
+        from . import behaviour
+        got = behaviour.themed()
+    except Exception:
+        got = None
+    return got or THEMED
+
+
 def beginner_week(date):
     """Is this Saturday a beginner-tip Saturday? (every BEGINNER_EVERY_WEEKS weeks, counted from the anchor 28 Nov 2026)"""
-    return date.weekday() == 5 and saturday_index(date) % max(1, BEGINNER_EVERY_WEEKS) == 0
+    every, _community = _rotation()
+    return date.weekday() == 5 and saturday_index(date) % every == 0
 
 
 def community_saturday(date):
@@ -53,10 +75,11 @@ def community_saturday(date):
     if isinstance(date, str):
         date = datetime.date.fromisoformat(date)
     w = saturday_index(date)
-    if date.weekday() != 5 or w < 0 or beginner_week(date):
+    every, community_every = _rotation()
+    if date.weekday() != 5 or w < 0 or (date.weekday() == 5 and w % every == 0):
         return False
-    free = w - (w // max(1, BEGINNER_EVERY_WEEKS) + 1)                  # how many non-beginner Saturdays came before this one
-    return free % max(1, COMMUNITY_EVERY) == 0
+    free = w - (w // every + 1)                                          # how many non-beginner Saturdays came before this one
+    return free % community_every == 0
 
 
 def slots_for(date):
@@ -66,7 +89,7 @@ def slots_for(date):
     if isinstance(date, str):
         date = datetime.date.fromisoformat(date)
     wd = date.weekday()
-    name, label, link = THEMED[wd]
+    name, label, link = _themed_map()[wd]
     if beginner_week(date):
         name, label, link = "beginner_tip", "Beginner tip (for players who are new; instead of the hints round-up)", None
     elif community_saturday(date):

@@ -55,9 +55,9 @@ def role_chain(role, prompt_chars=0, spread=None):
     unless nothing else is left."""
     rl = roles()
     gone = out_now()
-    lst = [(e["provider"], e["model"]) for e in (rl.get(role or "writer") or []) if e["provider"] not in gone]
+    lst = [(e["provider"], e["model"]) for e in (rl.get(role or "writer") or []) if e["provider"] not in gone and e["provider"] != "gemini"]
     if not lst:
-        return [m for m in chain() if m[0] not in gone] or chain()
+        return [m for m in chain() if m[0] not in gone and m[0] != "gemini"] or [m for m in chain() if m[0] != "gemini"]
     if prompt_chars > LONG_CHARS and rl.get("long_exclude"):
         kept = [m for m in lst if not any(re.search(p, m[1], re.I) for p in rl["long_exclude"])]
         lst = kept or lst

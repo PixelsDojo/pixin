@@ -57,7 +57,7 @@ def chain():
     if sel.get("primary"):
         out.append((sel["primary"]["provider"], sel["primary"]["model"]))
     out += [(f["provider"], f["model"]) for f in sel.get("fallbacks") or []]
-    return out
+    return [m for m in out if m[0] != "gemini"]
 
 
 def provider_info(name):

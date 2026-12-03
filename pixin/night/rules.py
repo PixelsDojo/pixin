@@ -22,9 +22,51 @@ AUDIENCE = {
 }
 
 
+# Added after every editable rules file. The owner can change the voice and the wording; this line and the code checks stay.
+LOCKED = ("\n\nLOCKED SAFETY (the code enforces this even if the text above disagrees): use only FACTS, never invent a number, "
+          "never give price or buy/sell advice, never explain an exploit or botting, and nothing is posted without the owner's yes.")
+
+
+def baseline_voice():
+    """The voice paragraph: the behaviour file when it is valid, otherwise the repo text."""
+    try:
+        from . import behaviour
+        return behaviour.prose("voice.md", BASELINE_VOICE)
+    except Exception:
+        return BASELINE_VOICE
+
+
+def rules_core():
+    try:
+        from . import behaviour
+        return behaviour.prose("rules-core.md", RULES_CORE)
+    except Exception:
+        return RULES_CORE
+
+
+def audience_line(audience="advanced"):
+    try:
+        from . import behaviour
+        got = behaviour.audience_map()
+    except Exception:
+        got = None
+    if not got:
+        return AUDIENCE.get(audience, "")
+    return got.get(audience, "")
+
+
 def rules_for(audience="advanced"):
-    """The content rules with the AUDIENCE line that fits the post (see AUDIENCE)."""
-    return RULES_CORE + AUDIENCE.get(audience, "")
+    """The content rules with the AUDIENCE line that fits the post, plus the locked safety line."""
+    return rules_core() + audience_line(audience) + LOCKED
+
+
+def rules_fb():
+    try:
+        from . import behaviour
+        body = behaviour.prose("rules-facebook.md", RULES_FB)
+    except Exception:
+        body = RULES_FB
+    return body + LOCKED
 
 
 RULES = rules_for("advanced")

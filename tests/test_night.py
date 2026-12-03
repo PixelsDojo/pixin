@@ -92,7 +92,7 @@ class Env(unittest.TestCase):
         return telegram.Bot(nf.TG_TOKEN, nf.TG_CHAT)
 
     def xf(self, day="2026-11-16", key=nf.XFLUX_KEY):
-        return xflux.Xflux(self.store, key=key, day=day)
+        return xflux.Xflux(self.store, key=key, day=day, sleep=lambda s: None)
 
     def feed(self):
         return lambda: sources.pixels_post(self.feedsrv["url"])
@@ -1278,7 +1278,7 @@ class ReadyAndBasicTests(Env):
         self.door_state["pages"].insert(0, {"slug": "hidden-mechanics", "title": "Hidden mechanics", "summary": "x", "category": "Guides", "difficulty": "Advanced",
                                             "updated_at": "2026-11-01 10:00:00", "text": "TOOBASIC-ONLY " * 60, "words": 120, "keywords": ""})
         eng = runner.make_engine(self.DAY)
-        eng.feed = []
+        eng.feed_fn = lambda: []                                          # this half is the wiki tip, not whatever the live Pixels Post says today
         eng.prepare(self.DAY)
         eng.step_slots(self.DAY)
         daily = [i for i in self.store.items_for(self.DAY) if i["slot"] == "daily"][0]
