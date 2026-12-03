@@ -104,7 +104,7 @@ The gate cannot prove a real model's brevity (its model is scripted); this check
 ## Free model providers, their limits and the order
 
 Seven providers (NVIDIA, Mistral, Gemini, Cerebras, Cloudflare Workers AI, OpenRouter, Groq; GitHub Models was retired on 30 Jul 2026 and removed; Hugging Face is not added), a fixed order (NVIDIA's strongest model first for chat, writer, checker and reader, then
-the other strong models across providers, then the fast ones). Gemini is never called, even when `GEMINI_API_KEY` is set. Each provider's free limits, the variable names and where to sign up: see
+the other strong models across providers, then the fast ones). Gemini is never called, even when `GEMINI_API_KEY` is set. A `models.json` left on the volume from before that change is cleaned the next time it is read, so the boot probe and the chain log do not call Gemini or list it. Each provider's free limits, the variable names and where to sign up: see
 [docs/free-providers.md](docs/free-providers.md). A provider with no key is quietly skipped. `PIXIN_RUN_ONCE=chain` prints the order and why any provider is out;
 `PIXIN_RUN_ONCE=probe` tries the missing ones now (not Gemini).
 

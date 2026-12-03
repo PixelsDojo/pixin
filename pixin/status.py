@@ -322,7 +322,9 @@ def sec_models(ctx):
     sel = cfg.get("selection") or {}
     if not sel.get("primary"):
         return "No model chain yet: models.json has no selection. Check the provider keys (section variables) and the deploy log, filter 'pixin-probe'."
-    chain = [sel["primary"]] + list(sel.get("fallbacks") or [])
+    chain = [c for c in ([sel["primary"]] + list(sel.get("fallbacks") or [])) if isinstance(c, dict) and c.get("provider") != "gemini"]
+    if not chain:
+        return "No model chain yet: models.json has no selection. Check the provider keys (section variables) and the deploy log, filter 'pixin-probe'."
     out = ["Chat/night chain (in this order): " + " > ".join("%s/%s" % (c.get("provider"), c.get("model")) for c in chain)]
     try:
         age = ago(datetime.datetime.fromtimestamp(os.path.getmtime(os.path.join(data_dir(), "models.json")), datetime.timezone.utc), ctx["now"])

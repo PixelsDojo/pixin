@@ -11,7 +11,7 @@ Keep it under 60 lines, plain words. Update it in EVERY release commit, never as
 
 ## Live state
 - Live before this release: pixin 58cd333 (release 18: xflux paths), site unchanged. Do not touch the companion, Content-HQ, or the site companion routes.
-- This release (manual release 19, the commit that adds this line): behaviour files in the WebUI folder pixin-behaviour (seeded once, an edit is never overwritten, a bad edit falls back to the built-in text and says so). Chat tools behaviour_read and behaviour_write (preview, then save). Telegram: setMyCommands, /command and /command@bot, Yes/No/Edit buttons, send retries. Gemini is not called (GEMINI_API_KEY stays set). xflux HTTP 429 stops that night's creator reads, waits once for Retry-After (max 20 s), and does not count the refused call.
+- This release (manual release 19, the commit that adds this line): behaviour files in the WebUI folder pixin-behaviour (seeded once, an edit is never overwritten, a bad edit falls back to the built-in text and says so). Chat tools behaviour_read and behaviour_write (preview, then save). Telegram: setMyCommands, /command and /command@bot, Yes/No/Edit buttons, send retries. Gemini is not called (GEMINI_API_KEY stays set). A saved models.json that still lists Gemini is cleaned on load, so the boot probe and the chain log do not call it or list it. xflux HTTP 429 stops that night's creator reads, waits once for Retry-After (max 20 s), and does not count the refused call.
 - No new Railway variables. Nothing to approve on Railway for this release. Do not push around 04:30 SAST.
 
 ## Open bugs
