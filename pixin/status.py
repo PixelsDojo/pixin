@@ -17,9 +17,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 import sys  # noqa: E402
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
-from night import calendar, logfile, words  # noqa: E402  (all standard library only, no side effects)
+from night import behaviour, calendar, logfile, words  # noqa: E402  (all standard library only, no side effects)
 
-SECTIONS = ("doctor", "now", "ama", "queue", "calendar", "events", "giveaway", "roundup", "lastrun", "models", "errors", "versions", "jobs", "variables", "manual", "fix", "draft")
+SECTIONS = ("doctor", "now", "ama", "queue", "calendar", "events", "giveaway", "roundup", "lastrun", "models", "errors", "versions", "jobs", "variables", "manual", "fix", "draft", "behaviour")
 SAST = calendar.SAST
 HEARTBEAT_STALE_S = 180
 MAX_OUT = 3400
@@ -29,7 +29,7 @@ JOB_HELP = {
     "voice_check": "asks his AI helper the 7 voice questions and shows every answer (uses a few free requests)",
     "voice_check_all": "the same for every AI helper he can use",
     "coverage": "reads the whole wiki and saves one draft: the wiki coverage map",
-    "transcript_test": "can this server get a YouTube transcript? (tries 4 ways, saves nothing)",
+    "transcript_test": "can this server get a YouTube transcript? (tries 3 ways; Gemini is not used; saves nothing)",
     "night_now": "runs every night step for today NOW and sends the approval list now",
     "ama_wiki": "makes the wiki draft that an AMA recap is missing (the recap has its X thread but the wiki step failed)",
     "news": "reads the Pixels Post for news and events (the first night step on its own)",
@@ -602,6 +602,8 @@ def doctor_text(ctx):
     oks = [c["label"] for c in checks if c["level"] == "ok"]
     if oks:
         lines.append("All good: " + ", ".join(oks) + ".")
+    for note in behaviour.warning_lines():
+        lines.append("🟡 Behaviour file: " + note)
     return "\n".join(lines)
 
 
@@ -679,8 +681,14 @@ def sec_fix(ctx):
     return _read_text_file("fix-short.txt", "The how-to-fix guide is written when the service boots; it is not there yet. Wait two minutes and ask again.")
 
 
+def sec_behaviour(ctx):
+    """Which behaviour files are in use, and any file that was rejected for the built-in text. Read-only."""
+    return behaviour.report()
+
+
 SECTION_FUNCS = {"doctor": sec_doctor, "now": sec_now, "ama": sec_ama, "queue": sec_queue, "calendar": sec_calendar, "events": sec_events, "giveaway": sec_giveaway, "roundup": sec_roundup,
-                 "lastrun": sec_lastrun, "models": sec_models, "errors": sec_errors, "versions": sec_versions, "jobs": sec_jobs, "variables": sec_variables, "manual": sec_manual, "fix": sec_fix, "draft": sec_draft}
+                 "lastrun": sec_lastrun, "models": sec_models, "errors": sec_errors, "versions": sec_versions, "jobs": sec_jobs, "variables": sec_variables, "manual": sec_manual, "fix": sec_fix,
+                 "draft": sec_draft, "behaviour": sec_behaviour}
 
 
 def make_ctx(now=None, door=None, tracker_path=None, item=None):

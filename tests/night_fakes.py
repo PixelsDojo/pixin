@@ -79,8 +79,16 @@ def fake_telegram(port=0):
                 return self._json({"ok": True, "result": {"username": "pixin_test_bot"}})
             if method == "sendMessage":
                 with lock:
-                    state["sent"].append({"chat": form.get("chat_id", [""])[0], "text": form.get("text", [""])[0]})
+                    state["sent"].append({"chat": form.get("chat_id", [""])[0], "text": form.get("text", [""])[0], "markup": form.get("reply_markup", [""])[0]})
                 return self._json({"ok": True, "result": {"message_id": 1}})
+            if method == "setMyCommands":
+                with lock:
+                    state["commands"] = form.get("commands", [""])[0]
+                return self._json({"ok": True, "result": True})
+            if method == "answerCallbackQuery":
+                with lock:
+                    state.setdefault("answered", []).append(form.get("callback_query_id", [""])[0])
+                return self._json({"ok": True, "result": True})
             if method == "getFile":
                 fid = form.get("file_id", [""])[0]
                 if fid not in state["files"]:

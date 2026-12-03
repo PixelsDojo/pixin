@@ -1276,11 +1276,38 @@ def out_providers(statuses, chat_providers=None):
         results = st.get("results") or []
         usable = [r for r in results if r.get("tier") is not None and not real_failed(r)]
         refused = any(r.get("error") in REFUSED_ERRORS for r in results)
-        if st.get("keyState") in ("missing", "unsendable", "rejected", "blocked") or st.get("configured", True) is False or not usable:
+        if st.get("name") == "gemini" or st.get("keyState") in ("missing", "unsendable", "rejected", "blocked", "unused") or st.get("configured", True) is False or not usable:
             out.add(st["name"])
         elif chat_providers is not None and st["name"] not in chat_providers and refused:
             out.add(st["name"])
     return out
+
+
+def provider_used(p):
+    """Gemini is never called, even when GEMINI_API_KEY is set. Every other provider is used when its key is set."""
+    if not isinstance(p, dict):
+        return True
+    if p.get("use") is False or p.get("name") == "gemini":
+        return False
+    return True
+
+
+def _prefs(cfg):
+    """Preferred providers for a role, NVIDIA first, Gemini never."""
+    raw = (cfg or {}).get("prefer")
+    names = [n for n in raw if n != "gemini"] if isinstance(raw, list) else []
+    return names or ["nvidia"]
+
+
+def _prefer_then_allowance(seq, providers, rank, prefer):
+    """Preferred providers first (NVIDIA), then the rest by free allowance. Gemini is already gone from seq."""
+    allow = {p["name"]: float(p.get("allowance") or 0) for p in providers or []}
+    seen = []
+    for n in prefer:
+        if any(r["provider"] == n for r in seq) and n not in seen:
+            seen.append(n)
+    rest = [n for n in sorted({r["provider"] for r in seq}, key=lambda n: (-allow.get(n, 0), rank(n))) if n not in seen]
+    return [r for n in seen + rest for r in seq if r["provider"] == n]
 
 
 def choose(statuses, max_fallbacks=None, priority=None, roles=None, providers=None):
@@ -1294,18 +1321,20 @@ def choose(statuses, max_fallbacks=None, priority=None, roles=None, providers=No
     next model, and it goes back to the top when the provider's limit resets. Returns None when nothing is usable.
     With `roles` (providers.json "roles") the CHAT chain follows the owner's list (preferred providers first, the Llama family left out) and "roles" in the result holds the lists
     for the night jobs: writer, checker, reader. Without it the result is exactly the chain above."""
+    statuses = [st for st in (statuses or []) if st.get("name") != "gemini"]
     limit = (max_fallbacks + 1) if max_fallbacks is not None else chain_max()
     prio = priority or {st["name"]: i for i, st in enumerate(statuses)}
     rank = lambda name: prio.get(name, 10 ** 6)
     roles = roles or {}
     chat_cfg = roles.get("chat") or {}
+    chat_prefer = _prefs(chat_cfg) if roles else []   # with no roles, the chain stays the plain priority order (Gemini is still dropped)
     note = None
-    seq = _sequence(statuses, rank, exclude=chat_cfg.get("exclude") or (), prefer=chat_cfg.get("prefer") or (), max_ms=chain_roles.chat_max_ms())
+    seq = _sequence(statuses, rank, exclude=chat_cfg.get("exclude") or (), prefer=chat_prefer, max_ms=chain_roles.chat_max_ms())
     if not seq:
-        seq = _sequence(statuses, rank, exclude=chat_cfg.get("exclude") or (), prefer=chat_cfg.get("prefer") or ())            # none is fast enough: the slow ones that passed
+        seq = _sequence(statuses, rank, exclude=chat_cfg.get("exclude") or (), prefer=chat_prefer)            # none is fast enough: the slow ones that passed
         note = "no model answered the real-size request within %d s" % (chain_roles.chat_max_ms() // 1000) if seq else None
     if not seq:
-        seq = _sequence(statuses, rank, prefer=chat_cfg.get("prefer") or (), allow_failed=True)                                   # only failed or excluded models are usable: better a slow answer than none
+        seq = _sequence(statuses, rank, prefer=chat_prefer, allow_failed=True)                                   # only failed or excluded models are usable: better a slow answer than none
         note = "every usable model failed the real-size test or is of an excluded family; the least bad is used" if seq else None
     if not seq:
         return None
@@ -1318,15 +1347,16 @@ def choose(statuses, max_fallbacks=None, priority=None, roles=None, providers=No
         live = [st for st in statuses if st["name"] not in gone]
         if live:                                                                                                                    # providers that are OUT are never used by the night roles
             statuses = live
-        writer = _sequence(statuses, rank, prefer=writer_cfg.get("prefer") or ()) or _sequence(statuses, rank, prefer=writer_cfg.get("prefer") or (), allow_failed=True)
+        wpref, cpref, rpref = _prefs(writer_cfg), _prefs(checker_cfg), _prefs(reader_cfg)
+        writer = _sequence(statuses, rank, prefer=wpref) or _sequence(statuses, rank, prefer=wpref, allow_failed=True)
         ex = checker_cfg.get("exclude") or ()
         check_ms = chain_roles.chat_max_ms() * 2                                                                                    # a checker answer that takes longer than 30 s would time out in the night job
-        checker = _sequence(statuses, rank, exclude=ex, max_tier=int(checker_cfg.get("max_tier", 0)), max_ms=check_ms)
+        checker = _sequence(statuses, rank, exclude=ex, prefer=cpref, max_tier=int(checker_cfg.get("max_tier", 0)), max_ms=check_ms)
         if len({r["provider"] for r in checker}) < 2 or len(checker) < 2:                                                          # at least 2 models on 2 providers: add the best "good" ones
             have = {(r["provider"], r["model"]) for r in checker}
-            checker += [r for r in _sequence(statuses, rank, exclude=ex, max_tier=1, max_ms=check_ms) if (r["provider"], r["model"]) not in have]
-        checker = checker or _sequence(statuses, rank, exclude=ex, max_tier=1) or writer
-        reader = _by_allowance(_sequence(statuses, rank, exclude=reader_cfg.get("exclude") or ()), providers, rank) or writer
+            checker += [r for r in _sequence(statuses, rank, exclude=ex, prefer=cpref, max_tier=1, max_ms=check_ms) if (r["provider"], r["model"]) not in have]
+        checker = checker or _sequence(statuses, rank, exclude=ex, prefer=cpref, max_tier=1) or writer
+        reader = _prefer_then_allowance(_sequence(statuses, rank, exclude=reader_cfg.get("exclude") or (), prefer=rpref), providers, rank, rpref) or writer
         out["roles"] = {"chat": [_brief(r) for r in seq[:limit]], "writer": [_brief(r) for r in writer[:limit]], "checker": [_brief(r) for r in checker[:limit]],
                         "reader": [_brief(r) for r in reader[:limit + 4]], "reader_spread": int(reader_cfg.get("spread") or 2),
                         "long_exclude": list(writer_cfg.get("long_exclude") or [])}
@@ -1445,11 +1475,24 @@ def report(result, now=None, ledger_calls=None, budgets=None):
     return lines
 
 
+def unused_status(p):
+    """A provider that is recognised but never called (Gemini). No network, no model list."""
+    ki = key_info(p)
+    present = ki["state"] != "missing"
+    return {"name": p["name"], "kind": p.get("kind"), "host": host_of(p), "configured": present, "listed": 0, "tested": 0, "calls": 0,
+            "results": [], "keyState": "unused", "keyMsg": "Gemini is off. %s is %s and is never called." % (p.get("keyEnv"), "set" if present else "not set"),
+            "note": "not used"}
+
+
 def key_report(providers):
     """Boot-time key check: no network, no calls. Says for every provider whether its variable is present and anything
-    that looks unusual. It never says a key is bad: only the provider can say that."""
+    that looks unusual. It never says a key is bad: only the provider can say that. Gemini is reported as not used, and the key value is never printed."""
     lines = []
     for p in providers:
+        if not provider_used(p):
+            ki = key_info(p)
+            lines.append("[pixin-keys] %s: NOT USED (Gemini is off; %s is %s and is never called)" % (p["name"], p.get("keyEnv"), "set" if ki["state"] != "missing" else "not set"))
+            continue
         ki = key_info(p)
         tag = {"ok": "present", "missing": "MISSING", "unsendable": "CANNOT BE SENT"}[ki["state"]]
         lines.append("[pixin-keys] %s: %s: %s" % (p["name"], tag, ki["msg"]))
@@ -1611,7 +1654,7 @@ def run_probe(only=None, previous=None, now=None, explore=False, real=True):
     if previous is None:
         previous = read_previous()
     prev_by_name = {p["name"]: p for p in (previous or {}).get("providers", [])}
-    todo = [p for p in providers if only is None or p["name"] in only]
+    todo = [p for p in providers if (only is None or p["name"] in only) and provider_used(p)]
     site_all, site_why = fetch_site_probe(now, providers=providers)
     if site_all is None:
         print("[pixin-probe] the website's probe result is not used: %s; every model is tested by Pixin himself" % site_why, flush=True)
@@ -1626,6 +1669,9 @@ def run_probe(only=None, previous=None, now=None, explore=False, real=True):
     by_name = {st["name"]: st for st in fresh}
     statuses = []
     for p in providers:
+        if not provider_used(p):
+            statuses.append(unused_status(p))
+            continue
         if p["name"] in by_name:
             statuses.append(by_name[p["name"]])
         elif p["name"] in prev_by_name:

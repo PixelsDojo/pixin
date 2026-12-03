@@ -39,6 +39,7 @@
       "agent": {
         "provider": "gemini"
       },
+      "use": false,
       "priority": 3,
       "signup": "https://aistudio.google.com/apikey",
       "freeLimits": "varies by model (about 5-15 requests/minute, 250,000 tokens/minute, 20-1,500 requests/day); per project, resets midnight Pacific",
@@ -123,30 +124,37 @@
       "allowance": 500000
     }
   ],
-  "_roles_readme": "Which model does which job (probe_models.choose). chat = what Hermes answers you with: the preferred providers' strongest model first (NVIDIA, then Gemini), then the best others that pass the small canaries AND the real-size request (about 5,900 tokens with the nine tools); models whose id matches an 'exclude' regex (the Llama family) are never in the chat chain unless nothing else is usable. writer = night posts, strongest first (Llama may stay for short jobs: 'long_exclude' drops it for long prompts). checker = the second reader: strong models only, never the writer's provider. reader = the AMA transcript parts, alternating between the 'spread' providers with the biggest free allowance. 'allowance' on a provider is an ESTIMATE of free tokens per day (from the published free limits in freeLimits) used only to rank the readers: edit it here if a provider's free plan changes.",
+  "_roles_readme": "Which model does which job (probe_models.choose). chat, writer, checker and reader all try NVIDIA's strongest model first, then the best others that pass. Gemini is never used (its entry stays so the key variable is recognised, and use:false means a set GEMINI_API_KEY is not called). A provider with no key is skipped. models whose id matches an 'exclude' regex (the Llama family) are never in the chat chain unless nothing else is usable. writer = night posts (Llama may stay for short jobs: 'long_exclude' drops it for long prompts). checker = the second reader: strong models only, and at call time a DIFFERENT provider from the writer. reader = the AMA transcript parts: NVIDIA first, then the providers with the biggest free allowance; parts alternate between the first 'spread' of those. 'allowance' on a provider is an ESTIMATE of free tokens per day (from the published free limits in freeLimits) used only to rank the readers: edit it here if a provider's free plan changes.",
   "roles": {
     "chat": {
       "prefer": [
-        "nvidia",
-        "gemini"
+        "nvidia"
       ],
       "exclude": [
         "llama"
       ]
     },
     "writer": {
-      "prefer": [],
+      "prefer": [
+        "nvidia"
+      ],
       "long_exclude": [
         "llama"
       ]
     },
     "checker": {
+      "prefer": [
+        "nvidia"
+      ],
       "max_tier": 0,
       "exclude": [
         "llama"
       ]
     },
     "reader": {
+      "prefer": [
+        "nvidia"
+      ],
       "spread": 2,
       "exclude": [
         "llama"

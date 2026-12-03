@@ -127,7 +127,7 @@ class ReadOnlyTests(Env):
                 imported |= {a.name for a in node.names}
             elif isinstance(node, ast.ImportFrom):
                 imported |= {"%s.%s" % (node.module, a.name) for a in node.names}
-        self.assertEqual(sorted(imported), sorted(["datetime", "json", "os", "re", "shutil", "sqlite3", "time", "sys", "night.calendar", "night.logfile", "night.words"]))      # no store, no model client, no round-up, no network, no subprocess
+        self.assertEqual(sorted(imported), sorted(["datetime", "json", "os", "re", "shutil", "sqlite3", "time", "sys", "night.behaviour", "night.calendar", "night.logfile", "night.words"]))      # no store, no model client, no round-up, no network, no subprocess
         called = set()
         writes = 0
         for node in ast.walk(tree):
@@ -456,6 +456,8 @@ class ToolTests(Env):
         self.assertEqual(status_def["inputSchema"]["properties"]["section"]["enum"], list(status.SECTIONS))      # the only argument: a section from a fixed list
         self.assertEqual(sorted(status_def["inputSchema"]["properties"]), ["item", "section"])
         for n in names:
+            if n in ("behaviour_read", "behaviour_write"):
+                continue                                                                          # the only writes: the behaviour folder, and only after a preview
             self.assertNotRegex(n, r"write|delete|publish|exec|run|shell|file")
 
     def test_the_tool_results_start_with_the_date(self):

@@ -1261,10 +1261,10 @@ class ApplyConfigTests(unittest.TestCase):
     def test_model_and_fallbacks_come_from_the_probe_and_groq_is_a_custom_provider(self):
         cfg = apply_config.build_config({}, self.SELECTION, PROVIDERS)
         self.assertEqual(cfg["model"], {"provider": "groq", "default": "m-1"})
-        self.assertEqual(cfg["fallback_providers"], [{"provider": "gemini", "model": "g-1"}, {"provider": "nvidia", "model": "n-1"}])
+        self.assertEqual(cfg["fallback_providers"], [{"provider": "nvidia", "model": "n-1"}])   # Gemini is dropped from the chain even if an old selection names it
         self.assertEqual(cfg["providers"]["groq"]["base_url"], "https://api.groq.com/openai/v1")
         self.assertEqual(cfg["providers"]["groq"]["key_env"], "GROQ_API_KEY")
-        self.assertEqual(cfg["providers"]["gemini"], {"stale_timeout_seconds": 45})            # a built-in provider gets only its time limit (a model that does not answer in 60 s is given up on)
+        self.assertNotIn("gemini", cfg["providers"])
         self.assertEqual(cfg["agent"]["api_max_retries"], 1)                                  # one attempt per model, then the next
 
     def test_the_four_openai_compatible_providers_are_custom_providers_and_the_account_id_stays_a_reference(self):
@@ -1404,7 +1404,7 @@ class SoulTests(unittest.TestCase):
             self.assertIn(word, low)
         for tool in apply_config.PIXIN_MCP_TOOLS:
             self.assertIn(tool, low)
-        self.assertIn("ten, no others", low)
+        self.assertIn("twelve, no others", low)
         for word in ("no web access", "no files", "no terminal", "no code execution"):
             self.assertIn(word, low)
 

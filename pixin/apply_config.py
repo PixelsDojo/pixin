@@ -35,15 +35,16 @@ FALLBACK_CONFIG_VERSION = 51  # Hermes Agent v0.22.5; the real value is read fro
 PIXIN_SKILLS_DIR = "/opt/pixin/skills"  # Pixin's own skills (read-only, in the image); none yet
 
 # The only tools Pixin has. Names are Hermes Agent v0.22.5 toolset names. The four built-in ones, plus "pixin":
-# his own wiki tools (one MCP server, below). The model sees exactly ten tools: clarify, memory, session_search
-# (the three built-in ones; "todo" was dropped to save about 340 tokens on every call), the five wiki tools and one READ-ONLY self-knowledge tool (pixin_status).
+# his own wiki tools (one MCP server, below). The model sees exactly twelve tools: clarify, memory, session_search
+# (the three built-in ones; "todo" was dropped to save about 340 tokens on every call), the five wiki tools, draft_x_post,
+# the read-only pixin_status, and behaviour_read / behaviour_write (only the behaviour folder).
 # Today's date is not a tool: the pixin-clock plugin adds it to every turn (pre_llm_call hook).
 BASE_TOOLSETS = ["memory", "session_search", "clarify"]
 PIXIN_TOOLSETS = BASE_TOOLSETS + ["pixin"]
 PIXIN_MCP_SERVER = "pixin"
 PIXIN_MCP_COMMAND = "/opt/hermes/.venv/bin/python"
 PIXIN_MCP_SCRIPT = "/opt/pixin/pixin_mcp.py"
-PIXIN_MCP_TOOLS = ["wiki_search", "wiki_read", "game_lookup", "wiki_create_draft", "list_my_drafts", "draft_x_post", "pixin_status"]
+PIXIN_MCP_TOOLS = ["wiki_search", "wiki_read", "game_lookup", "wiki_create_draft", "list_my_drafts", "draft_x_post", "pixin_status", "behaviour_read", "behaviour_write"]
 PLUGINS_SRC = os.path.join(HERE, "plugins")                     # Pixin's own plugins (the date line on every turn), copied into HERMES_HOME/plugins
 PLUGINS_DEST = os.path.join(HERMES_HOME, "plugins")
 PIXIN_PLUGINS = ["pixin-clock", "pixin-chain"]
@@ -139,7 +140,10 @@ def build_config(existing, models, providers, marks=None):
     selection = (models or {}).get("selection") if isinstance(models, dict) else None
     custom = {}
     if selection:
-        chosen = [selection["primary"]] + list(selection.get("fallbacks") or [])
+        chosen = [e for e in ([selection.get("primary")] + list(selection.get("fallbacks") or [])) if e and e.get("provider") != "gemini"]
+        if not chosen:
+            selection = None
+    if selection:
         for entry in chosen:
             spec = (providers.get(entry["provider"]) or {}).get("agent") or {}
             if spec.get("custom"):
@@ -153,7 +157,7 @@ def build_config(existing, models, providers, marks=None):
             spec = (providers.get(entry["provider"]) or {}).get("agent") or {}
             return spec.get("provider", entry["provider"])
 
-        ordered = chain_roles.demote([selection["primary"]] + list(selection.get("fallbacks") or []), marks, agent_name)      # a model that did not answer goes last for a while
+        ordered = chain_roles.demote(chosen, marks, agent_name)      # a model that did not answer goes last for a while; Gemini is already removed
         cfg["model"] = {"provider": agent_name(ordered[0]), "default": ordered[0]["model"]}
         cfg["fallback_providers"] = [{"provider": agent_name(e), "model": e["model"]} for e in ordered[1:]]
         stale = chain_roles.chat_stale_seconds()
@@ -173,7 +177,7 @@ def build_config(existing, models, providers, marks=None):
     for name, entry in custom.items():
         prov[name] = dict(entry)
     if stale:                                                          # a model that does not answer in this many seconds is given up on (Hermes: next model), instead of waiting minutes
-        for entry in ([selection["primary"]] + list(selection.get("fallbacks") or [])) if selection else []:
+        for entry in (chosen if selection else []):
             nm = ((providers.get(entry["provider"]) or {}).get("agent") or {}).get("provider", entry["provider"])
             prov[nm] = dict(prov.get(nm) or {}, stale_timeout_seconds=stale)
         agent = dict(cfg.get("agent") or {})
@@ -362,7 +366,7 @@ def render(yaml, cfg):
 def status_line(models):
     sel = (models or {}).get("selection") if isinstance(models, dict) else None
     model = ("%s/%s" % (sel["primary"]["provider"], sel["primary"]["model"])) if sel else "none yet"
-    return ("[pixin-config] applied: schema=%d toolsets=%s mcp=pixin(5 wiki tools only) terminal=off bundled-skills=off dashboard=off model=%s "
+    return ("[pixin-config] applied: schema=%d toolsets=%s mcp=pixin(wiki + behaviour files only) terminal=off bundled-skills=off dashboard=off model=%s "
             "paid-lane=BLOCKED (auxiliary.free_only=true; only :free OpenRouter models are ever selected)" % (
                 agent_config_version(), ",".join(PIXIN_TOOLSETS), model))
 
@@ -413,6 +417,11 @@ def main(argv=()):
     install_soul(owner)
     install_plugins(owner)
     write_env_info(owner)
+    try:
+        from night import behaviour
+        behaviour.seed_from_code(home=HERMES_HOME, owner=owner)
+    except Exception as err:
+        print("[pixin-behaviour] skipped: %s" % type(err).__name__, flush=True)
     try:
         import memory_clean
         memory_clean.clean_dir(os.path.join(HERMES_HOME, "memories"))      # an old memory entry that makes him open sentences with a catchphrase is removed (chats started after this boot read the clean memory)

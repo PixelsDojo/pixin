@@ -19,7 +19,7 @@
 # request to the OpenRouter stand-in is for a :free model; permission tampering reverted (within a minute and at
 # restart); a restart keeps the session; an old Railway-style volume is cleaned up and re-probed; boots with no key
 # or no password. Section 21 (also: the website's result is used only when it uses the SAME key as Pixin, compared by fingerprint; both log the same 6-character fingerprint):  the REAL site probes the stand-in providers and Pixin reuses its result (read-only through the door) and tests only tool calls. Section 19: a model that invents tool names (HTTP 400) does not lose the reply and is not stopped. Section 20: PIXIN_RUN_ONCE=chain / probe. Section 18: a tokens-per-minute 429 on the primary model makes Hermes answer from the next model. Section 17: PIXIN_RUN_ONCE runs the coverage job / the voice check once at boot (marker, budgets, log). Section 16 runs the REAL Pixels Dojo site (the commit pinned in scripts/site-commit.txt) next to the real
-# container, with a scripted fake model that calls Pixin's tools: ten tools exactly, "where do I get Clayum" answered
+# container, with a scripted fake model that calls Pixin's tools: twelve tools exactly, "where do I get Clayum" answered
 # from game_lookup with named sources, a draft created and proven invisible to the public, a publish attempt refused by the
 # tool and by the door, the coverage job run, no secret in logs or config.
 #   SITE_REPO_URL=<git url or path>  where to fetch the site (default: GitHub)    SITE_NODE_MODULES=<dir>  reuse installed modules
@@ -215,7 +215,8 @@ tools_report() {   # prints: "<biggest tool list> <entries with tools> <bad entr
     python3 - "$WORK/calls.jsonl" <<'EOF'
 import json, sys
 allowed = {"clarify", "memory", "session_search", "mcp__pixin__wiki_search", "mcp__pixin__wiki_read",
-           "mcp__pixin__game_lookup", "mcp__pixin__wiki_create_draft", "mcp__pixin__list_my_drafts", "mcp__pixin__draft_x_post", "mcp__pixin__pixin_status"}
+           "mcp__pixin__game_lookup", "mcp__pixin__wiki_create_draft", "mcp__pixin__list_my_drafts", "mcp__pixin__draft_x_post", "mcp__pixin__pixin_status",
+           "mcp__pixin__behaviour_read", "mcp__pixin__behaviour_write"}
 best, with_tools, bad = [], 0, 0
 for line in open(sys.argv[1]):
     d = json.loads(line)
@@ -230,7 +231,7 @@ print(",".join(sorted(best)), with_tools, bad)
 EOF
 }
 read -r TOOLS NWT NBAD <<< "$(tools_report)"
-check "the model request carried exactly the ten tools: clarify,memory,session_search + the five wiki tools + draft_x_post + pixin_status (got: $TOOLS)" "$(yn "$TOOLS" clarify,mcp__pixin__draft_x_post,mcp__pixin__game_lookup,mcp__pixin__list_my_drafts,mcp__pixin__pixin_status,mcp__pixin__wiki_create_draft,mcp__pixin__wiki_read,mcp__pixin__wiki_search,memory,session_search)"
+check "the model request carried exactly the twelve tools: clarify,memory,session_search + the five wiki tools + draft_x_post + pixin_status + behaviour_read + behaviour_write (got: $TOOLS)" "$(yn "$TOOLS" clarify,mcp__pixin__behaviour_read,mcp__pixin__behaviour_write,mcp__pixin__draft_x_post,mcp__pixin__game_lookup,mcp__pixin__list_my_drafts,mcp__pixin__pixin_status,mcp__pixin__wiki_create_draft,mcp__pixin__wiki_read,mcp__pixin__wiki_search,memory,session_search)"
 check "no request ever carried any other tool ($NBAD odd ones)" "$([ "$NBAD" = 0 ] && [ "$NWT" -ge 1 ] && echo yes || echo no)"
 PROMPT=$(python3 - "$WORK/calls.jsonl" <<'PYEND'
 import json, sys
@@ -360,7 +361,7 @@ cat "$WORK/calls.jsonl" >> "$WORK/calls_all.jsonl"
 curl -s -b "$WORK/jar2" -X POST -H 'Content-Type: application/json' -d "{\"session_id\":\"$SID\",\"message\":\"Still there?\"}" $B/api/chat/start >/dev/null
 sleep 10
 read -r TOOLS NWT NBAD <<< "$(tools_report)"
-check "after the restart the model still receives exactly the ten tools: clarify,memory,session_search + the five wiki tools + draft_x_post + pixin_status (got: $TOOLS)" "$(yn "$TOOLS" clarify,mcp__pixin__draft_x_post,mcp__pixin__game_lookup,mcp__pixin__list_my_drafts,mcp__pixin__pixin_status,mcp__pixin__wiki_create_draft,mcp__pixin__wiki_read,mcp__pixin__wiki_search,memory,session_search)"
+check "after the restart the model still receives exactly the twelve tools: clarify,memory,session_search + the five wiki tools + draft_x_post + pixin_status + behaviour_read + behaviour_write (got: $TOOLS)" "$(yn "$TOOLS" clarify,mcp__pixin__behaviour_read,mcp__pixin__behaviour_write,mcp__pixin__draft_x_post,mcp__pixin__game_lookup,mcp__pixin__list_my_drafts,mcp__pixin__pixin_status,mcp__pixin__wiki_create_draft,mcp__pixin__wiki_read,mcp__pixin__wiki_search,memory,session_search)"
 check "after the restart no request carried any other tool ($NBAD odd ones)" "$([ "$NBAD" = 0 ] && [ "$NWT" -ge 1 ] && echo yes || echo no)"
 check "terminal still refused after the restart (400)" "$(yn "$(curl -s -o /dev/null -w '%{http_code}' -b "$WORK/jar2" -X POST -H 'Content-Type: application/json' -d "{\"session_id\":\"$SID\"}" $B/api/terminal/start)" 400)"
 
@@ -551,7 +552,7 @@ print("yes" if len(reply) <= 300 and len([l for l in reply.splitlines() if l.str
 EOF
 )"
 read -r TOOLS NWT NBAD <<< "$(tools_report)"
-check "with the wiki tools on, every model request carried exactly the ten tools (got: $TOOLS; $NBAD odd requests)" "$([ "$NBAD" = 0 ] && [ "$NWT" -ge 1 ] && [ "$(echo "$TOOLS" | tr ',' '\n' | wc -l)" = 10 ] && echo yes || echo no)"
+check "with the wiki tools on, every model request carried exactly the twelve tools (got: $TOOLS; $NBAD odd requests)" "$([ "$NBAD" = 0 ] && [ "$NWT" -ge 1 ] && [ "$(echo "$TOOLS" | tr ',' '\n' | wc -l)" = 12 ] && echo yes || echo no)"
 R=$(ask_pixin "GATE-NOW what day is it today?")
 check "pixin_now through the real tool path: the answer starts with today's date in South Africa ('$R')" "$(echo "$R" | grep -q "\[Now: .* $(TZ=Africa/Johannesburg date +%Y), " && echo yes || echo no)"
 R=$(ask_pixin "GATE-STATUS how are you, is anything wrong?")
@@ -831,7 +832,7 @@ rows = [json.loads(l) for l in open(sys.argv[1])]
 print("yes" if any(r["server"] == "openrouter" and r.get("status") == 429 and "clarify" in r["tools"] for r in rows) else "no")
 PYEND
 )"
-check "the answer came from the NEXT model in the chain (a different provider answered the chat, with the ten tools)" "$(python3 - "$WORK/calls.jsonl" <<'PYEND'
+check "the answer came from the NEXT model in the chain (a different provider answered the chat, with the twelve tools)" "$(python3 - "$WORK/calls.jsonl" <<'PYEND'
 import json, sys
 rows = [json.loads(l) for l in open(sys.argv[1])]
 ok = [r for r in rows if r["server"] != "openrouter" and r.get("status") == 200 and "clarify" in r["tools"]]
@@ -875,10 +876,10 @@ m = json.load(open("/opt/data/pixin/models.json"))
 print(m.get("probe_version"), [(r["model"], r.get("tier"), r.get("realTested"), r.get("realOk"), r.get("realMs"), r.get("realError")) for st in m["providers"] for r in st.get("results", [])][:12])
 PYEND
 )"
-check "the probe sent the REAL-SIZE request (about 24,000 characters with the ten tools) to the models" "$(python3 - "$WORK/calls.jsonl" <<'PYEND'
+check "the probe sent the REAL-SIZE request (about 24,000 characters with the twelve tools) to the models" "$(python3 - "$WORK/calls.jsonl" <<'PYEND'
 import json, sys
 rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
-print("yes" if any(r.get("body_chars", 0) > 20000 and len(r.get("tools") or []) == 10 and r.get("system_chars", 0) > 10000 for r in rows) else "no")
+print("yes" if any(r.get("body_chars", 0) > 20000 and len(r.get("tools") or []) == 12 and r.get("system_chars", 0) > 10000 for r in rows) else "no")
 PYEND
 )"
 check "models.json holds the real-size results: the slow stand-in (9 s, limit 4 s) FAILED it and a fast one answered; the chat list leaves out the excluded family (c-0.9) while the writer list is its own" "$(docker exec -i $CTN /opt/hermes/.venv/bin/python - <<'PYEND'
@@ -1256,7 +1257,7 @@ check "the chain report shows the xflux counter" "$(docker exec $CTN /opt/hermes
 check "no Hermes TELEGRAM_* variable is set in the container (the night bot has its own PIXIN_TELEGRAM_* ones)" "$(docker exec $CTN sh -c 'env | grep -q "^TELEGRAM_" && echo no || echo yes')"
 check "no Telegram token or xflux key in the log" "$(docker logs $CTN 2>&1 | grep -qE 'TEST-token-abcdef|xflux_test_key_0123456789' && echo no || echo yes)"
 
-echo "== 24. transcript method D: the YouTube address goes to Gemini (fake), first 15 minutes, timestamps + speakers, key never printed"
+echo "== 24. transcript: Gemini is not used even when GEMINI_API_KEY is set (YouTube blocked, no call to the fake Gemini)"
 python3 tests/fake_gemini.py 8130 2400 >"$WORK/fake-gemini.log" 2>&1 &
 FAKE_PIDS="$FAKE_PIDS $!"
 sleep 1
@@ -1264,17 +1265,14 @@ docker rm -f "$CTN" >/dev/null 2>&1
 start_container "${ALL_KEYS[@]}" "${RO_VARS[@]}" -e GEMINI_API_KEY=gemini_test_key_0123456789abcdef -e PIXIN_GEMINI_BASE=http://127.0.0.1:8130/v1beta \
     -e PIXIN_RUN_ONCE=transcript_test:4 -e PIXIN_YOUTUBE_BASE=http://127.0.0.1:1 -e PIXIN_YOUTUBE_OEMBED=http://127.0.0.1:1/oembed
 wait_health >/dev/null
-check "(transcript_test, YouTube blocked) the job ran and ended ('RESULT: transcript_test PASSED')" "$(wait_log 'RESULT: transcript_test PASSED' 240)"
+check "(transcript_test, YouTube blocked) the job ran and ended without using Gemini ('RESULT: transcript_test FAILED')" "$(wait_log 'RESULT: transcript_test FAILED' 240)"
 RL=$(docker logs $CTN 2>&1)
-check "the first three ways failed and are reported, then method D worked" "$(echo "$RL" | grep -q 'method A youtube-transcript-api did not work' && echo "$RL" | grep -q 'METHOD D Gemini (video address sent to Google) WORKED' && echo "$RL" | grep -q 'TRANSCRIPT RESULT: works from this server, method D' && echo yes || echo no)"
-check "the log shows the model, the piece (0:00 to 15:00), tokens and the speakers Luke and Heidi" "$(echo "$RL" | grep -q 'piece 1 (0:00 to 15:00)' && echo "$RL" | grep -q 'speakers named: Guest 1, Heidi, Luke' && echo yes || echo no)"
+check "the first three ways failed and Gemini was not called" "$(echo "$RL" | grep -q 'method A youtube-transcript-api did not work' && echo "$RL" | grep -q 'Gemini is not used' && echo "$RL" | grep -q 'TRANSCRIPT RESULT: NO method worked' && echo yes || echo no)"
 GS=$(curl -s http://127.0.0.1:8130/_state)
-check "Gemini got ONE call: the YouTube address as a file, low media resolution, offsets 0 to 900, the key in a header only" "$(echo "$GS" | python3 -c '
+check "Gemini received no call even though the key was set" "$(echo "$GS" | python3 -c '
 import json, sys
 st = json.load(sys.stdin)
-c = st["calls"]
-print("yes" if len(c) == 1 and c[0]["uri"] == "https://www.youtube.com/watch?v=ETJkFMB490E" and c[0]["res"] == "MEDIA_RESOLUTION_LOW" and (c[0]["start"], c[0]["end"]) == (0, 900) and st["bad"] == 0 else "no")')"
-check "the video-seconds allowance is counted on the volume (900)" "$(docker exec $CTN sh -c 'grep -q "\"seconds\": 900" /opt/data/pixin/transcribe-usage.json && echo yes || echo no')"
+print("yes" if st.get("calls") == [] else "no")')"
 check "no Gemini key in the log" "$(echo "$RL" | grep -q 'gemini_test_key_0123456789abcdef' && echo no || echo yes)"
 
 echo

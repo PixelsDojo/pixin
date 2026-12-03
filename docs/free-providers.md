@@ -1,6 +1,7 @@
 # Pixin's free model providers
 
 Seven providers, all on their free plans. A provider whose key variable is not set is quietly skipped (the log says so; nothing breaks).
+Gemini stays in this list so the key variable is recognised, but Pixin does not call it, even when GEMINI_API_KEY is set. Hugging Face is not used.
 Order, limits and where to sign up are below. **Read "How sure are these numbers" first.**
 
 ## How sure are these numbers

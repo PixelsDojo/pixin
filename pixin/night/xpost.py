@@ -117,20 +117,34 @@ def _save(store, item_id, st):
     store.put("xpost_%d" % item_id, json.dumps(st))
 
 
-def _window_ok(now_sast):
+def _limits():
+    """(window, min gap minutes, max per day). The behaviour file when it is valid, otherwise the repo limits."""
+    try:
+        from . import behaviour
+        got = behaviour.xpost_limits()
+    except Exception:
+        got = None
+    if not got:
+        return WINDOW, MIN_GAP_MINUTES, MAX_PER_DAY
+    return got["window"], got["min_gap_minutes"], got["max_per_day"]
+
+
+def _window_ok(now_sast, window=None):
     hm = (now_sast.hour, now_sast.minute)
-    return WINDOW[0] <= hm < WINDOW[1]
+    window = WINDOW if window is None else window
+    return window[0] <= hm < window[1]
 
 
 def due_item(store, now_utc, now_sast):
     """The next approved X item to post, or None. Respects the window, the gap, the daily cap and the one-retry rule."""
-    if not _window_ok(now_sast):
+    window, gap, cap = _limits()
+    if not _window_ok(now_sast, window):
         return None
     last = store.get("xpost_last")
-    if last and now_utc - float(last) < MIN_GAP_MINUTES * 60:
+    if last and now_utc - float(last) < gap * 60:
         return None
     day = calendar.day_str(now_sast)
-    if int(store.get("xpost_count_" + day, "0") or 0) >= MAX_PER_DAY:
+    if int(store.get("xpost_count_" + day, "0") or 0) >= cap:
         return None
     for it in reversed(store.approved_posts(60)):                         # oldest approval first
         if it["platform"] != "X" or it["kind"] not in KINDS:

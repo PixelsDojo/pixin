@@ -15,6 +15,25 @@ import status as status_mod
 LOG_PREFIX = "[pixin-night] "
 STEP_TIMES = [("news", 1, 0), ("ama_watch", 1, 10), ("x_research", 1, 20), ("voice_guide", 1, 40), ("slots", 2, 0), ("x_research_retry", 2, 20), ("ama_content", 2, 30), ("extras", 2, 40), ("suggestions", 3, 0), ("queue_files", 3, 20)]
 LIST_AT = (4, 30)
+
+
+def active_steps():
+    """The night timetable: the behaviour file when it is valid, otherwise STEP_TIMES. Never raises."""
+    try:
+        from . import behaviour
+        got = behaviour.timetable()
+    except Exception:
+        got = None
+    return got[0] if got else STEP_TIMES
+
+
+def active_list_at():
+    try:
+        from . import behaviour
+        got = behaviour.timetable()
+    except Exception:
+        got = None
+    return got[1] if got else LIST_AT
 WORKSPACE = os.environ.get("PIXIN_QUEUE_DIR", os.path.join(os.environ.get("HERMES_HOME", "/opt/data"), "workspace", "pixin-queue"))
 MAX_NEWS_EXTRAS = 2
 
@@ -300,7 +319,7 @@ class Engine:
         """The day of the next 04:30 list: today if it has not been sent yet, else tomorrow."""
         now = calendar.now_sast(clock())
         d = calendar.day_str(now)
-        if (now.hour, now.minute) >= LIST_AT or self.store.step_done(d, "list_sent"):
+        if (now.hour, now.minute) >= active_list_at() or self.store.step_done(d, "list_sent"):
             return calendar.day_str(now + datetime.timedelta(days=1))
         return d
 
@@ -749,6 +768,9 @@ class Engine:
             tweets, used, note = creator_feed.read_timeline(self.xf, self.store, creator_feed.OFFICIAL, with_handle_fallback=True)
             log("x_research: read the @%s timeline (%d posts, %d xflux calls)%s" % (creator_feed.OFFICIAL, len(tweets), used, (" " + note) if note else ""))
         except Exception as err:
+            if isinstance(err, xflux_mod.XfluxError) and err.kind == "rate_limit":
+                log("x_research: xflux rate limit (%s). Stopping X reads for tonight; tomorrow continues from the same creator." % str(err)[:160])
+                return
             # a failure on xflux's side (HTTP 5xx, not reachable) is retried ONCE later in the night; a 4xx or the cap is not (it would only burn calls)
             temporary = isinstance(err, xflux_mod.XfluxError) and (err.kind == "network" or (err.kind == "http" and (err.status or 0) >= 500))
             problem = str(err)[:200]
@@ -1180,7 +1202,7 @@ class Engine:
     # ---- the whole night, resumable ----
     def run_steps(self, day, only_due=True, now=None):
         self.prepare(day)
-        for name, h, m in STEP_TIMES:
+        for name, h, m in active_steps():
             if self.store.step_done(day, name):
                 continue
             if only_due and now is not None and (now.hour, now.minute) < (h, m):
@@ -1199,12 +1221,20 @@ class Engine:
 
     def send_list(self, day, late=False):
         text = approvals.render_list(self.store, day, "(sent late: I was restarted)" if late else "")
+        try:
+            from . import behaviour
+            notes = behaviour.warning_lines()
+        except Exception:
+            notes = []
+        if notes:
+            text += "\n\n" + "\n".join(notes)
         self.store.put("list_day", day)
         write_queue_file(self.store, day)
         self.write_ready()
         if self.bot:
             try:
-                n = self.bot.send(text)
+                pending = [it for it in self.store.number_items(day) if it.get("status", "pending") == "pending"]
+                n = self.bot.send(text, reply_markup=telegram.item_keyboard(pending))
                 log("the approval list for %s was sent to Telegram (%d message(s))" % (day, n))
             except telegram.TelegramError as err:
                 log("could not send the list: %s" % err)
@@ -1228,11 +1258,12 @@ class Engine:
         status_mod.heartbeat()                                                    # a sign of life every tick: the doctor says "not running" when it stops
         if self.jobs.busy():
             pass                                                          # a job started from Telegram is running: the clock waits (the steps are picked up at the next look)
-        elif hm >= (1, 0) and hm < LIST_AT:
+        elif hm >= (1, 0) and hm < active_list_at():
             self.run_steps(day, True, now)
-        elif hm >= LIST_AT and not self.store.step_done(day, "list_sent"):
+        elif hm >= active_list_at() and not self.store.step_done(day, "list_sent"):
             self.run_steps(day, False, now)                    # anything missed (a restart): catch up first
-            self.send_list(day, late=hm > (LIST_AT[0], LIST_AT[1] + 10))
+            list_at = active_list_at()
+            self.send_list(day, late=hm > (list_at[0], list_at[1] + 10))
         if hm >= ama_mod.REMIND_AT and not self.store.step_done(day, "ama_remind"):
             try:
                 self.ama_reminders(day)
@@ -1256,6 +1287,16 @@ class Engine:
                 except telegram.TelegramError as err:
                     log("could not send: %s" % err)
 
+    def button(self, data):
+        """An inline Yes / No / Edit button. Edit asks for the instruction; it does not rewrite by itself."""
+        m = re.fullmatch(r"([yne]):(\d{1,4})", str(data or ""))
+        if not m:
+            return "I did not understand that button. Type help to see the commands."
+        n = int(m.group(2))
+        if m.group(1) == "e":
+            return "What should I change in number %d? Reply like this: edit %d: shorter" % (n, n)
+        return self.approvals.handle("yes %d" % n if m.group(1) == "y" else "no %d" % n)
+
     def poll_once(self, timeout=25):
         """One round of Telegram: read the owner's replies, answer them."""
         if not self.bot:
@@ -1264,6 +1305,20 @@ class Engine:
         handled = 0
         for msg in self.bot.messages(offset, timeout):
             self.store.put("tg_offset", msg["update_id"] + 1)
+            if msg.get("callback_id"):
+                try:
+                    self.bot.answer_callback(msg["callback_id"], "" if msg["chat"] else "Only the owner can use these buttons.")
+                except telegram.TelegramError as err:
+                    log("could not answer the button: %s" % err)
+                if msg["chat"] is None:
+                    continue
+                reply = self.button(msg.get("callback_data") or "")
+                try:
+                    self.bot.send(reply)
+                except telegram.TelegramError as err:
+                    log("could not send the button reply: %s" % err)
+                handled += 1
+                continue
             if msg["chat"] is None or not (msg["text"] or msg["document"] or msg["photos"]):
                 continue
             reply = self.intake.handle(msg)
@@ -1315,7 +1370,18 @@ def serve():
         log("switched off (PIXIN_NIGHT=off)")
         while True:
             time.sleep(3600)
+    try:
+        from . import behaviour
+        behaviour.seed_from_code()
+    except Exception as err:
+        log("behaviour files were not seeded: %s %s" % (type(err).__name__, str(err)[:120]))
     eng = make_engine()
+    if eng.bot:
+        try:
+            eng.bot.register_commands()
+            log("Telegram commands registered")
+        except telegram.TelegramError as err:
+            log("could not register Telegram commands: %s" % err)
     log("started. Night steps 01:00-03:30 SAST, the list at 04:30 SAST. Telegram: %s. xflux: %s" % ("on" if eng.bot else "off", "on" if eng.xf.key else "off (no XFLUX_API_KEY)"))
 
     def poll_loop():

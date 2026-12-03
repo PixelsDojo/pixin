@@ -136,6 +136,27 @@ def tool_pixin_status(client, args):
     return status.section(args.get("section") or "doctor", door=client, item=args.get("item"))
 
 
+def tool_behaviour_read(client, args):
+    """Read one behaviour file, the list, the changelog or the warnings. Nothing outside that folder."""
+    from night import behaviour
+    return behaviour.read_piece(args.get("name") or "list")
+
+
+def tool_behaviour_write(client, args):
+    """Preview or save one behaviour file. confirm must be true to save. The owner has to ask in this chat; the tool itself only accepts the known files."""
+    from night import behaviour
+    content = args.get("content") if isinstance(args.get("content"), str) else ""
+    if not content.strip():
+        raise ToolRefused("Give the full new text of that one file.")
+    got = behaviour.commit(args.get("name"), content) if args.get("confirm") is True else behaviour.preview(args.get("name"), content)
+    if not got.get("ok"):
+        raise ToolRefused(got.get("error") or "That edit was refused.")
+    note = (" " + got["note"]) if got.get("note") else ""
+    if args.get("confirm") is True:
+        return "Saved %s.%s Nothing else was changed. Changelog updated.\n%s" % (got["name"], note, got["diff"][:1200])
+    return "Preview of %s. Nothing was saved.%s Say to save it and I will call again with confirm true.\n%s" % (got["name"], note, got["diff"][:1200])
+
+
 def tool_draft_x_post(client, args):
     """The owner asks for an X post in the chat: the night service writes it, the second reader checks it, and it lands on her Telegram approval list. Nothing is posted."""
     topic = args.get("topic") if isinstance(args.get("topic"), str) else ""
@@ -177,6 +198,10 @@ TOOLS = {
                      _schema({"topic": {"type": "string"}, "text": {"type": "string"}})),
     "pixin_status": (tool_pixin_status, "Read-only look at YOUR OWN jobs and health, not wiki pages.",
                      _schema({"section": {"type": "string", "enum": list(status.SECTIONS)}, "item": {"type": "integer"}})),
+    "behaviour_read": (tool_behaviour_read, "Read one behaviour file (voice, rules, calendar, times, limits, help) or list them.",
+                       _schema({"name": {"type": "string"}}, ["name"])),
+    "behaviour_write": (tool_behaviour_write, "Preview or save ONE behaviour file. confirm=false shows the diff and saves nothing.",
+                        _schema({"name": {"type": "string"}, "content": {"type": "string"}, "confirm": {"type": "boolean"}}, ["name", "content"])),
 }
 TOOL_NAMES = tuple(TOOLS)
 
