@@ -834,7 +834,10 @@ def fetch_site_probe(now=None, client=None, providers=None):
     for sp in data.get("providers") or []:
         if not isinstance(sp, dict) or not sp.get("name") or not sp.get("configured"):
             continue
-        mine = key_info(by_name[sp["name"]]) if sp["name"] in by_name else None
+        mine_p = by_name.get(sp["name"])
+        if not provider_used(mine_p or {"name": sp["name"]}):
+            continue                                    # Gemini is never probed, even from the website's saved result
+        mine = key_info(mine_p) if mine_p else None
         if mine is None or mine["state"] != "ok":
             continue                                    # Pixin has no key for this provider: nothing to compare, nothing to test
         theirs = sp.get("key_fp")
@@ -858,7 +861,9 @@ def fetch_site_probe(now=None, client=None, providers=None):
 
 def probe_provider(p, previous, now=None, boot=None, ledger=True, site=None, explore=False):
     """Test one provider. Never raises. Gentle by construction: key check first (no calls for a bad key), backoff
-    respected, daily call budget enforced and recorded after every call."""
+    respected, daily call budget enforced and recorded after every call. Gemini returns before any network call."""
+    if not provider_used(p):
+        return unused_status(p)
     now = now or time.time()
     boot = boot if boot is not None else boot_id()
     ki = key_info(p)
@@ -1292,6 +1297,64 @@ def provider_used(p):
     return True
 
 
+def _drop_gemini_entries(entries):
+    return [e for e in entries or [] if not (isinstance(e, dict) and e.get("provider") == "gemini")]
+
+
+def without_gemini(models):
+    """A saved models.json with Gemini taken out of every chain and out of the stored probe results.
+    -> (cleaned, changed). A file written before Gemini was switched off still lists it until this runs."""
+    if not isinstance(models, dict):
+        return models, False
+    changed = False
+    out = dict(models)
+    providers = []
+    for st in models.get("providers") or []:
+        if isinstance(st, dict) and st.get("name") == "gemini":
+            if st.get("results") or st.get("keyState") != "unused":
+                changed = True
+            providers.append({"name": "gemini", "kind": "gemini", "host": st.get("host"), "configured": bool(st.get("configured", True)),
+                              "listed": 0, "tested": 0, "calls": 0, "results": [], "keyState": "unused",
+                              "keyMsg": "Gemini is off. The key stays set and is never called.", "note": "not used"})
+        else:
+            providers.append(st)
+    out["providers"] = providers
+    sel = models.get("selection")
+    if isinstance(sel, dict):
+        primary = sel.get("primary") if isinstance(sel.get("primary"), dict) else None
+        fallbacks = _drop_gemini_entries(sel.get("fallbacks"))
+        if primary and primary.get("provider") == "gemini":
+            changed = True
+            primary = fallbacks.pop(0) if fallbacks else None
+        if len(fallbacks) != len(sel.get("fallbacks") or []):
+            changed = True
+        roles = sel.get("roles") if isinstance(sel.get("roles"), dict) else None
+        new_roles = None
+        if roles:
+            new_roles = {}
+            for key, val in roles.items():
+                if isinstance(val, list):
+                    stripped = _drop_gemini_entries(val)
+                    if len(stripped) != len(val):
+                        changed = True
+                    new_roles[key] = stripped
+                else:
+                    new_roles[key] = val
+        if primary:
+            new_sel = dict(sel, primary=primary, fallbacks=fallbacks)
+            if new_roles is not None:
+                new_sel["roles"] = new_roles
+            out["selection"] = new_sel
+        elif sel.get("primary") or sel.get("fallbacks") or (roles and any(isinstance(v, list) and v for v in roles.values())):
+            changed = True
+            out["selection"] = None
+    conf = models.get("configured")
+    if isinstance(conf, list) and "gemini" in conf:
+        out["configured"] = [n for n in conf if n != "gemini"]
+        changed = True
+    return out, changed
+
+
 def _prefs(cfg):
     """Preferred providers for a role, NVIDIA first, Gemini never."""
     raw = (cfg or {}).get("prefer")
@@ -1540,11 +1603,20 @@ def models_path():
 
 
 def read_previous():
+    """The models.json on the volume. Gemini is removed on load, and the file is rewritten when it still listed Gemini,
+    so a probe result from before Gemini was switched off cannot put it back into a chain or a boot log."""
     try:
         with open(models_path(), "r", encoding="utf-8") as fh:
-            return json.load(fh)
+            raw = json.load(fh)
     except (OSError, ValueError):
         return None
+    cleaned, changed = without_gemini(raw)
+    if changed:
+        try:
+            write_result(cleaned)
+        except OSError:
+            pass
+    return cleaned
 
 
 def has_any_key(providers):
@@ -1562,8 +1634,9 @@ def stale_plan(providers, previous, now=None, boot=None):
         return ("full", "probe logic changed (v%s -> v%d)" % (previous.get("probe_version"), PROBE_VERSION))
     if now - previous.get("probed_at", 0) >= REPROBE_SECONDS:
         return ("full", "older than 6 hours")
-    configured = sorted(p["name"] for p in providers if key_info(p)["state"] != "missing")
-    if configured != sorted(previous.get("configured", [])):
+    configured = sorted(p["name"] for p in providers if provider_used(p) and key_info(p)["state"] != "missing")
+    previous_configured = sorted(n for n in (previous.get("configured") or []) if n != "gemini")
+    if configured != previous_configured:
         return ("full", "the set of keys changed")
     due = []
     for st in previous.get("providers", []):
@@ -1619,7 +1692,7 @@ def real_stage(providers, statuses, now=None, runner=None, ledger=True, log=prin
 
     def one(st):
         p = by_name.get(st["name"])
-        if not p or key_info(p)["state"] != "ok":
+        if not p or not provider_used(p) or key_info(p)["state"] != "ok":
             return
         key = provider_key(p)
         todo = [r for r in sorted(st.get("results", []), key=lambda r: (r.get("tier") if r.get("tier") is not None else 9, -r.get("hardScore", 0)))
@@ -1688,7 +1761,7 @@ def run_probe(only=None, previous=None, now=None, explore=False, real=True):
     return {
         "probe_version": PROBE_VERSION,
         "probed_at": int(now) if only is None else int((previous or {}).get("probed_at", now)),
-        "configured": sorted(p["name"] for p in providers if key_info(p)["state"] != "missing"),
+        "configured": sorted(p["name"] for p in providers if provider_used(p) and key_info(p)["state"] != "missing"),
         "providers": statuses,
         "selection": choose(statuses, priority=provider_priority(providers), roles=load_roles(), providers=providers),
     }
@@ -1711,7 +1784,8 @@ def retry_missing(providers, previous):
     else:
         sel = previous["selection"]
         in_chain = {sel["primary"]["provider"]} | {f["provider"] for f in sel["fallbacks"]}
-        configured = {p["name"] for p in providers if key_info(p)["state"] != "missing"}
+        configured = {p["name"] for p in providers if provider_used(p) and key_info(p)["state"] != "missing"}
+        in_chain = {n for n in in_chain if n != "gemini"}
         missing = sorted(configured - in_chain)
         if not missing:
             print("[pixin-probe] retry-missing: every provider that has a key is already in the chain (%s); nothing to retry" % ", ".join(sorted(in_chain)), flush=True)

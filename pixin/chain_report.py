@@ -53,6 +53,8 @@ def describe_model(r):
 
 def lines(models, providers, now=None, ledger=None, budgets=None):
     now = now or time.time()
+    if isinstance(models, dict):
+        models, _changed = pm.without_gemini(models)
     out = [P + "===== which models Pixin answers with, and why the others are out ====="]
     sel = (models or {}).get("selection") if isinstance(models, dict) else None
     by_name = {st["name"]: st for st in (models or {}).get("providers", [])} if isinstance(models, dict) else {}
@@ -71,6 +73,9 @@ def lines(models, providers, now=None, ledger=None, budgets=None):
     if probed:
         out.append(P + "last full probe: %s (the probe re-tests every 6 hours, when the keys change, or when a retry time is reached)" % pm.utc(probed))
     for p in providers:
+        if not pm.provider_used(p):
+            out.append(P + "OUT %s: not used (the key stays set and is never called)" % p["name"])
+            continue
         st = by_name.get(p["name"])
         calls = ""
         if ledger is not None:
@@ -121,7 +126,7 @@ def role_lines(sel, by_name, now):
     tested = []
     for st in by_name.values():
         for r in st.get("results", []):
-            if r.get("realTested"):
+            if r.get("realTested") and st.get("name") != "gemini":
                 tested.append("%s/%s %s %.1f s%s" % (st["name"], r["model"], "answered" if r.get("realOk") else "FAILED", (r.get("realMs") or 0) / 1000.0,
                                                     (" (%s)" % r["realError"]) if r.get("realError") else ""))
     if tested:
