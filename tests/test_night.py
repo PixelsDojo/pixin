@@ -323,11 +323,11 @@ class LlmWriterTests(Env):
             writer.make("daily", "write a tip", "UNREADABLE facts")
         self.assertIn("could not be read", str(cm.exception))
 
-    def test_with_no_second_provider_nothing_is_posted_unchecked(self):
+    def test_with_no_second_provider_the_same_provider_still_fact_checks(self):
         self.set_chain([("p1", "p1-model")])
-        with self.assertRaises(writer.Dropped) as cm:
-            writer.make("daily", "write a tip", "Water crops daily.")
-        self.assertIn("no other provider", str(cm.exception))
+        draft = writer.make("daily", "write a tip", "Water crops daily.")
+        self.assertTrue(draft["text"])
+        self.assertTrue(draft["checker"].startswith("p1/"))
 
     def test_the_checker_is_always_a_different_provider_and_sees_all_the_facts(self):
         d = writer.make("daily", "write a tip", "Water crops daily. " + "x" * 3400 + " END-OF-FACTS")

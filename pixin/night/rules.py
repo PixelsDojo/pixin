@@ -281,6 +281,57 @@ def strip_numbering(text):
     return re.sub(r"\b\d+\s*/\s*\d+\b", " ", t)
 
 
+def _norm_phrase(text):
+    return re.sub(r"[^a-z0-9]+", " ", str(text or "").lower()).strip()
+
+
+ACCUSE_RE = re.compile(r"invent|not in (the )?facts|hallucin|made[- ]up|not mentioned|price|pump|dump|buy now|sell now|to the moon|hype|rumour|rumor|exploit|wrong (number|date|name)", re.I)
+
+
+def keep_checker_problems(problems, draft, facts):
+    """Drop checker complaints that only name a term already in FACTS (the 20-22 Dec false positives: Spice, Cocoa, Winter UGC Fair).
+    Keep real hallucinations, price hype, and claims that are not in the source."""
+    have = _norm_phrase(facts)
+    kept = []
+    for raw in problems or []:
+        p = str(raw or "").strip()
+        if not p:
+            continue
+        term = _norm_phrase(p)
+        accusation = bool(ACCUSE_RE.search(p) or MONEY.search(p) or HYPE.search(p))
+        if term and term in have and not accusation:
+            continue
+        words = [w for w in term.split() if len(w) > 2]
+        if words and not accusation and all(w in have for w in words):
+            continue
+        if words and not accusation and len(words) <= 4:
+            # close paraphrase of a source phrase (Golden warmth ~ Stolen Warmth)
+            window = have.split()
+            hit = False
+            n = len(words)
+            for i in range(0, max(1, len(window) - n + 1)):
+                chunk = " ".join(window[i:i + n])
+                if chunk and _similar_phrase(term, chunk):
+                    hit = True
+                    break
+            if hit:
+                continue
+        kept.append(p)
+    return kept
+
+
+def _similar_phrase(a, b):
+    if not a or not b:
+        return False
+    if a in b or b in a:
+        return True
+    ta, tb = set(a.split()), set(b.split())
+    if ta and tb and len(ta & tb) / float(len(ta | tb)) >= 0.5:
+        return True
+    import difflib
+    return difflib.SequenceMatcher(None, a, b).ratio() >= 0.72
+
+
 def unsupported_facts(text, facts):
     """Numbers and @handles in the draft that are NOT in the facts (the deterministic half of the fact-check; names are judged by the checker model).
     Thread markers like 1/3 are ignored. -> list of plain sentences."""

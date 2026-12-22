@@ -748,6 +748,12 @@ class Engine:
         ama_mod.purge_old(self.store, log)
         new = ama_mod.detect(self.store, xf=self.xf, now=clock().astimezone(datetime.timezone.utc).replace(tzinfo=None), log=log)
         log("ama_watch: %d new AMA/live stream(s)%s; waiting for a transcript: %d" % (len(new), (" (" + "; ".join(new)[:140] + ")") if new else "", len(self.store.amas("waiting"))))
+        try:
+            n = ama_mod.fetch_waiting_transcripts(self.store, log=log)
+            if n:
+                log("ama_watch: fetched %d free caption transcript(s)" % n)
+        except Exception as err:
+            log("ama_watch: caption fetch failed (%s); manual transcript upload still works" % type(err).__name__)
         self.write_ama_file()
 
     def ama_reminders(self, day, force=False):
@@ -1170,6 +1176,7 @@ class Engine:
     def step_suggestions(self, day):
         """At most 3 suggested edits to existing pages (summaries first, then thin pages). Each is one plain line to the owner with the morning list; nothing changes until she approves on the site."""
         if not self.door:
+            log("suggestions: wiki door is not set up: skipped tonight")
             return
         from . import suggest
         lines = suggest.run(self.door, self.store, log, day)
@@ -1220,7 +1227,14 @@ class Engine:
                 self.running_step = ""
 
     def send_list(self, day, late=False):
-        text = approvals.render_list(self.store, day, "(sent late: I was restarted)" if late else "")
+        extra = []
+        if approvals.auto_approve_on():
+            extra = approvals.auto_approve_checked(self.store, day, door=self.door, log=log)
+            text = approvals.render_daily_summary(self.store, day, extra)
+            if late:
+                text += "\n(sent late: I was restarted)"
+        else:
+            text = approvals.render_list(self.store, day, "(sent late: I was restarted)" if late else "")
         try:
             from . import behaviour
             notes = behaviour.warning_lines()
@@ -1234,7 +1248,8 @@ class Engine:
         if self.bot:
             try:
                 pending = [it for it in self.store.number_items(day) if it.get("status", "pending") == "pending"]
-                n = self.bot.send(text, reply_markup=telegram.item_keyboard(pending))
+                markup = None if approvals.auto_approve_on() else telegram.item_keyboard(pending)
+                n = self.bot.send(text, reply_markup=markup)
                 log("the approval list for %s was sent to Telegram (%d message(s))" % (day, n))
             except telegram.TelegramError as err:
                 log("could not send the list: %s" % err)

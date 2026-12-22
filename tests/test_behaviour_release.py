@@ -240,7 +240,7 @@ class Xflux429(T.Env):
         xf = xflux.Xflux(self.store, key="k", day="2026-11-16", opener=opener, sleep=waits.append)
         tweets, _cursor, _raw = xf.timeline("pixels_online")
         self.assertEqual(len(calls), 2)
-        self.assertEqual(waits, [20])
+        self.assertEqual(waits, [45])
         self.assertEqual(xf.used_today(), 1)
         self.assertTrue(tweets)
 
@@ -256,7 +256,7 @@ class Xflux429(T.Env):
         self.assertEqual(cm.exception.kind, "rate_limit")
         self.assertEqual(xf.used_today(), 0)
 
-    def test_the_creator_loop_stops_and_keeps_the_cursor(self):
+    def test_the_creator_loop_skips_a_rate_limited_creator_and_continues(self):
         xf = self.xf()
         seen = []
 
@@ -268,8 +268,8 @@ class Xflux429(T.Env):
 
         xf.timeline = timeline
         creator_feed.refresh(self.store, xf, ["ada", "bee", "cam"], log=lambda m: None)
-        self.assertEqual(seen, ["ada", "bee"])
-        self.assertEqual(self.store.get("creators_cursor"), "1")
+        self.assertEqual(seen, ["ada", "bee", "cam"])
+        self.assertEqual(self.store.get("creators_cursor"), "0")
 
     def test_timeline_calls_are_spaced(self):
         waits = []

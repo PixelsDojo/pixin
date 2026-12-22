@@ -79,15 +79,16 @@ def run(door, store, log, day, max_new=MAX_PER_NIGHT):
     except Exception as err:
         log("suggestions: the pages could not be listed (%s): skipped tonight" % str(err)[:100])
         return []
-    lines, tried = [], 0
+    lines, tried, skipped = [], 0, 0
+    log("suggestions: starting (%d published pages)" % len(pages))
     for kind, p in candidates(pages):
         if len(lines) >= max_new or tried >= 8:
             break
         slug = p["slug"]
         if (slug, kind) in done or store.seen("suggest", "%s|%s" % (slug, kind)):
+            skipped += 1
             continue
         tried += 1
-        store.mark_seen("suggest", "%s|%s" % (slug, kind))                         # a page that fails is not retried every night
         try:
             pg = door.page(slug)
             text = pg.get("text") or ""
@@ -95,6 +96,7 @@ def run(door, store, log, day, max_new=MAX_PER_NIGHT):
                 made = make_summary(p, text, log)
                 if made["problems"]:
                     log("suggestions: %s summary dropped (%s)" % (slug, "; ".join(made["problems"])[:120]))
+                    store.mark_seen("suggest", "%s|%s" % (slug, kind))
                     continue
                 body = {"slug": slug, "kind": "summary", "summary": made["summary"], "reason": "This page has no summary, so Google and the wiki search show random text instead.",
                         "idempotency_key": "pixin-sum-%s" % slug}
@@ -109,17 +111,23 @@ def run(door, store, log, day, max_new=MAX_PER_NIGHT):
                 except Exception as err:
                     log("suggestions: game_lookup failed: %s" % str(err)[:80])
                 if not anchor or not facts or pg.get("truncated"):
+                    store.mark_seen("suggest", "%s|%s" % (slug, kind))
                     continue
                 made = make_paragraph(p, text, "\n".join(facts), log)
                 if not made or made["problems"]:
                     log("suggestions: %s paragraph dropped (%s)" % (slug, "; ".join(made["problems"])[:120] if made else "nothing new in the game data"))
+                    store.mark_seen("suggest", "%s|%s" % (slug, kind))
                     continue
                 body = {"slug": slug, "kind": "insert", "anchor": anchor, "text": made["text"], "reason": "This page is short. The game data has more facts that fit it.",
                         "idempotency_key": "pixin-ins-%s" % slug}
                 what = "a new paragraph for"
             door.create_suggestion(body)
+            store.mark_seen("suggest", "%s|%s" % (slug, kind))
             lines.append("✏️ Suggested edit: %s \"%s\". Approve or reject it in the admin page: Suggested edits." % (what, p["title"]))
             log("suggestions: %s for %s sent to the owner" % (kind, slug))
+        except llm.LLMUnavailable as err:
+            log("suggestions: %s %s delayed (models busy: %s); will try again tomorrow" % (slug, kind, str(err)[:80]))
         except Exception as err:
             log("suggestions: %s %s failed: %s %s" % (slug, kind, type(err).__name__, str(err)[:120]))
+    log("suggestions: finished, %d made, %d tried, %d already done" % (len(lines), tried, skipped))
     return lines

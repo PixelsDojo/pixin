@@ -137,6 +137,28 @@ class DoorClient:
     def create_draft(self, payload):
         return self._request("POST", "/wiki/drafts", body=payload)
 
+    def try_publish_draft(self, draft_id):
+        """Publish a draft when the door supports it. -> result dict, or None when the door only allows drafts."""
+        if not draft_id:
+            return None
+        try:
+            return self._request("POST", "/wiki/drafts/%s/publish" % draft_id, body={})
+        except DoorError as err:
+            if err.status in (404, 405) or err.kind == "refused":
+                return None
+            raise
+
+    def try_apply_suggestion(self, suggestion_id):
+        """Apply a suggestion when the door supports it. -> result dict, or None when suggestions stay pending."""
+        if not suggestion_id:
+            return None
+        try:
+            return self._request("POST", "/wiki/suggestions/%s/approve" % suggestion_id, body={})
+        except DoorError as err:
+            if err.status in (404, 405) or err.kind == "refused":
+                return None
+            raise
+
     def create_suggestion(self, payload):
         """A SUGGESTED edit to an existing page (stored as pending; the owner approves it in /admin/suggestions)."""
         return self._request("POST", "/wiki/suggestions", body=payload)

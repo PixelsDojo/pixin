@@ -24,8 +24,9 @@ SHORT_FIX = "fix-short.txt"
 SOUL_SRC = os.environ.get("PIXIN_SOUL_SRC") or os.path.join(HERE, "SOUL.md")
 
 # the number of the release this manual is written for: raised in every release, with one plain line in RELEASES (a test keeps the two in step)
-RELEASE = 19
+RELEASE = 20
 RELEASES = [
+    (20, "Hands-off mode: with PIXIN_AUTO_APPROVE=on, fact-checked posts queue for X and the 04:30 Telegram is one short daily summary. AMA transcripts come from free YouTube captions when they exist; you can still paste one. Wiki pages stay drafts unless the site door can publish. Gemini is still not used."),
     (19, "You can change how Pixin writes, the weekday posts, the night times, the auto-post limits and the Telegram help text, from the chat or from the pixin-behaviour folder in the WebUI. He shows the change first and saves only when you say so. A bad edit is ignored and the built-in text is used. Telegram has a command menu, slash commands and Yes / No / Edit buttons. Gemini is no longer used. If X reading is rate-limited, that night's creator reads stop and continue tomorrow."),
     (18, "Pixin can read X again. Since 23 Nov every X read failed because he asked xflux the wrong way (a number instead of the account name, and a wrong search address). Now he reads by name, which also costs one read per creator instead of two. To test it, type run xflux in Telegram (3 reads)."),
     (17, "New in Telegram: redo 3 gives you a new post on a NEW topic in place of number 3. New in the chat: ask for an X post and Pixin drafts it and puts it on your approval list (he never posts it himself). Pixin no longer starts his sentences with a catchphrase like Hop, and an old memory that told him to is removed."),
@@ -73,6 +74,7 @@ VAR_WORDS = {
     "GDRIVE_ROOT_FOLDER_ID": "Google Drive: the folder Pixin may save into (optional)",
     "X_POSTING": "on = Pixin posts your approved X posts himself (default off)", "X_API_KEY": "X posting: your X app's API key", "X_API_SECRET": "X posting: your X app's API key secret",
     "X_ACCESS_TOKEN": "X posting: your access token (the app needs Read and Write)", "X_ACCESS_TOKEN_SECRET": "X posting: your access token secret",
+    "PIXIN_AUTO_APPROVE": "on = fact-checked posts queue by themselves and the morning Telegram is one short summary",
     "PIXIN_LLM_SKIP_MINUTES": "how long a slow AI helper is skipped", "PIXIN_LLM_LONG_TIMEOUT": "how long a long job waits for an AI helper",
 }
 
