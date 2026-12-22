@@ -120,14 +120,33 @@ def _post(info, model, messages, max_tokens, temperature, timeout=None):
     return text
 
 
+def wait_for_chain(sleep=time.sleep, tries=4):
+    """The night engine can start before the probe has written models.json. Wait a moment and read again."""
+    for i in range(max(1, tries)):
+        if chain() or any((roles() or {}).get(r) for r in ("writer", "checker", "reader", "chat")):
+            return True
+        if i + 1 < tries:
+            sleep(2)
+    return bool(chain())
+
+
 def complete(system, user, avoid=None, max_tokens=700, temperature=0.4, sleep=time.sleep, log=None, strict=False, role=None, spread=None):
     """-> {"text", "provider", "model", "same_provider": bool}. Tries the chain from the top; skips `avoid` first (the writer's provider, for the checker)
     and only falls back to it when nothing else answers. A per-minute 429 is waited out once, a daily 429, an error or an empty answer moves to the next model.
     A provider that TIMES OUT (a very long prompt can make a free model hang) is not asked again for SLOW_MINUTES: the others go first, and it is only tried
     again, as a last resort, when nothing else answered. A long prompt gets the shorter LONG_TIMEOUT."""
     log = log or (lambda m: None)
+    wait_for_chain(sleep)
     order = role_chain(role, len(system or "") + len(user or ""), spread)
-    pref = [m for m in order if m[0] != avoid] + ([] if strict else [m for m in order if m[0] == avoid])      # strict: NEVER the avoided provider (the fact-checker)
+    pref = [m for m in order if m[0] != avoid] + ([] if strict else [m for m in order if m[0] == avoid])      # prefer a different provider for the checker
+    if not pref and strict:
+        pref = list(order) or [m for m in chain() if m[0] != "gemini"]                                         # only one live provider: still fact-check, never drop as "no selection"
+        if pref:
+            log("checker: no other provider is free, using %s" % pref[0][0])
+    if not pref:
+        wait_for_chain(sleep)
+        order = role_chain(role, len(system or "") + len(user or ""), spread)
+        pref = [m for m in order if m[0] != avoid] + [m for m in order if m[0] == avoid]
     if not pref:
         raise LLMUnavailable("no model chain yet (models.json has no selection)")
     why = []

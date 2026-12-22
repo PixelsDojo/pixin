@@ -66,6 +66,7 @@ def ai_check(text, facts, writer_provider, limit=None, audience="advanced"):
               "item, place and claim in it. EACH must appear with the SAME value in FACTS (the source article, game data or wiki text below). Anything that is not in FACTS, or is "
               "different (a changed number, a rounded number, another date, an invented name or feature), makes ok false: name it in problems. Also ok is false if the draft predicts a "
               "price, gives buy/sell advice, treats a rumour as news, explains an exploit, or breaks the voice (hype, filler). Do NOT judge length or links: code checks those. ok is false if the draft contains an internal label, id, week code or talk about this task, the voice guide or what was covered (public text only). IGNORE thread numbering (1/5, 1/, 1., 1), Part 1, Tweet 2, number emojis): it is not a fact. "
+              "Game item names, NPC names and event titles that appear in FACTS are fine, even with different capital letters (Spice, Cocoa, Winter UGC Fair). Paraphrase is fine. Only flag a name or claim that is NOT in FACTS, a changed number, or price hype. "
               'Reply with JSON only: {"ok": true or false, "basic": true or false, "problems": ["..."]}. basic is true (and ok is false) if the draft is beginner material every '
               "player already knows (where to get Clayum, starter resources, first-day tasks, basic controls) instead of strategy, efficiency, hidden mechanics, "
               "numbers from the game data, or what is new or changed: the audience is mid to advanced players.\n\nFACTS:\n%s\n\nDRAFT:\n%s" % (facts[:(limit or CHECK_FACTS)], text))
@@ -73,8 +74,15 @@ def ai_check(text, facts, writer_provider, limit=None, audience="advanced"):
         prompt = prompt.replace(' basic is true (and ok is false) if the draft is beginner material every player already knows (where to get Clayum, starter resources, first-day tasks, basic controls) instead of strategy, efficiency, hidden mechanics, numbers from the game data, or what is new or changed: the audience is mid to advanced players.', ' basic is always false (any level of player is fine).')
     res = llm.complete(rules.rules_for(audience), prompt, avoid=writer_provider, max_tokens=500, temperature=0.0, strict=True, role="checker")
     out = parse_check(res["text"])
+    if out.get("readable"):
+        kept = rules.keep_checker_problems(out.get("problems") or [], text, facts)
+        out["problems"] = kept
+        if not kept and not out.get("basic"):
+            out["ok"] = True
+        elif kept:
+            out["ok"] = False
     out["checker"] = "%s/%s" % (res["provider"], res["model"])
-    out["same_provider"] = False
+    out["same_provider"] = bool(res.get("same_provider"))
     return out
 
 
@@ -131,6 +139,8 @@ def make(slot, instruction, facts, needs_tag=True, platform="X", log=None, basic
                 raise TooBasic("; ".join(checked["problems"])[:200])
             if not checked["readable"]:
                 raise Dropped("the fact-checker's answer could not be read")
+            kept = rules.keep_checker_problems(checked.get("problems") or [], text, cf_ai)
+            checked = dict(checked, problems=kept, ok=(not kept and not checked.get("basic")))
             if not checked["ok"]:
                 problems = ["fact-checker: " + p for p in checked["problems"]] or ["fact-checker: failed without saying why"]
         if not problems:

@@ -122,6 +122,100 @@ def render_line(it):
     return line
 
 
+def auto_approve_on(env=None):
+    env = os.environ if env is None else env
+    return (env.get("PIXIN_AUTO_APPROVE") or "").strip().lower() in ("on", "1", "true", "yes")
+
+
+CHECKED_KINDS = ("post", "news", "thread", "wiki_article")
+
+
+def auto_approve_checked(store, day, door=None, log=None):
+    """Hands-off: fact-checked posts go to Ready to post / xpost. Wiki items become drafts; publish only if the door allows it.
+    -> plain notes for the daily summary."""
+    log = log or (lambda m: None)
+    notes = []
+    store.number_items(day)
+    helper = Approvals(store, door, day_fn=lambda: day, log=log)
+    for it in list(store.items_for(day, "pending")):
+        if it["kind"] not in CHECKED_KINDS:
+            continue
+        if not it.get("checker"):
+            notes.append("Need you: \"%s\" was not fact-checked." % (it.get("topic") or "")[:60])
+            continue
+        n = it.get("number") or 0
+        try:
+            msg, _is_post = helper._approve(n, it)
+        except Exception as err:
+            notes.append("Need you: could not queue \"%s\" (%s)." % ((it.get("topic") or "")[:50], type(err).__name__))
+            continue
+        if it["kind"] == "wiki_article" and door:
+            payload = (store.item(it["id"]) or {}).get("payload") or it.get("payload") or {}
+            draft_id = ((payload.get("draft") or {}) if isinstance(payload.get("draft"), dict) else {}).get("id")
+            published = None
+            if hasattr(door, "try_publish_draft") and draft_id:
+                try:
+                    published = door.try_publish_draft(draft_id)
+                except Exception as err:
+                    log("wiki publish: %s" % str(err)[:100])
+                    published = None
+            if published:
+                notes.append("Wiki published: %s" % (it.get("topic") or "")[:60])
+            else:
+                notes.append("Wiki draft saved: %s" % (it.get("topic") or "")[:60])
+        log("auto-approve: %s" % (msg or it.get("topic") or "")[:120])
+    return notes
+
+
+def render_daily_summary(store, day, extra_notes=None):
+    """One short 04:30 message: what went to X, wiki changes, events/AMAs, and only what still needs Lizzy."""
+    items = store.items_for(day)
+    approved = [it for it in items if it["status"] in ("approved", "posted") and it["kind"] in CHECKED_KINDS]
+    posted = [it for it in items if it["status"] == "posted"]
+    questions = [it for it in items if it["kind"] == "question" and it["status"] == "pending"]
+    dropped = [it for it in items if it["status"] == "dropped"]
+    lines = [words.greeting(day), "Hands-off summary for today."]
+    if posted:
+        lines.append("Posted to X: %s." % "; ".join((it.get("topic") or "")[:40] for it in posted[:3]))
+    elif approved:
+        lines.append("Queued for X: %s." % "; ".join((it.get("topic") or "")[:40] for it in approved[:3]))
+    else:
+        lines.append("No X posts queued today.")
+    wiki = [it for it in approved if it["kind"] == "wiki_article"]
+    if wiki:
+        lines.append("Wiki: %s." % "; ".join((it.get("topic") or "")[:40] for it in wiki[:3]))
+    try:
+        events = store.events() if hasattr(store, "events") else []
+    except Exception:
+        events = []
+    open_events = [e for e in events if (e.get("status") or "open") == "open"]
+    amas = []
+    try:
+        amas = store.amas("waiting")
+    except Exception:
+        amas = []
+    if open_events or amas:
+        bits = []
+        if open_events:
+            bits.append("%d event%s" % (len(open_events), "" if len(open_events) == 1 else "s"))
+        if amas:
+            bits.append("%d AMA%s waiting for a transcript" % (len(amas), "" if len(amas) == 1 else "s"))
+        lines.append("Found: %s." % ", ".join(bits))
+    need = []
+    for q in questions[:3]:
+        need.append((q.get("text") or q.get("topic") or "")[:80])
+    if dropped:
+        need.append("%d idea%s skipped after checks." % (len(dropped), "" if len(dropped) == 1 else "s"))
+    for n in extra_notes or []:
+        if n.lower().startswith("need you"):
+            need.append(n)
+    if need:
+        lines.append("Need you: " + " ".join(need)[:240])
+    else:
+        lines.append("Nothing needs you today.")
+    return "\n".join(lines)
+
+
 def render_list(store, day, header_extra=""):
     """The daily list: greeting with weekday and date, at most 6 lines before the items, one numbered plain line per item, and the one closing line. No command menu."""
     items = store.number_items(day)
@@ -191,6 +285,8 @@ class Approvals:
         if cmd[0] == "showdropped":
             return self._show_dropped()
         if cmd[0] == "list":
+            if auto_approve_on():
+                return render_daily_summary(self.store, self.list_day())
             return render_list(self.store, self.list_day())
         if cmd[0] == "status":
             day = self.list_day()

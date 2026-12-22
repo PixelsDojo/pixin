@@ -271,6 +271,33 @@ def reminder_text(rows):
     return "\n".join(lines)
 
 
+def save_auto_transcript(store, row, text, log=print, via="youtube-captions"):
+    """Save a fetched caption transcript for a waiting AMA. -> transcript id or 0. Manual upload still uses add_transcript."""
+    text = re.sub(r"\s+", " ", text or "").strip()
+    if not row or row.get("status") != "waiting" or len(text) < 200:
+        return 0
+    tid = store.add_transcript(row["n"], text, parts=1, via=via)
+    log("ama_watch: saved a free caption transcript for AMA %d (%d characters)" % (row["n"], len(text)))
+    return tid
+
+
+def fetch_waiting_transcripts(store, log=print, fetch_fn=None):
+    """For each waiting AMA with a YouTube id, try free captions. Failures stay waiting for a manual paste. -> how many saved."""
+    from . import captions
+    saved = 0
+    for row in store.amas("waiting"):
+        vid = captions.video_id(row.get("vid") or row.get("link") or "")
+        if not vid:
+            continue
+        text, how = captions.fetch(vid, fetch_fn=fetch_fn)
+        if not text:
+            log("ama_watch: no free captions for AMA %d (%s); waiting for a manual transcript" % (row["n"], how or "none"))
+            continue
+        if save_auto_transcript(store, row, text, log=log, via="youtube-captions"):
+            saved += 1
+    return saved
+
+
 def send_reminders(store, bot, day, now=None, force=False):
     """One message listing every waiting AMA that is due and not yet reminded today. -> how many AMAs were in it."""
     now = now or datetime.datetime.utcnow()
