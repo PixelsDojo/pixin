@@ -10,7 +10,9 @@ FEED_URL = os.environ.get("PIXIN_NEWS_FEED_URL", "https://pixelspost.substack.co
 TIMEOUT = 25
 UA = "node"
 NS = {"content": "http://purl.org/rss/1.0/modules/content/", "dc": "http://purl.org/dc/elements/1.1/"}
-EVENT_WORDS = re.compile(r"\b(event|tournament|giveaway|festival|season|launch|live (?:stream|on)|ama|town hall|airdrop|competition|contest|maintenance)\b", re.I)
+EVENT_WORDS = re.compile(r"\b(event|tournament|giveaway|festival|season|launch|live\s+(?:stream|on)|livestream|ama|town hall|airdrop|competition|contest|maintenance)\b", re.I)
+RECAP_WORDS = re.compile(r"\b(was full of|recap|missed the stream|replay)\b", re.I)
+LAND_TOUR = re.compile(r"(tour my .{0,60} land|check out my land)", re.I)
 
 
 def plain(text):
@@ -53,7 +55,12 @@ def pixels_post(url=None, opener=None):
 
 
 def is_event(item):
-    return bool(EVENT_WORDS.search(item.get("title", "")))
+    title = html.unescape(item.get("title") or "")
+    text = html.unescape(item.get("text") or "")
+    blob = "%s %s" % (title, text)
+    if RECAP_WORDS.search(blob) or LAND_TOUR.search(blob):
+        return False
+    return bool(EVENT_WORDS.search(title))
 
 
 def is_ama(item):

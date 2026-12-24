@@ -4,9 +4,10 @@ her on the day at the start time. Standard library only.
 The DATE and the START TIME are read by CODE from the announcement's own text, never by a model. Anything the text does not say clearly is asked of the owner
 (Telegram: event time N HH:MM  /  event time N YYYY-MM-DD HH:MM). All times are SAST (UTC+2). No time = no day-of reminder, only the announcement alert."""
 import datetime
+import html
 import re
 
-from . import calendar
+from . import calendar, sources, telegram
 
 SAST = calendar.SAST
 LATE_MIN = 60                       # a reminder that could not go out on time (a restart) is still sent up to this many minutes late; later it is marked missed
@@ -104,7 +105,7 @@ def when_text(row):
 
 def line(row):
     """One event for the alert / the list: what is known, what is missing, and how to fix it."""
-    head = "Event %d: %s" % (row["n"], row["title"])
+    head = "Event %d: %s" % (row["n"], html.unescape(row["title"] or ""))
     link = (" " + row["link"]) if row.get("link") else ""
     if row.get("status") == "skipped":
         return "%s (skipped)" % head
@@ -126,14 +127,20 @@ def detect(store, feed, today, log=print):
     An announcement whose dates are all in the past is ignored. -> [the new rows]"""
     new = []
     for it in feed:
+        title = html.unescape(it.get("title") or "")
+        text = html.unescape(it.get("text") or "")
+        probe = {"title": title, "text": text}
         if not it.get("is_event") or it.get("is_ama") or store.seen("event", it["key"]):
             continue
         store.mark_seen("event", it["key"])
-        p = parse("%s. %s" % (it.get("title", ""), it.get("text", "")), today)
-        if p["past"]:
-            log("events: '%s' names only past dates, ignored" % it.get("title", "")[:60])
+        if not sources.is_event(probe):
+            log("events: '%s' is a recap or a land tour, ignored" % title[:60])
             continue
-        n = store.add_event(it["key"], (it.get("title") or "")[:140], it.get("link") or "", p["day"], p["hm"], "; ".join(p["read"]))
+        p = parse("%s. %s" % (title, text), today)
+        if p["past"]:
+            log("events: '%s' names only past dates, ignored" % title[:60])
+            continue
+        n = store.add_event(it["key"], title[:140], it.get("link") or "", p["day"], p["hm"], "; ".join(p["read"]))
         if n:
             new.append(store.event(n))
     if new:
@@ -146,7 +153,7 @@ def send_alerts(store, bot, log=print):
     rows = [r for r in store.events("open") if not r["alerted"]]
     if not rows or not bot:
         return 0
-    bot.send("🔔 " + alert_text(rows))
+    bot.send("🔔 " + alert_text(rows), reply_markup=telegram.event_keyboard(rows))
     for r in rows:
         store.set_event(r["n"], alerted=1)
     return len(rows)
@@ -194,6 +201,14 @@ def handle(store, text, today, now):
     t = (text or "").strip()
     if re.match(r"(?i)^events?(\s+list)?\s*$", t):
         return list_text(store, today)
+    skip = re.match(r"(?is)^(?:event\s+skip|skip\s+event|not\s+an?\s+event)\s+#?(\d+)\s*$", t)
+    if skip:
+        n = int(skip.group(1))
+        row = store.event(n)
+        if not row:
+            return "I do not have event number %d. Type event list to see them." % n
+        store.set_event(n, status="skipped")
+        return "Done. I skipped \"%s\" and will not remind you." % html.unescape(row["title"] or "")
     m = re.match(r"(?is)^event\s+(time|date|skip)\s+(\d+)\s*[:\-]?\s*(.*)$", t)
     if not m:
         return None

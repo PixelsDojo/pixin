@@ -12,6 +12,27 @@ NEWS_PAGE = SITE + "/news"            # the site's own Pixels Post feed: news po
 EXAMPLES = [q.strip() for q in (os.environ.get("PIXIN_COMPANION_EXAMPLES") or "what is Honey used for|how do I craft a Fizzwick Table").split("|") if q.strip()]
 FRESH_DAYS = 3
 MIN_FACTS = 300           # characters of real facts needed before an article is written
+FALLBACK_MARKERS = (
+    "used up all the advanced wiki pages",
+    "no events or news for the week-ahead",
+)
+FALLBACK_COOLDOWN_DAYS = 7
+
+
+def repeat_fallback(store, ask, day):
+    """True when this fallback question was already asked in the last FALLBACK_COOLDOWN_DAYS days."""
+    low = (ask or "").lower()
+    marker = next((m for m in FALLBACK_MARKERS if m in low), None)
+    if not marker or not store:
+        return False
+    try:
+        since = (datetime.date.fromisoformat(day) - datetime.timedelta(days=FALLBACK_COOLDOWN_DAYS)).isoformat()
+    except ValueError:
+        return False
+    for row in store.all("SELECT day, text FROM items WHERE kind = 'question' AND day >= ?", (since,)):
+        if marker in (row.get("text") or "").lower():
+            return True
+    return False
 
 
 def parse_date(s):

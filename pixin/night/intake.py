@@ -136,7 +136,7 @@ class Intake:
     def _handle(self, msg):
         text, caption, doc = telegram.normalize_command((msg.get("text") or "").strip()), (msg.get("caption") or "").strip(), msg.get("document")
         low = text.lower()
-        if re.match(r"^events?\b", low):
+        if re.match(r"^(events?\b|skip\s+event\b|not\s+an?\s+event\b)", low):
             now = self.now_aware()
             reply = events.handle(self.store, text, now.date(), now)
             if reply is not None:

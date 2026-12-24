@@ -8,6 +8,7 @@ xflux changes them; a Railway variable with an old wrong path would override the
 Any id kept anywhere is kept as a STRING: tweet and user ids are bigger than a float can hold.
 The response parser does not assume one schema: it collects every object that looks like a tweet.
 """
+import html
 import json
 import os
 import re
@@ -113,7 +114,7 @@ def extract_tweets(obj, out=None, users=None):
             except (TypeError, ValueError):
                 likes = 0
             url = obj.get("url") if isinstance(obj.get("url"), str) and obj.get("url").startswith("http") else ""
-            out.append({"id": tid, "text": _first(f, TEXT_KEYS, str).strip(),
+            out.append({"id": tid, "text": html.unescape(_first(f, TEXT_KEYS, str)).strip(),
                         "created_at": str(f.get("created_at") or f.get("createdAt") or f.get("date") or ""), "likes": likes,
                         "url": re.sub(r"https?://(?:www\.)?x\.com/", "https://twitter.com/", url) or (("https://twitter.com/%s/status/%s" % (handle, tid)) if handle else "")})
         else:

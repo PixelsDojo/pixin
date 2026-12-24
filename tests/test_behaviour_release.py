@@ -135,7 +135,7 @@ class TelegramUx(unittest.TestCase):
 
     def test_buttons_and_the_command_menu(self):
         rows = telegram.item_keyboard([{"number": 2}, {"number": 4}])["inline_keyboard"]
-        self.assertEqual([b["callback_data"] for b in rows[0]], ["y:2", "n:2", "e:2"])
+        self.assertEqual([b["callback_data"] for b in rows[0]], ["s:2", "y:2", "n:2"])
         seen = {}
 
         def opener(req, timeout=30):

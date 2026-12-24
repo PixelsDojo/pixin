@@ -719,7 +719,10 @@ class ApprovalTests(Env):
         q = self.store.add_item(self.day, "wiki_article_1", "question", "—", idea["text"], "For the article I have too few facts.", idea_id=idea["id"])
         approvals.render_list(self.store, self.day)
         n = self.store.item(q)["number"]
-        self.assertIn("is a question, not a post", self.a.handle("yes %d" % n))
+        asked = self.a.handle("yes %d" % n)
+        self.assertNotIn("is a question, not a post", asked)
+        self.assertIn("question", asked.lower())
+        self.assertEqual(self.store.item(q)["status"], "pending")
         self.assertIn("noted", self.a.handle("note %d: Guilds let players team up" % n))
         row = self.store.one("SELECT notes, needs FROM ideas WHERE id = ?", (idea["id"],))
         self.assertIn("Guilds let players team up", row["notes"])
