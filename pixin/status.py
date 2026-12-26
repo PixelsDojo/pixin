@@ -532,9 +532,16 @@ def run_checks(ctx):
     try:
         xp = (info.get("values") or {}).get("X_POSTING", "").strip().lower() if info else ""
         if info and xp in ("on", "1", "true", "yes"):
-            miss = [v for v in ("X_API_KEY", "X_API_SECRET", "X_ACCESS_TOKEN", "X_ACCESS_TOKEN_SECRET") if v not in names]
+            oauth2 = "X_CLIENT_ID" in names and "X_REFRESH_TOKEN" in names
+            oauth1 = all(v in names for v in ("X_API_KEY", "X_API_SECRET", "X_ACCESS_TOKEN", "X_ACCESS_TOKEN_SECRET"))
+            if oauth2 or oauth1:
+                miss = []
+            elif any(v in names for v in ("X_CLIENT_ID", "X_CLIENT_SECRET", "X_REFRESH_TOKEN")) or not any(v in names for v in ("X_API_KEY", "X_API_SECRET", "X_ACCESS_TOKEN_SECRET")):
+                miss = [v for v in ("X_CLIENT_ID", "X_REFRESH_TOKEN") if v not in names]
+            else:
+                miss = [v for v in ("X_API_KEY", "X_API_SECRET", "X_ACCESS_TOKEN", "X_ACCESS_TOKEN_SECRET") if v not in names]
             if miss:
-                out.append(check("warn", "Posting to X", "it is switched on but these X keys are missing: %s" % ", ".join(miss), "Add them in Railway on the pixin service"))
+                out.append(check("warn", "Posting to X", "it is switched on but these X posting variables are missing: %s" % ", ".join(miss), "Add them in Railway on the pixin service"))
             else:
                 out.append(check("info", "Posting to X", "it is on: I post your approved X posts in the daytime (at most 3 a day)"))
     except Exception:

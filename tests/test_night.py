@@ -1075,11 +1075,12 @@ class JobsAndWiringTests(Env):
         from night import xpost
         self.assertFalse(xpost.enabled({}))
         self.assertFalse(xpost.enabled({"X_POSTING": "off"}))
-        self.assertEqual(xpost.tick(None, print, print, env={"X_POSTING": "on"}), "")            # on, but the four keys are missing: nothing happens (the store is not even touched)
+        self.assertEqual(xpost.tick(None, print, print, env={"X_POSTING": "on"}), "")            # on, but the X posting variables are missing: nothing happens (the store is not even touched)
         with open(os.path.join(ROOT, "pixin", "night", "xpost.py"), encoding="utf-8") as fh:
             src = fh.read()
-        self.assertEqual(src.count("api.x.com"), 1)
+        self.assertEqual(src.count("api.x.com"), 2)                                            # tweets + OAuth 2.0 token refresh
         self.assertIn("/2/tweets", src)
+        self.assertIn("/2/oauth2/token", src)
 
     def test_the_kill_switch(self):
         os.environ["PIXIN_NIGHT"] = "off"

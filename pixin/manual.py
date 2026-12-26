@@ -29,7 +29,7 @@ RELEASES = [
     (19, "You can change how Pixin writes, the weekday posts, the night times, the auto-post limits and the Telegram help text, from the chat or from the pixin-behaviour folder in the WebUI. He shows the change first and saves only when you say so. A bad edit is ignored and the built-in text is used. Telegram has a command menu, slash commands and Yes / No / Edit buttons. Gemini is no longer used. If X reading is rate-limited, that night's creator reads stop and continue tomorrow."),
     (18, "Pixin can read X again. Since 23 Nov every X read failed because he asked xflux the wrong way (a number instead of the account name, and a wrong search address). Now he reads by name, which also costs one read per creator instead of two. To test it, type run xflux in Telegram (3 reads)."),
     (17, "New in Telegram: redo 3 gives you a new post on a NEW topic in place of number 3. New in the chat: ask for an X post and Pixin drafts it and puts it on your approval list (he never posts it himself). Pixin no longer starts his sentences with a catchphrase like Hop, and an old memory that told him to is removed."),
-    (16, "Pixin can post your approved X posts himself, in the daytime, at most 3 a day (off until you set X_POSTING to on and add the four X keys). Only themed posts (promos, wiki article shares, AMA threads, round-ups) now carry a pixelsdojo.xyz link, in the last tweet; daily tips and news have none, to save X costs."),
+    (16, "Pixin can post your approved X posts himself, in the daytime, at most 3 a day (off until you set X_POSTING to on and add the X posting variables). Only themed posts (promos, wiki article shares, AMA threads, round-ups) now carry a pixelsdojo.xyz link, in the last tweet; daily tips and news have none, to save X costs."),
     (15, "Pixin can save every post you approve to Google Drive as a text file (06 Posts, one folder per platform). It is off until you set 4 variables; the manual has a 10-step guide with no computer tools. He only adds files under your one root folder and never deletes anything."),
     (14, "Pixin now suggests small fixes to existing wiki pages: up to 3 a night (missing summaries first, then short pages). Each one is a plain line in Telegram and waits on the site, under Suggested edits, with the text before and after: nothing changes until you press Approve. The chat now moves on to the next AI helper at once when one stops answering, and a helper that hangs is skipped for 30 minutes."),
     (13, "Fixes: a wiki draft always gets a summary the wiki accepts (and if the wiki still says no, the item stays on your list: type the same yes again). Prices like $0.12 are no longer split in the facts. Helpers that are out are never used for writing or checking. To clear Ready to post, type posted all (or posted N) on Telegram."),
@@ -71,13 +71,18 @@ VAR_WORDS = {
     "PIXIN_NIGHT_DAILY_CALLS": "how many AI requests the night work may use per helper per day", "XFLUX_DAILY_CAP": "the most X reads per day",
     "GDRIVE_CLIENT_ID": "Google Drive: the app's ID (optional)", "GDRIVE_CLIENT_SECRET": "Google Drive: the app's secret (optional)", "GDRIVE_REFRESH_TOKEN": "Google Drive: the permission you gave Pixin (optional)",
     "GDRIVE_ROOT_FOLDER_ID": "Google Drive: the folder Pixin may save into (optional)",
-    "X_POSTING": "on = Pixin posts your approved X posts himself (default off)", "X_API_KEY": "X posting: your X app's API key", "X_API_SECRET": "X posting: your X app's API key secret",
-    "X_ACCESS_TOKEN": "X posting: your access token (the app needs Read and Write)", "X_ACCESS_TOKEN_SECRET": "X posting: your access token secret",
+    "X_POSTING": "on = Pixin posts your approved X posts himself (default off)",
+    "X_CLIENT_ID": "X posting (new apps): the Client ID from your X app", "X_CLIENT_SECRET": "X posting (new apps): the Client Secret, only if X showed you one",
+    "X_REFRESH_TOKEN": "X posting (new apps): the refresh token; Pixin renews the login himself after this",
+    "X_ACCESS_TOKEN": "X posting: the access token (optional for new apps; required for older apps that also have an access token secret)",
+    "X_API_KEY": "X posting (older apps): the API key", "X_API_SECRET": "X posting (older apps): the API key secret",
+    "X_ACCESS_TOKEN_SECRET": "X posting (older apps): the access token secret",
     "PIXIN_LLM_SKIP_MINUTES": "how long a slow AI helper is skipped", "PIXIN_LLM_LONG_TIMEOUT": "how long a long job waits for an AI helper",
 }
 
 XPOST_TEXT = """## Posting to X by himself (optional, off by default)
-Set X_POSTING to on in Railway (and the four X keys) and Pixin posts the posts you approved, so you do not have to copy them. Set it to off, or remove it, to stop at once.
+Set X_POSTING to on in Railway and add the X posting variables, and Pixin posts the posts you approved, so you do not have to copy them. Set X_POSTING to off, or remove it, to stop at once.
+New X apps use OAuth 2.0. In Railway add: X_CLIENT_ID (required), X_REFRESH_TOKEN (required), X_CLIENT_SECRET (only if X showed you a Client Secret), and X_ACCESS_TOKEN (optional: if it is missing or expired, Pixin renews it himself). Older apps that still have the four keys (X_API_KEY, X_API_SECRET, X_ACCESS_TOKEN, X_ACCESS_TOKEN_SECRET) keep working if the new variables are not set.
 He posts only in the daytime (9 in the morning to 7 in the evening South African time), at most 3 a day and at least 2 hours apart, oldest approved first. A thread goes out as replies to its first tweet.
 After each post he tells you "Posted: <topic>" and the post leaves Ready to post. Wiki article share posts are NOT posted by him: you post those yourself after you publish the article.
 If X refuses (no credit, a limit, an error) he tries once more after 10 minutes, then tells you in plain words and the post stays in Ready to post for you.
