@@ -1177,7 +1177,7 @@ class Engine:
             self.store.put("suggest_lines_" + day, json.dumps(lines))
 
     def xpost_throttled(self, every=60):
-        """Auto-posting to X (only when X_POSTING is on and the four keys are set; see xpost.py). Never raises."""
+        """Auto-posting to X (only when X_POSTING is on and the X posting variables are set; see xpost.py). Never raises."""
         now = time.time()
         if now - getattr(self, "_xpost_at", 0) < every:
             return
