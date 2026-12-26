@@ -158,12 +158,13 @@ class Bot:
             chat = str((msg.get("chat") or {}).get("id", ""))
             if chat != self.chat_id:
                 self.ignored += 1
-                out.append({"update_id": u["update_id"], "chat": None, "text": "", "caption": "", "document": None, "photos": []})
+                out.append({"update_id": u["update_id"], "chat": None, "text": "", "caption": "", "document": None, "photos": [], "reply_to": ""})
                 continue
             doc = msg.get("document")
             photo = msg.get("photo") or []
+            replied = msg.get("reply_to_message") or {}
             out.append({"update_id": u["update_id"], "chat": chat, "text": normalize_command(msg.get("text") or ""), "caption": msg.get("caption") or "",
-                        "callback_id": None, "callback_data": "",
+                        "callback_id": None, "callback_data": "", "reply_to": replied.get("text") or replied.get("caption") or "",
                         "document": {"file_id": doc["file_id"], "name": doc.get("file_name") or "", "size": int(doc.get("file_size") or 0), "mime": doc.get("mime_type") or ""} if doc else None,
                         "photos": [{"file_id": max(photo, key=lambda x: x.get("file_size") or 0)["file_id"], "size": int(max(photo, key=lambda x: x.get("file_size") or 0).get("file_size") or 0)}] if photo else []})
         return out
@@ -223,32 +224,51 @@ def normalize_command(text):
 
 
 def item_keyboard(items):
-    """Yes / No / Edit for each numbered list item. callback_data stays short (Telegram's limit is 64 bytes)."""
+    """Show / Approve / Skip for a post, Answer / Skip for a question. callback_data stays short (Telegram's limit is 64 bytes)."""
     rows = []
     for it in items or []:
         n = it.get("number")
         if not n:
             continue
-        rows.append([{"text": "Yes %d" % n, "callback_data": "y:%d" % n},
-                     {"text": "No %d" % n, "callback_data": "n:%d" % n},
-                     {"text": "Edit %d" % n, "callback_data": "e:%d" % n}])
+        if it.get("kind") == "question":
+            rows.append([{"text": "Answer %d" % n, "callback_data": "a:%d" % n},
+                         {"text": "Skip %d" % n, "callback_data": "n:%d" % n}])
+        else:
+            rows.append([{"text": "Show %d" % n, "callback_data": "s:%d" % n},
+                         {"text": "Approve %d" % n, "callback_data": "y:%d" % n},
+                         {"text": "Skip %d" % n, "callback_data": "n:%d" % n}])
         if len(rows) >= 30:
             break
     return {"inline_keyboard": rows} if rows else None
 
 
-COMMAND = re.compile(r"^\s*(yes|y|no|n|edit|show|note|basic|redo|giveaway|winner|runner-?ups?|voice|posted|list|status|help|run)\b\s*(.*)$", re.I | re.S)
+def event_keyboard(rows):
+    """Skip button for each new event alert. Event numbers are not list numbers."""
+    keys = []
+    for r in rows or []:
+        n = r.get("n")
+        if n:
+            keys.append([{"text": "Skip %d" % n, "callback_data": "k:%d" % n}])
+        if len(keys) >= 30:
+            break
+    return {"inline_keyboard": keys} if keys else None
+
+
+COMMAND = re.compile(r"^\s*(yes|y|ok|okay|approve|no|n|skip|edit|show|note|basic|redo|giveaway|winner|runner-?ups?|voice|posted|list|status|help|run)\b\s*(.*)$", re.I | re.S)
 
 
 def parse_reply(text):
     """'yes 1 3' -> ('yes', [1, 3]); 'no 2' -> ('no', [2]); 'edit 2: shorter' -> ('edit', [2], 'shorter'); 'yes all'; 'show 2'; 'note 4: text'; 'giveaway 2026-12-12';
-    'list'; 'status'; 'help'. A leading /command or /command@botname is accepted. Anything else -> ('unknown',)."""
+    'list'; 'status'; 'help'. Natural variants: approve 1, skip 1, ok 1, show #2, yes 1: <answer>. A leading /command or /command@botname is accepted.
+    Anything else -> ('unknown',)."""
     text = normalize_command(text)
     m = COMMAND.match(text or "")
     if not m:
         return ("unknown",)
     cmd, rest = m.group(1).lower(), m.group(2).strip()
-    cmd = {"y": "yes", "n": "no"}.get(cmd, cmd)
+    cmd = {"y": "yes", "ok": "yes", "okay": "yes", "approve": "yes", "n": "no", "skip": "no"}.get(cmd, cmd)
+    if cmd == "no" and re.match(r"(?i)^event\b", rest):
+        return ("unknown",)
     if cmd == "run":
         return ("run", rest.strip().lower())
     if cmd == "help":
@@ -303,5 +323,11 @@ def parse_reply(text):
         return (cmd, [int(m2.group(1))], m2.group(2).strip()) if m2 else ("unknown",)
     if re.match(r"^all\b", rest, re.I):
         return (cmd, "all")
-    nums = [int(n) for n in re.findall(r"\d+", rest)]
-    return (cmd, nums) if nums else ("unknown",)
+    nums = [int(n) for n in re.findall(r"\d+", rest.replace("#", " "))]
+    if not nums:
+        return ("unknown",)
+    if cmd == "yes":
+        leftover = re.sub(r"[#\d\s,]+", " ", rest).strip(" :-")
+        if leftover:
+            return (cmd, nums, leftover)
+    return (cmd, nums)

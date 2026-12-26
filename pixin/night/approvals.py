@@ -177,13 +177,14 @@ class Approvals:
             out.append(self.store._decode(it) if it and "flags" in it and isinstance(it["flags"], str) else it)
         return out
 
-    def handle(self, text):
+    def handle(self, text, reply_to=""):
         """-> reply text (one string, possibly long: the bot splits it)."""
         cmd = telegram.parse_reply(text)
         if cmd[0] == "help":
             return help_text(cmd[1] if len(cmd) > 1 else "")
         if cmd[0] == "unknown":
-            return "Sorry, I did not get that. Type help to see what you can say."
+            answered = self._natural_answer(text, reply_to)
+            return answered if answered is not None else "Sorry, I did not get that. Type help to see what you can say."
         if cmd[0] == "run":
             return self.on_run(cmd[1]) if self.on_run else "I cannot start jobs right now."
         if cmd[0] == "redo":
@@ -221,7 +222,8 @@ class Approvals:
         if cmd[0] == "posted":
             return self.posted(cmd[1])
         if cmd[0] in ("yes", "no", "show"):
-            return self._each(cmd[0], cmd[1])
+            extra = cmd[2] if cmd[0] == "yes" and len(cmd) > 2 else ""
+            return self._each(cmd[0], cmd[1], extra)
         if cmd[0] == "basic":
             return self._basic(cmd[1])
         if cmd[0] == "basicterm":
@@ -233,7 +235,55 @@ class Approvals:
             return self._note(cmd[1][0], cmd[2])
         return HELP
 
-    def _each(self, action, numbers):
+    def _pending_questions(self):
+        return [it for it in self.store.items_for(self.list_day(), "pending") if it["kind"] == "question" and it.get("number")]
+
+    def _question_from_reply(self, reply_to):
+        m = re.match(r"^\s*(\d+)\.\s+Question\b", reply_to or "", re.I)
+        if not m:
+            m = re.search(r"(?i)(?:question|answer)\s+(?:for\s+)?(?:number\s+)?(\d+)", reply_to or "")
+        if not m:
+            return None
+        it = self.store.by_number(self.list_day(), int(m.group(1)))
+        return it if it and it["kind"] == "question" and it["status"] == "pending" else None
+
+    def _ask_for_answer(self, n):
+        self.store.put("pending_answer", str(n))
+        it = self.store.by_number(self.list_day(), n)
+        preview = words.preview(it["text"], 160) if it else ""
+        return "Number %d is a question. Send your answer as a normal message.%s" % (n, ("\n" + preview) if preview else "")
+
+    def _natural_answer(self, text, reply_to=""):
+        """Plain text, or a reply to a question, is the answer when a question is waiting. Commands stay commands."""
+        raw = (text or "").strip()
+        if not raw:
+            return None
+        if raw.lower() in ("yes", "y", "ok", "okay", "approve"):
+            pending = self.store.get("pending_answer")
+            qs = self._pending_questions()
+            n = int(pending) if pending and str(pending).isdigit() else (qs[0]["number"] if qs else None)
+            return self._ask_for_answer(n) if n else None
+        target = None
+        pending = self.store.get("pending_answer")
+        if pending and str(pending).isdigit():
+            it = self.store.by_number(self.list_day(), int(pending))
+            if it and it["kind"] == "question" and it["status"] == "pending":
+                target = it
+        if target is None:
+            target = self._question_from_reply(reply_to)
+        if target is None:
+            qs = self._pending_questions()
+            first = next((it for it in self.store.items_for(self.list_day(), "pending") if it.get("number")), None)
+            if first and first["kind"] == "question":
+                target = first
+            elif len(qs) == 1 and not any(it["kind"] != "question" for it in self.store.items_for(self.list_day(), "pending")):
+                target = qs[0]
+        if target is None:
+            return None
+        self.store.put("pending_answer", "")
+        return self._note(target["number"], raw)
+
+    def _each(self, action, numbers, extra=""):
         replies = []
         items = self._pick(numbers)
         if not items:
@@ -250,6 +300,11 @@ class Approvals:
             elif action == "no":
                 self.store.set_status(it["id"], "rejected")
                 replies.append("Done. Number %d is rejected and I will not use it." % n)
+            elif it["kind"] == "question":
+                if extra:
+                    replies.append(self._note(n, extra))
+                else:
+                    replies.append(self._ask_for_answer(n))
             else:
                 msg, is_post = self._approve(n, it)
                 if is_post:                                               # a post: it goes to the 'Ready to post' file, one short line covers all of them
@@ -270,7 +325,7 @@ class Approvals:
 
     def _approve(self, n, it):
         if it["kind"] == "question":
-            return "Number %d is a question, not a post. Answer it like this: note %d: <your answer>" % (n, n), False
+            return self._ask_for_answer(n), False
         extra = ""
         if it["slot"] in ("community_x", "community_fb"):                      # the thread / Facebook post link to the site page: it is updated FIRST, or nothing is approved
             extra = self._publish_community(it)
@@ -410,4 +465,5 @@ class Approvals:
             self.store.exec("UPDATE ideas SET notes = ?, needs = NULL WHERE id = ?", ((((old or {}).get("notes") or "") + " " + text).strip(), it["idea_id"]))
         self.store.set_status(it["id"], "answered")
         self.store.put("note_" + self.list_day() + "_" + str(n), text)
+        self.store.put("pending_answer", "")
         return "Thanks, I noted that for number %d and will use it tonight."  % n

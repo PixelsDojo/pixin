@@ -885,6 +885,9 @@ class Engine:
             try:
                 spec = self.facts.for_slot(slot)
                 if not spec["ok"]:
+                    if facts_mod.repeat_fallback(self.store, spec["ask"], day):
+                        log("slot %s: the same fallback question was asked in the last 7 days, not asking again" % slot)
+                        continue
                     self.store.add_item(day, slot, "question", "—", spec["topic"], spec["ask"], idea_id=spec.get("idea_id"))
                     continue
                 if slot.startswith("wiki_article"):
@@ -1288,14 +1291,21 @@ class Engine:
                     log("could not send: %s" % err)
 
     def button(self, data):
-        """An inline Yes / No / Edit button. Edit asks for the instruction; it does not rewrite by itself."""
-        m = re.fullmatch(r"([yne]):(\d{1,4})", str(data or ""))
+        """An inline Show / Approve / Skip / Answer button. Old Yes / No / Edit buttons still work."""
+        m = re.fullmatch(r"([ynesak]):(\d{1,4})", str(data or ""))
         if not m:
             return "I did not understand that button. Type help to see the commands."
-        n = int(m.group(2))
-        if m.group(1) == "e":
+        kind, n = m.group(1), int(m.group(2))
+        if kind == "e":
             return "What should I change in number %d? Reply like this: edit %d: shorter" % (n, n)
-        return self.approvals.handle("yes %d" % n if m.group(1) == "y" else "no %d" % n)
+        if kind == "s":
+            return self.approvals.handle("show %d" % n)
+        if kind == "a":
+            return self.approvals.handle("yes %d" % n)
+        if kind == "k":
+            now = calendar.now_sast(clock())
+            return events_mod.handle(self.store, "event skip %d" % n, now.date(), now) or "I could not skip that event."
+        return self.approvals.handle("yes %d" % n if kind == "y" else "no %d" % n)
 
     def poll_once(self, timeout=25):
         """One round of Telegram: read the owner's replies, answer them."""
@@ -1325,7 +1335,7 @@ class Engine:
             if reply is None:
                 if not msg["text"]:
                     continue
-                reply = self.approvals.handle(msg["text"])
+                reply = self.approvals.handle(msg["text"], reply_to=msg.get("reply_to") or "")
             self.bot.send(reply)
             handled += 1
         return handled
