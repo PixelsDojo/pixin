@@ -116,6 +116,7 @@ def extract_tweets(obj, out=None, users=None):
             url = obj.get("url") if isinstance(obj.get("url"), str) and obj.get("url").startswith("http") else ""
             out.append({"id": tid, "text": html.unescape(_first(f, TEXT_KEYS, str)).strip(),
                         "created_at": str(f.get("created_at") or f.get("createdAt") or f.get("date") or ""), "likes": likes,
+                        "handle": (handle or "").lstrip("@"),
                         "url": re.sub(r"https?://(?:www\.)?x\.com/", "https://twitter.com/", url) or (("https://twitter.com/%s/status/%s" % (handle, tid)) if handle else "")})
         else:
             for v in obj.values():

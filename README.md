@@ -3,7 +3,7 @@
 Pixin is Pixels Dojo's own AI wiki assistant. He runs on Hermes Agent + Hermes WebUI as one Railway service
 with one volume (`/opt/data`) and his own keys. He is separate from the Lizzyland bots.
 
-**Status: Phase 2.** Hermes + WebUI run and Pixin answers. He has twelve tools: the three built-in ones (`memory`,
+**Status: Phase 3.** Hermes + WebUI run and Pixin answers. He has twelve tools: the three built-in ones (`memory`,
 `session_search`, `clarify`; `todo` was dropped to save tokens on every call) five wiki tools (below), `draft_x_post` (the chat's one writing tool, see "Usability release"), one READ-ONLY self-knowledge tool, `pixin_status` (see "Self-knowledge" at the end), and `behaviour_read` / `behaviour_write` (only the behaviour files, see "Behaviour files"). Today's date is not a tool: the `pixin-clock` plugin adds it to every message. No web, files, terminal, code, browser, cron,
 skills or messaging. Phase 2 adds the wiki door on the site (`PixelsDojo/pixelsdojo`, `routes/pixin-door.js`), his
 tools, his voice and rules (`pixin/SOUL.md`) and his first job.
@@ -306,6 +306,11 @@ Every message is plain language (greeting with weekday and date, short sentences
 
 ### List numbers, doubts, drafts, AMA checks (23 Nov, release 11)
 One number per item for the whole day (`store.number_items`: given once, never shifted or reused; the old renumbering left stale numbers on decided items so `show 1` could open an older tweet). Items with a doubt get their own plain line (`words.plain_flags`; notes are not doubts). `pixin_status` section `draft` + `item` reads a waiting draft in full, read-only. The AMA thread and article are checked against the notes AND the whole transcript (`ama_content.checker_facts`; the checker model gets excerpts around the draft's numbers and names). `run wiki` (`ama_wiki`) makes a missing wiki recap draft. See docs/p3-spec.md.
+
+### Phase 3: multi-creator event wikis and @mention replies
+When two or more listed creators post about the same Pixels event or update, Pixin cross-checks the facts, flags single-source claims, and drafts one English wiki page. The draft ends with a **Credits & Creator Codes** section: every contributing `@handle`, the post URL when known, and the creator code when `GET /api/pixin/creator-codes` lists it (`PIXELSDOJO_SITE_URL`, default `https://www.pixelsdojo.xyz`). If that route is missing or unreachable, credits still list the players and the wiki draft still goes through the usual Telegram yes and 1-tap publish. Single-source wiki drafts are unchanged.
+
+When someone tags `@pixelsdojo`, Pixin drafts at most one reply per tagged post (kept in the tracker so a restart never double-replies). He never replies to himself, and he skips spam and bot loops. The reply uses the mention's language, stays under 280 characters, and follows `SOUL.md`. By default the draft waits on Telegram with Read / Yes / No / Edit. Set `PIXIN_MENTION_AUTO_REPLY=on` only if you want him to send the reply himself (X posting must also be on).
 
 ### Models by role and the real-size test (23 Nov, release 12)
 Chat, writer, checker and reader = NVIDIA's strongest first, then the best others that pass. Gemini is not in any of those lists. No Llama in chat (new chats; an old chat keeps its model: "If chat is slow or doesn't answer: start a new chat"). The checker is still a different provider from the writer. `probe_models` sends one REAL-SIZE request (system prompt + nine tools, `real_test.py`) to the best models of each provider; a model that does not answer it in `PIXIN_CHAT_STALE_SECONDS` (45) is a last resort. Per-role lists (writer, checker, reader) are in `models.json` and used by `llm.role_chain`; the roles and each provider's free `allowance` estimate are in `providers.json`. `run models` shows it. The hang part (time limit and one attempt in Hermes' config, a 30-minute demotion of a model that does not answer, the `pixin-chain` plugin) shipped in release 14.

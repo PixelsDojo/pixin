@@ -224,7 +224,7 @@ def normalize_command(text):
     return (m.group(1).lower() + ((" " + rest) if rest else "")).strip()
 
 
-DRAFT_KINDS = ("post", "news", "thread", "wiki_article", "giveaway", "voice_guide", "alert")
+DRAFT_KINDS = ("post", "news", "thread", "wiki_article", "giveaway", "voice_guide", "alert", "mention_reply")
 PREVIEW_CUT = 60
 
 

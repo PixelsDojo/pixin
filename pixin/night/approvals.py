@@ -7,7 +7,7 @@ import os
 import re
 import threading
 
-from . import calendar, community_roundup, giveaways, lessons, ready, rules, site_publish, telegram, words, writer
+from . import calendar, community_roundup, giveaways, lessons, mentions, ready, rules, site_publish, telegram, words, writer
 
 KIND = words.KIND_WORDS
 
@@ -309,6 +309,8 @@ class Approvals:
                 replies.append("Number %d is %s." % (n, words.STATUS_WORDS.get(it["status"], it["status"])))
             elif action == "no":
                 self.store.set_status(it["id"], "rejected")
+                if it.get("kind") == "mention_reply":
+                    mentions.reject_reply(self.store, it)
                 replies.append("Done. Number %d is rejected and I will not use it." % n)
             elif it["kind"] == "question":
                 if extra:
@@ -345,6 +347,12 @@ class Approvals:
             extra = self._create_wiki_draft(it)
             if extra.startswith("The wiki"):
                 return "Number %d is NOT approved yet. %s" % (n, extra), False
+        if it["kind"] == "mention_reply":
+            extra = mentions.approve_reply(self.store, it, log=self.log)
+            self.store.set_status(it["id"], "approved")
+            self.store.add_ledger(self.list_day(), it["platform"], it["link"], it["topic"], item_id=it["id"])
+            posted = extra.startswith("Replied on X") or extra.startswith("Already replied")
+            return "Done. Number %d is approved. %s" % (n, extra), (not posted)
         if it["kind"] == "voice_guide":
             os.makedirs(os.path.dirname(writer.VOICE_FILE), exist_ok=True)
             with open(writer.VOICE_FILE, "w", encoding="utf-8") as fh:
@@ -471,7 +479,10 @@ class Approvals:
         if it["kind"] in ("question", "voice_guide", "alert"):
             return "I cannot rewrite number %d. %s" % (n, "Answer it like this: note %d: <your answer>" % n if it["kind"] == "question" else "Type no %d and tell me what to change." % n)
         try:
-            out = writer.edit(it["text"], instruction, self.facts_for(it) if self.facts_for else "", basic_terms=self.store.too_basic_terms())
+            if it["kind"] == "mention_reply":
+                out = mentions.edit_reply(it, instruction)
+            else:
+                out = writer.edit(it["text"], instruction, self.facts_for(it) if self.facts_for else "", basic_terms=self.store.too_basic_terms())
         except Exception as err:
             self.log("edit %d failed: %s" % (n, str(err)[:100]))
             return "I could not rewrite number %d just now. Nothing changed. Type the same edit again in a minute." % n

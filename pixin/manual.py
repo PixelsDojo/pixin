@@ -24,8 +24,9 @@ SHORT_FIX = "fix-short.txt"
 SOUL_SRC = os.environ.get("PIXIN_SOUL_SRC") or os.path.join(HERE, "SOUL.md")
 
 # the number of the release this manual is written for: raised in every release, with one plain line in RELEASES (a test keeps the two in step)
-RELEASE = 21
+RELEASE = 22
 RELEASES = [
+    (22, "When two or more creators post about the same Pixels event, Pixin drafts one English wiki page, flags single-source claims, and credits every contributor with their creator code when the site lists it. If someone tags @pixelsdojo, he drafts one reply in their language, under 280 characters, and asks you on Telegram unless you turn auto-reply on."),
     (21, "A Pixels Post issue that covers several topics is split into one X draft and one wiki draft per topic. Type catchup to draft recent issues that were seen before posting was on, without repeating anything already posted. Drafts have Read / Yes / No / Edit buttons; questions do not. Pixin can credit creators in their own language. After you edit a draft he remembers a short style lesson, never the post itself."),
     (20, "When you tag Pixin on X from your personal account, he can repost that post: at once if Auto-publish is on, or with Repost now / Skip buttons. He also nominates a creator post of the week for Dojo Picks, in any language, with an English summary and Feature / Skip buttons."),
     (19, "You can change how Pixin writes, the weekday posts, the night times, the auto-post limits and the Telegram help text, from the chat or from the pixin-behaviour folder in the WebUI. He shows the change first and saves only when you say so. A bad edit is ignored and the built-in text is used. Telegram has a command menu, slash commands and Yes / No / Edit buttons. Gemini is no longer used. If X reading is rate-limited, that night's creator reads stop and continue tomorrow."),
@@ -81,6 +82,8 @@ VAR_WORDS = {
     "X_API_KEY": "X posting (older apps): the API key", "X_API_SECRET": "X posting (older apps): the API key secret",
     "X_ACCESS_TOKEN_SECRET": "X posting (older apps): the access token secret",
     "PIXIN_LLM_SKIP_MINUTES": "how long a slow AI helper is skipped", "PIXIN_LLM_LONG_TIMEOUT": "how long a long job waits for an AI helper",
+    "PIXELSDOJO_SITE_URL": "the public website address used to read creator codes (default https://www.pixelsdojo.xyz)",
+    "PIXIN_MENTION_AUTO_REPLY": "on = Pixin may reply on X to a tag without waiting for your yes (default off: he asks you on Telegram first)",
 }
 
 XPOST_TEXT = """## Posting to X by himself (optional, off by default)

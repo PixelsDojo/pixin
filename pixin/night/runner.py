@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 
-from . import ama as ama_mod, ama_content, approvals, article_content, article_share, catchup as catchup_mod, docx as docx_mod, creator_feed, creators as creators_mod, calendar, community_roundup, dojo_picks, events as events_mod, logfile, giveaways as giveaways_mod, intake as intake_mod, news_topics, owner_repost, runjobs, facts as facts_mod, llm, ready, rules, site_publish, sources, store as store_mod, telegram, voice, words, writer, xflux as xflux_mod
+from . import ama as ama_mod, ama_content, approvals, article_content, article_share, catchup as catchup_mod, docx as docx_mod, creator_feed, creators as creators_mod, calendar, community_roundup, dojo_picks, event_wiki, events as events_mod, logfile, giveaways as giveaways_mod, intake as intake_mod, mentions, news_topics, owner_repost, runjobs, facts as facts_mod, llm, ready, rules, site_publish, sources, store as store_mod, telegram, voice, words, writer, xflux as xflux_mod
 from .calendar import SAST
 import status as status_mod
 
@@ -857,11 +857,19 @@ class Engine:
                 dojo_picks.nominate(self.store, self.door, self.bot, day, log)
             except Exception as err:
                 log("dojo picks: %s %s" % (type(err).__name__, str(err)[:120]))
+            try:
+                event_wiki.draft_from_store(self.store, day, log=log)
+            except Exception as err:
+                log("event wiki: %s %s" % (type(err).__name__, str(err)[:120]))
         if official_ok:
             try:
                 owner_repost.scan(self.store, self.xf, self.door, self.bot, log, now=clock())
             except Exception as err:
                 log("owner scan: %s %s" % (type(err).__name__, str(err)[:120]))
+            try:
+                mentions.scan(self.store, self.xf, bot=self.bot, day=day, log=log)
+            except Exception as err:
+                log("mentions: %s %s" % (type(err).__name__, str(err)[:120]))
 
     def step_x_research_retry(self, day):
         if self.store.get("x_retry:" + day) == "yes":
@@ -1013,6 +1021,10 @@ class Engine:
                         dojo_picks.nominate(self.store, self.door, self.bot, day, log)
                     except Exception as err:
                         log("dojo picks: %s %s" % (type(err).__name__, str(err)[:120]))
+                    try:
+                        event_wiki.draft_from_store(self.store, day, log=log)
+                    except Exception as err:
+                        log("event wiki: %s %s" % (type(err).__name__, str(err)[:120]))
                 if slot.startswith("wiki_article"):
                     article, res, problems = self.build_article(spec)
                     ck = writer.ai_check(json.dumps(article)[:2500], spec["facts"], res["provider"], audience=spec.get("audience", "advanced"))
@@ -1396,6 +1408,7 @@ class Engine:
         self.events_tick()
         self.xpost_throttled()
         self.owner_scan_throttled()
+        self.mention_scan_throttled()
         self.chat_requests_throttled()
         self.sync_inbox_throttled()
         self.process_articles_throttled()
@@ -1428,6 +1441,28 @@ class Engine:
             owner_repost.scan(self.store, self.xf, self.door, self.bot, log, now=clock())
         except Exception as err:
             log("owner scan: %s %s" % (type(err).__name__, str(err)[:120]))
+
+    def mention_scan_throttled(self, every=20 * 60):
+        """Daytime look at @pixelsdojo mentions so a reply draft is not left until the next night. One xflux search, at most every 20 minutes."""
+        now = time.time()
+        if now - getattr(self, "_mention_scan_at", 0) < every:
+            return
+        last = self.store.get("mention_scan_at")
+        if last:
+            try:
+                if now - float(last) < every:
+                    self._mention_scan_at = now
+                    return
+            except ValueError:
+                pass
+        self._mention_scan_at = now
+        if not (self.xf and self.xf.key) or self.xf.remaining() <= creator_feed.RESERVE:
+            return
+        self.store.put("mention_scan_at", str(now))
+        try:
+            mentions.scan(self.store, self.xf, bot=self.bot, day=calendar.day_str(calendar.now_sast(clock())), log=log)
+        except Exception as err:
+            log("mentions: %s %s" % (type(err).__name__, str(err)[:120]))
 
     def button(self, data):
         """An inline Show / Approve / Skip / Answer / Publish / Repost / Dojo Picks button. Old Yes / No / Edit buttons still work."""
