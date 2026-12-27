@@ -7,7 +7,7 @@ For when there is no shell (the WebUI terminal is off by design). Set the variab
   voice_check_all    the voice check on the primary and every fallback model
   coverage           the wiki coverage map: reads the wiki through the door, saves ONE draft ("Pixin: wiki coverage map")
   transcript_test    can this server fetch a YouTube transcript? tries three ways on the AMA video and prints what each saw
-  night_now / news / catchup / ama_wiki / xflux_test / tracker / queue / voice_guide / telegram_test / ready_check / ama_check / events_check / giveaway_check / community_test / community_roundup_check / archive_backlog   the night engine's one-off jobs (see pixin/night_job.py)
+  night_now / news / catchup / ama_wiki / ama_fetch / xflux_test / tracker / queue / voice_guide / telegram_test / ready_check / ama_check / events_check / giveaway_check / community_test / community_roundup_check / archive_backlog   the night engine's one-off jobs (see pixin/night_job.py)
   archive_backlog:YYYY-MM-DD   archive pending drafts and approved/queued posts from before that South African day (backup first; never runs unless this variable is set)
   chain              which models Pixin answers with and WHY every other provider is out (no calls at all)
   probe              test again, now, the providers that are not in the chain (backoff timers ignored; daily budgets apply)
@@ -37,7 +37,7 @@ MARKER = os.path.join(DATA_DIR, "run-once.json")
 PY = os.environ.get("PIXIN_PYTHON", "/opt/hermes/.venv/bin/python")
 PREFIX = "[pixin-run-once] "
 JOB_TIMEOUT = 20 * 60
-JOB_TIMEOUTS = {"ama_content": 60 * 60, "night_now": 45 * 60}            # an AMA recap is 10 to 20 model calls on free models: 20 minutes stopped it before it finished (nothing was sent)
+JOB_TIMEOUTS = {"ama_content": 60 * 60, "ama_fetch": 60 * 60, "night_now": 45 * 60}            # an AMA recap is 10 to 20 model calls on free models: 20 minutes stopped it before it finished (nothing was sent)
 
 JOBS = {
     "voice_check": [[os.path.join(HERE, "voice_check.py")]],
@@ -58,6 +58,7 @@ JOBS = {
     "ready_check": [[os.path.join(HERE, "night_job.py"), "ready_check"]],
     "ama_check": [[os.path.join(HERE, "night_job.py"), "ama_check"]],
     "ama_content": [[os.path.join(HERE, "night_job.py"), "ama_content"]],
+    "ama_fetch": [[os.path.join(HERE, "night_job.py"), "ama_fetch"]],
     "creators_check": [[os.path.join(HERE, "night_job.py"), "creators_check"]],
     "events_check": [[os.path.join(HERE, "night_job.py"), "events_check"]],
     "giveaway_check": [[os.path.join(HERE, "night_job.py"), "giveaway_check"]],

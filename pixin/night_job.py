@@ -136,6 +136,15 @@ def job_voice_guide(eng, day):
     return 0
 
 
+def job_ama_fetch(eng, day):
+    """Detect the latest Pixels YouTube AMA, fetch its transcript through Gemini, save it, and write the recap."""
+    result = eng.fetch_ama(day, draft=True)
+    out(result.get("message") or "ama fetch finished")
+    if result.get("ok"):
+        eng.send_list(day)
+    return 0 if result.get("ok") else 1
+
+
 def job_ama_content(eng, day):
     """Make the X thread + wiki recap draft from the transcripts that have arrived (the night does this at 02:30 SAST; this does it now) and send the list."""
     eng.prepare(day)
@@ -388,7 +397,7 @@ def job_ready_check(eng, day):
     return 0
 
 
-JOBS = {"ama_wiki": job_ama_wiki, "catchup": job_catchup, "news": job_news, "community_roundup_check": job_community_roundup_check, "community_test": job_community_test, "giveaway_check": job_giveaway_check, "events_check": job_events_check, "creators_check": job_creators_check, "ama_content": job_ama_content, "ama_check": job_ama_check, "ready_check": job_ready_check, "night_now": job_night_now, "xflux_test": job_xflux_test, "tracker": job_tracker, "queue": job_queue, "voice_guide": job_voice_guide, "telegram_test": job_telegram_test, "archive_backlog": job_archive_backlog}
+JOBS = {"ama_wiki": job_ama_wiki, "catchup": job_catchup, "news": job_news, "community_roundup_check": job_community_roundup_check, "community_test": job_community_test, "giveaway_check": job_giveaway_check, "events_check": job_events_check, "creators_check": job_creators_check, "ama_content": job_ama_content, "ama_fetch": job_ama_fetch, "ama_check": job_ama_check, "ready_check": job_ready_check, "night_now": job_night_now, "xflux_test": job_xflux_test, "tracker": job_tracker, "queue": job_queue, "voice_guide": job_voice_guide, "telegram_test": job_telegram_test, "archive_backlog": job_archive_backlog}
 
 
 def main(argv=None):

@@ -21,6 +21,8 @@ BASE = os.environ.get("PIXIN_GEMINI_BASE", "https://generativelanguage.googleapi
 # probe CONFIRMED on Pixin's own key (models.json on the volume), flash before flash-lite; with no probe result, the flash models Google lists for the key.
 MODELS = [m.strip() for m in (os.environ.get("PIXIN_TRANSCRIBE_MODEL") or "").split(",") if m.strip()]
 TRY_FIRST = (os.environ.get("PIXIN_TRANSCRIBE_TRY_FIRST") or "gemini-3.8-flash").strip()
+# Used only when Google's model list cannot be read. Current Flash names first; older IDs stay last so a key that still has them can fall through.
+FALLBACK_FLASH = [m.strip() for m in (os.environ.get("PIXIN_TRANSCRIBE_FALLBACK") or "gemini-3.8-flash,gemini-3.6-flash,gemini-3.5-flash-lite,gemini-2.5-flash").split(",") if m.strip()]
 NOT_VIDEO_RE = re.compile(r"tts|image|live|embed|audio|imagen|veo|robotics|computer-use|aqa|learnlm", re.I)
 CHUNK_S = int(os.environ.get("PIXIN_TRANSCRIBE_CHUNK_SECONDS", "900"))
 MAX_CHUNKS = int(os.environ.get("PIXIN_TRANSCRIBE_MAX_CHUNKS", "12"))
@@ -127,16 +129,37 @@ def listed(key, base=None):
     return sorted({n for n in names if "flash" in n and not NOT_VIDEO_RE.search(n)}, key=_rank)
 
 
+def is_flash(name):
+    n = (name or "").lower()
+    return "flash" in n and not NOT_VIDEO_RE.search(n)
+
+
 def candidate_models(key, base=None, log=print):
     if MODELS:
+        log("Gemini models to try, in order: %s (PIXIN_TRANSCRIBE_MODEL)" % ", ".join(MODELS))
         return list(MODELS)
-    out = [TRY_FIRST] if TRY_FIRST else []
+    listed_names = listed(key, base)
     found = probe_confirmed()
     src = "the probe's confirmed Gemini models"
     if not found:
-        found, src = listed(key, base), "the flash models Google lists for this key"
-    out += [m for m in found if m not in out]
-    log("Gemini models to try, in order: %s (%s%s)" % (", ".join(out) or "none", "newest flash first, then " if TRY_FIRST else "", src))
+        found, src = listed_names, "the flash models Google lists for this key"
+    if not found:
+        found, src = list(FALLBACK_FLASH), "the built-in flash fallback list (Google's model list could not be read)"
+    out = []
+    if TRY_FIRST and is_flash(TRY_FIRST):
+        if listed_names and TRY_FIRST not in listed_names:
+            log("newest flash %s is not listed for this key; using the models Google lists" % TRY_FIRST)
+        else:
+            out.append(TRY_FIRST)
+    for m in found:
+        if is_flash(m) and m not in out:
+            if listed_names and m not in listed_names:
+                continue
+            out.append(m)
+    if not out:
+        out = [m for m in FALLBACK_FLASH if is_flash(m)]
+        src = "the built-in flash fallback list"
+    log("Gemini models to try, in order: %s (%s%s)" % (", ".join(out) or "none", "newest flash first, then " if TRY_FIRST and out and out[0] == TRY_FIRST else "", src))
     return out
 
 
@@ -222,9 +245,8 @@ def last_stamp(text):
 
 # ---- the whole thing ----
 def transcribe(video, key=None, base=None, chunk_s=None, start_s=0, max_chunks=None, log=print, sleep=time.sleep, ledger=None):
-    """Gemini is not used. This returns before any network call, even when a key is passed in. The key variable is left set on the service."""
-    raise TranscribeError("disabled", "Gemini is not used. The key stays set and is never called.")
-    url = video_url(video)  # unreachable: kept so the old body is not the path that runs
+    """-> {"text", "pieces", "tokens", "seconds", "model", "ended"}. Pieces of chunk_s seconds, until the video ends, max_chunks, or the daily allowance."""
+    url = video_url(video)
     key = key or api_key()
     if not url:
         raise TranscribeError("parse", "that is not a YouTube address or id")

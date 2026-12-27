@@ -22,7 +22,7 @@ class NoDrift(unittest.TestCase):
         cmds = manual.commands_text()
         full = manual.manual_full()
         for root in ("yes", "no", "edit", "redo", "show", "read", "catchup", "note", "basic", "giveaway", "winner", "runnerup", "voice", "posted", "list", "status", "help", "ama list", "ama date", "ama done", "ama skip",
-                     "ama redo", "event list", "event time", "event skip", "share", "article redo", "handle", "transcript"):
+                     "ama redo", "ama fetch", "event list", "event time", "event skip", "share", "article redo", "handle", "transcript"):
             self.assertRegex(cmds, r"(?m)(^|\s)%s\b" % re.escape(root), root)
             self.assertIn(root, full)
         for word in re.findall(r"\(([a-z|]+)\)", telegram.COMMAND.pattern):                               # (yes|y|no|n|...) the parsed command words

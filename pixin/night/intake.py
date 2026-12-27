@@ -31,13 +31,14 @@ def clean_transcript(text):
 
 
 class Intake:
-    def __init__(self, store, bot=None, log=None, now_fn=None, on_transcript=None, on_article=None, day_fn=None, on_change=None, on_share=None, on_ama_date=None):
+    def __init__(self, store, bot=None, log=None, now_fn=None, on_transcript=None, on_article=None, day_fn=None, on_change=None, on_share=None, on_ama_date=None, on_ama_fetch=None):
         self.store, self.bot = store, bot
         self.day_fn = day_fn or (lambda: time.strftime("%Y-%m-%d", time.gmtime(self.now())))
         self.log = log or (lambda m: None)
         self.now = now_fn or time.time
         self.on_transcript = on_transcript          # called with (ama row, transcript id) when a transcript is complete (P3a-2b makes the thread + wiki draft)
         self.on_ama_date = on_ama_date              # ama date N YYYY-MM-DD: the real air date; the engine applies it and redoes what was made with the old one
+        self.on_ama_fetch = on_ama_fetch            # ama fetch: detect the latest YouTube AMA and transcribe it now
         self.on_share = on_share                    # share N: the X thread + Facebook post for article N, made right away
         self.on_change = on_change or (lambda: None)         # the AMA list changed: the WebUI file 'AMA waiting.md' is rewritten
         self.on_article = on_article                # P3a-2c
@@ -61,7 +62,7 @@ class Intake:
     def list_text(self):
         rows = self.store.amas()
         if not rows:
-            return "I have not seen any AMA yet. I check the Pixels YouTube channel every night."
+            return "I have not seen any AMA yet. I check the Pixels YouTube channel once a week, the morning after the AMA."
         return "Your AMAs:\n" + "\n".join("%d. %s (%s)%s" % (r["n"], r["title"], {"waiting": "waiting for the transcript", "got": "transcript received", "done": "done", "skipped": "skipped"}.get(r["status"], r["status"]), (" " + r["link"]) if r["link"] else "") for r in rows)
 
     def ama_date_command(self, rest):
@@ -143,6 +144,8 @@ class Intake:
                 return reply
         if re.match(r"^ama\s+list\b", low):
             return self.list_text()
+        if re.match(r"^ama\s+fetch\b", low):
+            return self.on_ama_fetch() if self.on_ama_fetch else "I cannot fetch an AMA transcript right now."
         m = re.match(r"^ama\s+date\b\s*(.*)$", text, re.I | re.S)
         if m:
             return self.ama_date_command(m.group(1).strip())
