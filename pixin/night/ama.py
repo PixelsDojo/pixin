@@ -1,7 +1,7 @@
-"""AMAs and live streams: once a week, detect the current week's AMA and try to fetch its transcript.
-If that fetch fails, remind the owner once. Manual `ama fetch` still works on any day.
+"""AMAs and live streams: once a week, after the Thursday recording is published, detect this week's AMA and try to fetch its transcript.
+If that fetch fails, remind the owner once. Manual `ama fetch` still works on any day and targets the latest video on the channel.
 Sources, in order: the Pixels YouTube channel feed (@pixels_xyz), then (if YouTube cannot be read from this server) the @pixels_online posts through xflux
-(one search a day, inside its cap). Standard library only."""
+(one search a day, inside its cap). Distinct YouTube video IDs are distinct AMAs, even when every week uses the same title. Standard library only."""
 import datetime
 import os
 import re
@@ -16,7 +16,8 @@ FEED_URL = os.environ.get("PIXIN_YT_FEED_URL") or "https://www.youtube.com/feeds
 LOOKBACK_DAYS = int(os.environ.get("PIXIN_AMA_LOOKBACK_DAYS", "10") or 10)           # older streams are not chased
 REMIND_AFTER_H = int(os.environ.get("PIXIN_AMA_REMIND_AFTER_HOURS", "24") or 24)
 SINCE = os.environ.get("PIXIN_AMA_SINCE", "2026-11-16")                              # only streams from this SAST date onward count
-REMIND_AT = (9, 0)                                                                    # SAST: one reminder if the weekly fetch failed
+WATCH_AT = (11, 10)                                                                   # SAST: late Thursday morning, after the usual 07:00-08:45 publication
+REMIND_AT = (13, 0)                                                                   # SAST: one reminder if the weekly fetch failed
 WEEKDAY_NAMES = {"mon": 0, "monday": 0, "tue": 1, "tuesday": 1, "wed": 2, "wednesday": 2, "thu": 3, "thursday": 3,
                  "fri": 4, "friday": 4, "sat": 5, "saturday": 5, "sun": 6, "sunday": 6}
 AMA_RE = re.compile(r"\b(ama|ask me anything|town hall|live ?stream|livestream|live|community call|dev ?stream|stream)\b", re.I)
@@ -37,7 +38,7 @@ def ama_weekday():
 
 
 def watch_weekday():
-    """The morning after the AMA: Thursday 01:10 SAST by default, so a Wednesday 18:00 stream has ended and the recording is likely up."""
+    """The day after the AMA: Thursday by default. The check itself waits until WATCH_AT, after the recording is published."""
     return (ama_weekday() + 1) % 7
 
 
@@ -249,7 +250,7 @@ def parse_youtube_feed(xml_text):
 
 
 def youtube_feed(url=None, opener=None):
-    return parse_youtube_feed(sources.fetch(url or FEED_URL, opener))
+    return parse_youtube_feed(sources.fetch(url or os.environ.get("PIXIN_YT_FEED_URL") or FEED_URL, opener))
 
 
 def x_candidates(xf, query=None):
@@ -259,9 +260,15 @@ def x_candidates(xf, query=None):
             for t in tweets if not t["text"].startswith("RT @")]
 
 
-def detect(store, feed_fn=None, xf=None, now=None, log=print, air_fn=None):
-    """Adds new AMAs to the tracker. -> list of the new rows' titles. Only streams from the last LOOKBACK_DAYS days that look like an AMA/live stream and are not
-    already covered in the ledger."""
+def in_ama_week(when, day):
+    """True when this UTC instant falls on a SAST day in the weekly cycle that starts on the AMA weekday."""
+    start = datetime.date.fromisoformat(week_start(day))
+    aired = (when + datetime.timedelta(hours=2)).date()
+    return start <= aired < start + datetime.timedelta(days=7)
+
+
+def read_candidates(store, feed_fn=None, xf=None, now=None, log=print):
+    """The channel videos (or the X fallback posts). -> (cands, source)."""
     now = now or datetime.datetime.utcnow()
     cands, source = [], "youtube"
     try:
@@ -276,13 +283,51 @@ def detect(store, feed_fn=None, xf=None, now=None, log=print, air_fn=None):
                 log("ama_watch: used the @pixels_online posts through xflux instead (%d posts)" % len(cands))
             except Exception as err2:
                 log("ama_watch: the xflux fallback failed too: %s" % str(err2)[:120])
-    new = []
+    return cands, source
+
+
+def matching_amas(cands, now, lookback_days=LOOKBACK_DAYS, week_day=None):
+    """AMA/live candidates that are in range, oldest filters first. lookback_days None means no lookback."""
+    out = []
     for c in cands:
         when = utc(c.get("published"))
-        if not c.get("vid") or not looks_like_ama(c.get("title")) or not when or now - when > datetime.timedelta(days=LOOKBACK_DAYS) or when > now or when < since_utc():
+        if not c.get("vid") or not looks_like_ama(c.get("title")) or not when or when > now or when < since_utc():
             continue
-        if store.covered(c["title"]):
+        if lookback_days is not None and now - when > datetime.timedelta(days=lookback_days):
             continue
+        if week_day and not in_ama_week(when, week_day):
+            continue
+        out.append(c)
+    return out
+
+
+def pick_latest(cands, now, lookback_days=None, week_day=None):
+    """The most recently published matching AMA, or None."""
+    rows = matching_amas(cands, now, lookback_days=lookback_days, week_day=week_day)
+    if not rows:
+        return None
+    return sorted(rows, key=lambda c: (utc(c.get("published")) or datetime.datetime.min, c.get("vid") or ""))[-1]
+
+
+def describe_candidate(c):
+    """'VIDEO_ID | URL | date' for logs."""
+    vid = (c or {}).get("vid") or ""
+    link = (c or {}).get("link") or (("https://www.youtube.com/watch?v=" + vid) if vid else "")
+    return "%s | %s | %s" % (vid or "(no id)", link or "(no link)", sast((c or {}).get("published")))
+
+
+def detect(store, feed_fn=None, xf=None, now=None, log=print, air_fn=None, lookback_days=LOOKBACK_DAYS, week_day=None, latest_only=False):
+    """Adds new AMAs to the tracker. -> list of the new rows' titles. Identity is the YouTube video ID, not the title.
+    lookback_days None turns the lookback off. week_day keeps only this weekly cycle. latest_only adds at most the newest match."""
+    now = now or datetime.datetime.utcnow()
+    cands, source = read_candidates(store, feed_fn=feed_fn, xf=xf, now=now, log=log)
+    chosen = matching_amas(cands, now, lookback_days=lookback_days, week_day=week_day)
+    if latest_only:
+        latest = pick_latest(chosen, now, lookback_days=None)
+        chosen = [latest] if latest else []
+    new = []
+    for c in chosen:
+        when = utc(c.get("published"))
         published, dsource = when, ("feed" if source == "youtube" else "x")
         if source == "youtube":                                                                      # the feed's date can be the day the stream was SCHEDULED: ask the stream's own page
             real = air_fn(c["vid"]) if air_fn else real_air_time(c["vid"], log=log)
@@ -293,6 +338,24 @@ def detect(store, feed_fn=None, xf=None, now=None, log=print, air_fn=None):
         if store.add_ama(c["vid"], c["title"], c.get("link"), published.strftime("%Y-%m-%d %H:%M:%S"), source, date_source=dsource):
             new.append(c["title"])
     return new
+
+
+def ama_by_vid(store, vid):
+    for r in store.amas():
+        if r.get("vid") == vid:
+            return r
+    return None
+
+
+def recap_done(store, row):
+    """True when this AMA already has its recap list item, or its transcript was already used."""
+    if not row:
+        return False
+    if store.one("SELECT id FROM items WHERE slot = ?", ("ama_recap_%d" % row["n"],)):
+        return True
+    tid = row.get("transcript_id")
+    tr = store.transcript(tid) if tid else None
+    return bool(tr and tr.get("used"))
 
 
 def due(row, now):
@@ -406,12 +469,13 @@ def transcribe_row(store, intake, row, log=print, transcribe_fn=None, day=None, 
 def current_week_latest(store, day):
     """The latest YouTube AMA from this weekly cycle (AMA weekday through the next one), or None. Older waiting AMAs are left alone."""
     start = week_start(day)
+    end = (datetime.date.fromisoformat(start) + datetime.timedelta(days=7)).isoformat()
     rows = []
     for r in store.amas():
         if not youtube_url(r):
             continue
         aired = sast_day(r)
-        if aired and aired >= start:
+        if aired and start <= aired < end:
             rows.append(r)
     if not rows:
         return None
@@ -443,21 +507,36 @@ def latest_ama(store):
 
 
 def fetch_latest(store, intake, day, feed_fn=None, xf=None, now=None, log=print, transcribe_fn=None, air_fn=None):
-    """On-demand: detect the latest Pixels YouTube AMA, transcribe it if it is waiting, save through the intake path.
-    -> {"ok", "row", "saved", "message"}."""
+    """On-demand: take the most recent AMA on the channel (no 10-day lookback), transcribe it if needed, save through the intake path.
+    -> {"ok", "row", "saved", "message", "useful"}."""
+    now = now or datetime.datetime.utcnow()
     purge_old(store, log)
-    new = detect(store, feed_fn=feed_fn, xf=xf, now=now, log=log, air_fn=air_fn)
+    cands, source = read_candidates(store, feed_fn=feed_fn, xf=xf, now=now, log=log)
+    picked = pick_latest(cands, now, lookback_days=None)
+    if not picked:
+        return {"ok": False, "row": None, "saved": False, "useful": False,
+                "message": "I could not find a Pixels YouTube AMA to fetch. Type ama list, or paste the transcript."}
+    log("ama_fetch: latest channel AMA %s" % describe_candidate(picked))
+    new = detect(store, feed_fn=lambda: cands, xf=None, now=now, log=log, air_fn=air_fn, lookback_days=None, latest_only=True)
     if new:
         log("ama_fetch: %d new AMA/live stream(s): %s" % (len(new), "; ".join(new)[:140]))
-    row = latest_ama(store)
+    row = ama_by_vid(store, picked["vid"])
     if not row:
-        return {"ok": False, "row": None, "saved": False, "message": "I could not find a Pixels YouTube AMA to fetch. Type ama list, or paste the transcript."}
+        return {"ok": False, "row": None, "saved": False, "useful": False,
+                "message": "I found the latest AMA (%s) but could not store it. Try ama fetch again later." % describe_candidate(picked)}
+    log("ama_fetch: targeting AMA %d %s | %s | %s" % (row["n"], row["vid"], youtube_url(row) or row.get("link") or "", when_text(row)))
     if row["status"] == "got" and row.get("transcript_id"):
-        return {"ok": True, "row": row, "saved": False, "message": "AMA %d (\"%s\") already has its transcript. I will write the recap from it." % (row["n"], row["title"])}
+        if recap_done(store, row):
+            return {"ok": False, "row": row, "saved": False, "useful": False,
+                    "message": "AMA %d (\"%s\", %s) already has its transcript and its recap. Nothing new was made." % (row["n"], row["title"], when_text(row, False))}
+        return {"ok": True, "row": row, "saved": False, "useful": True,
+                "message": "AMA %d (\"%s\", %s) already has its transcript. I will write the recap from it." % (row["n"], row["title"], when_text(row, False))}
     if row["status"] in ("done", "skipped"):
-        return {"ok": False, "row": row, "saved": False, "message": "The latest AMA %d (\"%s\") is marked %s, so I did not fetch a transcript." % (row["n"], row["title"], row["status"])}
+        return {"ok": False, "row": row, "saved": False, "useful": False,
+                "message": "The latest AMA %d (\"%s\") is marked %s, so I did not fetch a transcript." % (row["n"], row["title"], row["status"])}
     ok, detail = transcribe_row(store, intake, row, log=log, transcribe_fn=transcribe_fn, day=day, once_a_night=False)
     row = store.ama(row["n"])
     if ok:
-        return {"ok": True, "row": row, "saved": True, "message": detail}
-    return {"ok": False, "row": row, "saved": False, "message": "I could not fetch the transcript for AMA %d (\"%s\"). %s Please paste it, or try ama fetch again later." % (row["n"], row["title"], detail)}
+        return {"ok": True, "row": row, "saved": True, "useful": True, "message": detail}
+    return {"ok": False, "row": row, "saved": False, "useful": False,
+            "message": "I could not fetch the transcript for AMA %d (\"%s\"). %s Please paste it, or try ama fetch again later." % (row["n"], row["title"], detail)}

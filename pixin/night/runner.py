@@ -111,7 +111,7 @@ class Engine:
                                     on_ama_fetch=self.ama_fetch_command, day_fn=lambda: calendar.day_str(calendar.now_sast(clock())))
 
     def on_transcript(self, row, transcript_id):
-        log("ama_content: the transcript of \"%s\" is saved; the X thread and the wiki draft are made at 02:30 SAST for the 04:30 list" % row["title"][:60])
+        log("ama_content: the transcript of \"%s\" is saved; the weekly check writes the recap the same cycle, otherwise at 02:30 SAST" % row["title"][:60])
 
     def on_article(self, *a, **k):
         return None
@@ -798,21 +798,46 @@ class Engine:
             log("could not write the AMA waiting file: %s" % err)
 
     def step_ama_watch(self, day):
+        """Night slot: the real weekly check waits until late morning, after the recording is published."""
+        log("ama_watch: skipped until %02d:%02d SAST, after the weekly recording is published" % ama_mod.WATCH_AT)
+        self.write_ama_file()
+
+    def weekly_ama_cycle(self, day, feed_fn=None, transcribe_fn=None, now=None):
+        """Once a week, after WATCH_AT: detect this week's AMA only, fetch its transcript, write the recap, send the list."""
         if not ama_mod.should_run_weekly_watch(self.store, day):
-            log("ama_watch: skipped (weekly AMA check is the morning after the %s AMA)" % calendar.DAYS[ama_mod.ama_weekday()])
+            log("ama_watch: skipped (weekly AMA check is the day after the %s AMA, from %02d:%02d SAST)" % (
+                calendar.DAYS[ama_mod.ama_weekday()], ama_mod.WATCH_AT[0], ama_mod.WATCH_AT[1]))
             self.write_ama_file()
-            return
+            return False
         ama_mod.purge_old(self.store, log)
-        new = ama_mod.detect(self.store, xf=self.xf, now=clock().astimezone(datetime.timezone.utc).replace(tzinfo=None), log=log)
+        now_utc = now or clock().astimezone(datetime.timezone.utc).replace(tzinfo=None)
+        new = ama_mod.detect(self.store, feed_fn=feed_fn, xf=self.xf, now=now_utc, log=log, lookback_days=None, week_day=day, latest_only=True)
         log("ama_watch: %d new AMA/live stream(s)%s; waiting for a transcript: %d" % (len(new), (" (" + "; ".join(new)[:140] + ")") if new else "", len(self.store.amas("waiting"))))
+        saved = 0
         try:
-            saved = ama_mod.auto_transcribe(self.store, self.intake, day, log=log)
+            saved = ama_mod.auto_transcribe(self.store, self.intake, day, log=log, transcribe_fn=transcribe_fn)
             if saved:
                 log("ama_watch: %d AMA transcript(s) fetched automatically" % saved)
         except Exception as err:
             log("ama_watch: automatic transcript failed: %s %s" % (type(err).__name__, str(err)[:120]))
+        row = ama_mod.current_week_latest(self.store, day)
+        if row:
+            log("ama_watch: this week's AMA %d %s | %s | %s" % (row["n"], row.get("vid") or "", ama_mod.youtube_url(row) or row.get("link") or "", ama_mod.when_text(row)))
+        else:
+            log("ama_watch: no AMA from this week is on the channel yet")
+        made_recap = False
+        if row and row.get("transcript_id") and not ama_mod.recap_done(self.store, row):
+            try:
+                before = self.store.one("SELECT id FROM items WHERE slot = ?", ("ama_recap_%d" % row["n"],))
+                self.step_ama_content(day)
+                made_recap = bool(self.store.one("SELECT id FROM items WHERE slot = ?", ("ama_recap_%d" % row["n"],))) and not before
+            except Exception as err:
+                log("ama_watch: the recap could not be made now (%s: %s); the transcript is saved" % (type(err).__name__, str(err)[:120]))
         ama_mod.mark_weekly_watch(self.store, day)
         self.write_ama_file()
+        if made_recap or saved:
+            self.send_list(day)
+        return True
 
     def ama_fetch_command(self):
         """Telegram 'ama fetch': start the same job as run ama_fetch, without blocking the Telegram poll."""
@@ -824,11 +849,18 @@ class Engine:
         result = ama_mod.fetch_latest(self.store, self.intake, day, feed_fn=feed_fn, xf=self.xf, now=now or clock().astimezone(datetime.timezone.utc).replace(tzinfo=None),
                                       log=log, transcribe_fn=transcribe_fn)
         self.write_ama_file()
-        if draft and result.get("ok") and result.get("row") and result["row"].get("transcript_id"):
+        row = result.get("row") or {}
+        if draft and result.get("ok") and row.get("transcript_id") and not ama_mod.recap_done(self.store, self.store.ama(row["n"])):
             try:
                 self.step_ama_content(day)
             except Exception as err:
                 log("ama_fetch: the recap could not be made now (%s: %s); the transcript is saved" % (type(err).__name__, str(err)[:120]))
+            row = self.store.ama(row["n"])
+            result["row"] = row
+            if not ama_mod.recap_done(self.store, row) and not result.get("saved"):
+                result["ok"] = False
+                result["useful"] = False
+                result["message"] = (result.get("message") or "") + " The recap was not made."
         if self.bot and result.get("message"):
             try:
                 self.bot.send(result["message"])
@@ -1441,6 +1473,14 @@ class Engine:
             self.run_steps(day, False, now)                    # anything missed (a restart): catch up first
             list_at = active_list_at()
             self.send_list(day, late=hm > (list_at[0], list_at[1] + 10))
+        if not self.jobs.busy() and hm >= ama_mod.WATCH_AT and not self.store.step_done(day, "ama_week"):
+            try:
+                if ama_mod.should_run_weekly_watch(self.store, day):
+                    self.weekly_ama_cycle(day)
+                self.store.step(day, "ama_week", "done")
+            except Exception as err:
+                log("ama_week failed: %s %s" % (type(err).__name__, str(err)[:120]))
+                self.store.step(day, "ama_week", "failed", "%s %s" % (type(err).__name__, str(err)))
         if hm >= ama_mod.REMIND_AT and not self.store.step_done(day, "ama_remind"):
             try:
                 self.ama_reminders(day)

@@ -24,8 +24,9 @@ SHORT_FIX = "fix-short.txt"
 SOUL_SRC = os.environ.get("PIXIN_SOUL_SRC") or os.path.join(HERE, "SOUL.md")
 
 # the number of the release this manual is written for: raised in every release, with one plain line in RELEASES (a test keeps the two in step)
-RELEASE = 23
+RELEASE = 24
 RELEASES = [
+    (24, "Once a week, Thursday 11:10 SAST after the AMA recording is published, Pixin looks for this week's AMA by its YouTube video ID (the title is the same every week) and tries to fetch the transcript. The recap and your approval list follow in that same cycle. If the fetch fails he asks you once at 13:00 to paste it. Type ama fetch or run ama_fetch any day to do the latest AMA on the channel now."),
     (23, "Once a week, the morning after the Wednesday AMA, Pixin looks for that AMA and tries to fetch its transcript himself. If that fails he asks you once to paste it. Type ama fetch or run ama_fetch any day to do the latest AMA now."),
     (22, "When two or more creators post about the same Pixels event, Pixin drafts one English wiki page, flags single-source claims, and credits every contributor with their creator code when the site lists it. If someone tags @pixelsdojo, he drafts one reply in their language, under 280 characters, and asks you on Telegram unless you turn auto-reply on."),
     (21, "A Pixels Post issue that covers several topics is split into one X draft and one wiki draft per topic. Type catchup to draft recent issues that were seen before posting was on, without repeating anything already posted. Drafts have Read / Yes / No / Edit buttons; questions do not. Pixin can credit creators in their own language. After you edit a draft he remembers a short style lesson, never the post itself."),
@@ -48,7 +49,7 @@ RELEASES = [
 
 STEP_WORDS = {
     "news": "reads the Pixels Post and news for ideas",
-    "ama_watch": "once a week, looks for this week's AMA and tries to fetch its transcript",
+    "ama_watch": "notes that this week's AMA check waits until 11:10 SAST, after the recording is published",
     "x_research": "reads X (Pixels Dojo and @pixels_online posts, read only) for events and news",
     "voice_guide": "learns how you write, until your writing style is saved",
     "slots": "writes the two posts of the day (the daily post and the themed one) and has a second AI helper check them",
@@ -163,7 +164,8 @@ def schedule_text():
     for name, h, m in steps:
         out.append("  %02d:%02d  Pixin %s" % (h, m, STEP_WORDS.get(name, name)))
     out.append("  %02d:%02d  your list arrives in Telegram" % (lh, lm))
-    out.append("  09:00  one reminder if this week's AMA transcript is still missing")
+    out.append("  11:10  Thursday (or the day after the AMA): this week's AMA check, transcript, recap, then your list")
+    out.append("  13:00  one reminder if this week's AMA transcript is still missing")
     return "\n".join(out)
 
 
@@ -269,7 +271,7 @@ Pixin checks himself and says what is wrong and the one thing to do. Do that thi
 
 ## Step 2: the usual problems
 - No list arrived at 04:30: type list. If nothing comes, type status, then run night. If Pixin does not answer at all, redeploy the pixin service in Railway.
-- The AMA recap is missing: type ama fetch to get the latest YouTube transcript now, or paste it yourself (type ama list: it should say "transcript received"). Then type run ama. (If Telegram is not working: in Railway set PIXIN_RUN_ONCE=ama_content:2, a new number each time, and watch the deploy log, filter pixin-run-once.)
+- The AMA recap is missing: type ama fetch to get the latest YouTube transcript now, or paste it yourself (type ama list: it should say "transcript received"). Then type run ama. (If Telegram is not working: in Railway set PIXIN_RUN_ONCE=ama_content:2, a new number each time, and watch the deploy log, filter pixin-run-once. To fetch the latest channel AMA again after ama_fetch has already run, use PIXIN_RUN_ONCE=ama_fetch:2.)
 - The AMA recap has its X thread but no wiki draft: type run wiki. (The wiki draft is saved only when you approve the item, so the drafts list stays empty until then.)
 - A post was skipped: type show dropped to see why. Nothing is lost; you do not have to do anything.
 - Wiki draft was not saved: check that PIXIN_WIKI_TOKEN is exactly the same on the site and on the pixin service, and that the site is up. Then type the same yes again.
