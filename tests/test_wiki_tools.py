@@ -526,7 +526,7 @@ class RunOnceTests(DoorCase):
         return run_once.main({"PIXIN_RUN_ONCE": value} if value is not None else {}, runner or self.runner, self.marker)
 
     def test_the_job_list_has_chain_and_probe_and_they_make_no_wiki_or_model_calls_of_their_own(self):
-        self.assertEqual(sorted(run_once.JOBS), ["ama_check", "ama_content", "ama_fetch", "ama_wiki", "catchup", "chain", "community_roundup_check", "community_test", "coverage", "creators_check", "events_check", "giveaway_check", "news", "night_now", "probe", "queue", "ready_check", "telegram_test", "tracker", "transcript_test", "voice_check", "voice_check_all", "voice_guide", "xflux_test"])
+        self.assertEqual(sorted(run_once.JOBS), ["ama_check", "ama_content", "ama_fetch", "ama_wiki", "archive_backlog", "catchup", "chain", "community_roundup_check", "community_test", "coverage", "creators_check", "events_check", "giveaway_check", "news", "night_now", "probe", "queue", "ready_check", "telegram_test", "tracker", "transcript_test", "voice_check", "voice_check_all", "voice_guide", "xflux_test"])
         self.assertEqual(run_once.JOBS["chain"], [[os.path.join(ROOT, "pixin", "chain_report.py")]])
         self.assertEqual([c[1:] for c in run_once.JOBS["probe"][:1]], [["--retry-missing"]])
         self.assertEqual(run_once.JOBS["probe"][1], [os.path.join(ROOT, "pixin", "chain_report.py")])
@@ -537,6 +537,9 @@ class RunOnceTests(DoorCase):
         self.assertEqual(run_once.next_value("coverage"), "coverage:2")
         self.assertEqual(run_once.next_value("voice_check:2"), "voice_check:3")
         self.assertEqual(run_once.next_value("voice_check:retry"), "voice_check:2")
+        self.assertEqual(run_once.next_value("archive_backlog:2026-12-27"), "archive_backlog:2026-12-27:2")
+        self.assertEqual(run_once.next_value("archive_backlog:2026-12-27:2"), "archive_backlog:2026-12-27:3")
+        self.assertEqual(run_once.parse("archive_backlog:2026-12-27"), ("archive_backlog", None))
 
     def test_parse(self):
         self.assertEqual(run_once.parse("coverage"), ("coverage", None))

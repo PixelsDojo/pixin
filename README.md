@@ -169,6 +169,8 @@ copy `message` -> `chat` -> `id`.
 
 One-off jobs (`PIXIN_RUN_ONCE=`): `telegram_test`, `xflux_test`, `night_now` (everything now, list sent now), `tracker`, `queue`, `voice_guide`, `transcript_test`.
 
+To archive Pixin's old drafts and queued posts from Railway (backup first, nothing deleted, nothing marked posted, X and the website untouched): set `PIXIN_RUN_ONCE=archive_backlog:2026-12-27` (the cutoff is a South African calendar day; work created or approved on or after that day is kept). The job never runs on deploy. The deploy log lists how many rows were archived and kept. To run it again, change the value to `archive_backlog:2026-12-27:2`.
+
 ### Transcripts from Railway (method D: Gemini reads the video)
 YouTube blocks Railway's address, so `PIXIN_RUN_ONCE=transcript_test` also tries method D: the video's public address is sent to the Gemini API with
 Pixin's own `GEMINI_API_KEY` (Google fetches the video). It asks for a transcript with timestamps and speaker names (Luke, Heidi, guests) at LOW media

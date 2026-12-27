@@ -44,6 +44,7 @@ CATALOG = [
     ("transcript", "transcript_test", "can this server get a YouTube transcript? (saves nothing)", "a minute", "check"),
     ("voicecheck", "voice_check", "asks my AI helper the 7 voice questions and shows the answers in the deploy log (uses free requests)", "a few minutes", "check"),
     ("voicecheckall", "voice_check_all", "the same for every AI helper I can use", "10 minutes", "check"),
+    ("archive", "archive_backlog", "archives old drafts and queued posts from before a cutoff date, after a backup", "a few seconds", "check"),
 ]
 BY_WORD = {w: (w, j, d, t, k) for w, j, d, t, k in CATALOG}
 BY_JOB = {j: (w, j, d, t, k) for w, j, d, t, k in CATALOG}

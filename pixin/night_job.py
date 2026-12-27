@@ -337,6 +337,13 @@ def job_telegram_test(eng, day):
         return 1
 
 
+def job_archive_backlog(eng, day):
+    """Archive pending drafts and approved/queued posts from before an explicit cutoff day. Needs PIXIN_RUN_ONCE=archive_backlog:YYYY-MM-DD
+    or PIXIN_CLEANUP_CUTOFF=YYYY-MM-DD. Backs up the tracker first. Does not post, publish, or delete rows. Not run on deploy."""
+    from night import archive_backlog
+    return archive_backlog.run(eng.store, out)
+
+
 def job_ready_check(eng, day):
     """Why does the WebUI file area show nothing? Everything that decides it, in the log: where the file is written, whether it is there, who owns it and who
     runs the WebUI, and which workspace folders the WebUI itself knows about."""
@@ -390,7 +397,7 @@ def job_ready_check(eng, day):
     return 0
 
 
-JOBS = {"ama_wiki": job_ama_wiki, "catchup": job_catchup, "news": job_news, "community_roundup_check": job_community_roundup_check, "community_test": job_community_test, "giveaway_check": job_giveaway_check, "events_check": job_events_check, "creators_check": job_creators_check, "ama_content": job_ama_content, "ama_fetch": job_ama_fetch, "ama_check": job_ama_check, "ready_check": job_ready_check, "night_now": job_night_now, "xflux_test": job_xflux_test, "tracker": job_tracker, "queue": job_queue, "voice_guide": job_voice_guide, "telegram_test": job_telegram_test}
+JOBS = {"ama_wiki": job_ama_wiki, "catchup": job_catchup, "news": job_news, "community_roundup_check": job_community_roundup_check, "community_test": job_community_test, "giveaway_check": job_giveaway_check, "events_check": job_events_check, "creators_check": job_creators_check, "ama_content": job_ama_content, "ama_fetch": job_ama_fetch, "ama_check": job_ama_check, "ready_check": job_ready_check, "night_now": job_night_now, "xflux_test": job_xflux_test, "tracker": job_tracker, "queue": job_queue, "voice_guide": job_voice_guide, "telegram_test": job_telegram_test, "archive_backlog": job_archive_backlog}
 
 
 def main(argv=None):

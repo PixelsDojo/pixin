@@ -7,7 +7,8 @@ For when there is no shell (the WebUI terminal is off by design). Set the variab
   voice_check_all    the voice check on the primary and every fallback model
   coverage           the wiki coverage map: reads the wiki through the door, saves ONE draft ("Pixin: wiki coverage map")
   transcript_test    can this server fetch a YouTube transcript? tries three ways on the AMA video and prints what each saw
-  night_now / news / catchup / ama_wiki / ama_fetch / xflux_test / tracker / queue / voice_guide / telegram_test / ready_check / ama_check / events_check / giveaway_check / community_test / community_roundup_check   the night engine's one-off jobs (see pixin/night_job.py)
+  night_now / news / catchup / ama_wiki / ama_fetch / xflux_test / tracker / queue / voice_guide / telegram_test / ready_check / ama_check / events_check / giveaway_check / community_test / community_roundup_check / archive_backlog   the night engine's one-off jobs (see pixin/night_job.py)
+  archive_backlog:YYYY-MM-DD   archive pending drafts and approved/queued posts from before that South African day (backup first; never runs unless this variable is set)
   chain              which models Pixin answers with and WHY every other provider is out (no calls at all)
   probe              test again, now, the providers that are not in the chain (backoff timers ignored; daily budgets apply)
 
@@ -63,6 +64,7 @@ JOBS = {
     "giveaway_check": [[os.path.join(HERE, "night_job.py"), "giveaway_check"]],
     "community_test": [[os.path.join(HERE, "night_job.py"), "community_test"]],
     "community_roundup_check": [[os.path.join(HERE, "night_job.py"), "community_roundup_check"]],
+    "archive_backlog": [[os.path.join(HERE, "night_job.py"), "archive_backlog"]],
     # no calls at all: which models Pixin uses and WHY every other provider is out
     "chain": [[os.path.join(HERE, "chain_report.py")]],
     # test again, now, the providers that are not in the chain (their backoff timers are ignored; daily budgets still apply);
@@ -84,7 +86,14 @@ def parse(raw):
 
 
 def next_value(value):
-    """The value to suggest for running the same job again: voice_check -> voice_check:2 -> voice_check:3."""
+    """The value to suggest for running the same job again: voice_check -> voice_check:2 -> voice_check:3.
+    A cutoff date is kept: archive_backlog:2026-12-27 -> archive_backlog:2026-12-27:2."""
+    parts = str(value).split(":")
+    if len(parts) >= 2 and len(parts[1].strip()) == 10 and parts[1].strip()[4] == "-" and parts[1].strip()[7] == "-":
+        if len(parts) >= 3 and parts[-1].strip().isdigit():
+            parts[-1] = str(int(parts[-1].strip()) + 1)
+            return ":".join(parts)
+        return str(value) + ":2"
     base, _, tail = str(value).partition(":")
     return "%s:%d" % (base, int(tail) + 1 if tail.strip().isdigit() else 2)
 

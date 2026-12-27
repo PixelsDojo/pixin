@@ -17,6 +17,7 @@ Keep it under 60 lines, plain words. Update it in EVERY release commit, never as
 ## Open bugs
 - Watch the first night after the release-14 deploy: status should show the suggestions step done; /admin/suggestions lists what it made.
 - Summary-only suggestions can fail the number check when the page has few facts: they are just skipped (log: "suggestions: ... dropped").
+- Auto-posting used to pick the oldest approved X item, including Ready to post "Not posted" backlog older than 7 days. It now skips that stale window. One-off cleanup: PIXIN_RUN_ONCE=archive_backlog:YYYY-MM-DD (explicit cutoff, backup first, never on deploy).
 
 ## Gate gotchas
 - Section 18b needs its own volume or its 4 s results leak into section 20.
