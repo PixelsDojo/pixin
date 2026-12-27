@@ -101,6 +101,7 @@ class Engine:
         self.approvals = approvals.Approvals(store, door, day_fn=lambda: calendar.day_str(calendar.now_sast(clock())), log=log, facts_for=self._facts_for)
         self.approvals.on_giveaway = self.giveaway_now
         self.running_step = ""                                      # the night step that is working right now (a job started from Telegram waits for it)
+        self.last_catchup_ids = []
         self.jobs = runjobs.JobRunner(send=self._say, engine_busy=lambda: self.running_step, now=lambda: clock().timestamp(), day_fn=lambda: calendar.day_str(calendar.now_sast(clock())), log=log)
         self.approvals.on_run = self.jobs.handle                    # "run <job>" in Telegram
         self.approvals.on_redo = self.redo_item                      # "redo N" in Telegram
@@ -995,7 +996,19 @@ class Engine:
         try:
             return catchup_mod.run(self, n)
         except llm.LLMUnavailable:
+            self.last_catchup_ids = []
             return "My writing helpers are busy right now, so the catch-up made nothing. Type catchup again in a few minutes."
+
+    def send_catchup_reply(self, reply):
+        """Summary header, then one card per new draft with the same Read / Yes / No / Edit buttons as other drafts."""
+        if not self.bot:
+            return
+        self.bot.send(reply)
+        for iid in list(self.last_catchup_ids or []):
+            it = self.store.item(iid)
+            if not it or not it.get("number"):
+                continue
+            self.bot.send(catchup_mod.card_text(it), reply_markup=telegram.draft_keyboard(it))
 
     def drop(self, day, slot, topic, reason, idea_id=None, plain=None):
         """The one-line note for a draft that failed the checks twice. Status 'dropped': never numbered, never approvable, and the slot is not redone."""
@@ -1553,12 +1566,16 @@ class Engine:
                 continue
             reply = self.intake.handle(msg)
             markup = None
+            parsed = telegram.parse_reply(msg.get("text") or "")
             if reply is None:
                 if not msg["text"]:
                     continue
                 reply = self.approvals.handle(msg["text"], reply_to=msg.get("reply_to") or "")
                 markup = self.approvals.reply_markup
-            self.bot.send(reply, reply_markup=markup)
+            if parsed and parsed[0] == "catchup":
+                self.send_catchup_reply(reply)
+            else:
+                self.bot.send(reply, reply_markup=markup)
             handled += 1
         return handled
 
