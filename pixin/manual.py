@@ -24,8 +24,9 @@ SHORT_FIX = "fix-short.txt"
 SOUL_SRC = os.environ.get("PIXIN_SOUL_SRC") or os.path.join(HERE, "SOUL.md")
 
 # the number of the release this manual is written for: raised in every release, with one plain line in RELEASES (a test keeps the two in step)
-RELEASE = 19
+RELEASE = 20
 RELEASES = [
+    (20, "When you tag Pixin on X from your personal account, he can repost that post: at once if Auto-publish is on, or with Repost now / Skip buttons. He also nominates a creator post of the week for Dojo Picks, in any language, with an English summary and Feature / Skip buttons."),
     (19, "You can change how Pixin writes, the weekday posts, the night times, the auto-post limits and the Telegram help text, from the chat or from the pixin-behaviour folder in the WebUI. He shows the change first and saves only when you say so. A bad edit is ignored and the built-in text is used. Telegram has a command menu, slash commands and Yes / No / Edit buttons. Gemini is no longer used. If X reading is rate-limited, that night's creator reads stop and continue tomorrow."),
     (18, "Pixin can read X again. Since 23 Nov every X read failed because he asked xflux the wrong way (a number instead of the account name, and a wrong search address). Now he reads by name, which also costs one read per creator instead of two. To test it, type run xflux in Telegram (3 reads)."),
     (17, "New in Telegram: redo 3 gives you a new post on a NEW topic in place of number 3. New in the chat: ask for an X post and Pixin drafts it and puts it on your approval list (he never posts it himself). Pixin no longer starts his sentences with a catchphrase like Hop, and an old memory that told him to is removed."),
@@ -66,7 +67,8 @@ VAR_WORDS = {
     "PIXIN_WIKI_TOKEN": "the secret that lets Pixin save wiki drafts (must be the same on the site and here)", "PIXIN_WIKI_BASE_URL": "the address of the website",
     "PIXIN_TELEGRAM_BOT_TOKEN": "the Telegram bot's secret", "PIXIN_TELEGRAM_CHAT_ID": "your Telegram chat number (only you are answered)",
     "XFLUX_API_KEY": "key for reading X posts", "PIXIN_RUN_ONCE": "runs one extra job once (see the job list)", "PIXIN_NIGHT": "switches the night work on or off",
-    "PIXIN_X_HANDLE": "the Pixels Dojo X name used in giveaway posts", "PIXIN_NEWS_FEED_URL": "where Pixin reads the Pixels Post",
+    "PIXIN_X_HANDLE": "the Pixels Dojo X name used in giveaway posts", "PIXIN_OWNER_X_HANDLE": "your personal X name; Pixin watches it for posts that tag him",
+    "PIXIN_NEWS_FEED_URL": "where Pixin reads the Pixels Post",
     "PIXIN_COMMUNITY_EVERY": "how often the Saturday community round-up runs (2 = every other Saturday)", "PIXIN_BEGINNER_TIP_EVERY_WEEKS": "how often a beginner tip Saturday comes",
     "PIXIN_NIGHT_DAILY_CALLS": "how many AI requests the night work may use per helper per day", "XFLUX_DAILY_CAP": "the most X reads per day",
     "GDRIVE_CLIENT_ID": "Google Drive: the app's ID (optional)", "GDRIVE_CLIENT_SECRET": "Google Drive: the app's secret (optional)", "GDRIVE_REFRESH_TOKEN": "Google Drive: the permission you gave Pixin (optional)",

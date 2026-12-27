@@ -610,7 +610,7 @@ class FactsTests(Env):
         self.assertEqual(s["creator"], "FarmQueen")                                                       # 321 likes; the retweet (999) is never a candidate
         self.assertIn("@FarmQueen", s["instruction"])
         self.assertIn("twitter.com/FarmQueen/status/77001", s["facts"])
-        self.assertIn("Dojo Picks", s["note"])
+        self.assertNotIn("Add this post to Dojo Picks by hand", s.get("note") or "")
         self.assertEqual([c for c in self.xsrv["calls"] if "/tweets/search" in c], [])
         self.assertEqual(f.xf.used_today(), 3)                                                            # the spotlight itself costs no call
 
@@ -1081,8 +1081,10 @@ class JobsAndWiringTests(Env):
         self.assertEqual(xpost.tick(None, print, print, env={"X_POSTING": "on"}), "")            # on, but the X posting variables are missing: nothing happens (the store is not even touched)
         with open(os.path.join(ROOT, "pixin", "night", "xpost.py"), encoding="utf-8") as fh:
             src = fh.read()
-        self.assertEqual(src.count("api.x.com"), 2)                                            # tweets + OAuth 2.0 token refresh
+        self.assertEqual(src.count("api.x.com"), 4)                                            # tweets, users/me, retweets, OAuth 2.0 token refresh
         self.assertIn("/2/tweets", src)
+        self.assertIn("/2/users/me", src)
+        self.assertIn("/retweets", src)
         self.assertIn("/2/oauth2/token", src)
 
     def test_the_kill_switch(self):

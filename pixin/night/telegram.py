@@ -249,6 +249,20 @@ def publish_keyboard(draft_id):
                                  {"text": "Keep as draft", "callback_data": "d:%d" % n}]]}
 
 
+def repost_keyboard(tweet_id):
+    """1-tap Repost now / Skip for an owner post that tagged Pixin. Tweet ids can be 19 digits."""
+    tid = str(tweet_id)
+    return {"inline_keyboard": [[{"text": "Repost now", "callback_data": "rt:%s" % tid},
+                                 {"text": "Skip", "callback_data": "rk:%s" % tid}]]}
+
+
+def pick_keyboard(nom_id):
+    """1-tap Feature on Dojo Picks / Skip."""
+    n = int(nom_id)
+    return {"inline_keyboard": [[{"text": "Feature on Dojo Picks", "callback_data": "pf:%d" % n},
+                                 {"text": "Skip", "callback_data": "ps:%d" % n}]]}
+
+
 def event_keyboard(rows):
     """Skip button for each new event alert. Event numbers are not list numbers."""
     keys = []
