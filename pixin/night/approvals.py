@@ -1,12 +1,13 @@
 """The numbered approval list and the owner's replies ("yes 1 3", "no 2", "edit 2: shorter"). Pure logic: the Telegram bot and the tests both call handle().
-Nothing is ever published here: an approved item is recorded in the tracker and its final text is sent back for the owner to post (or, for a wiki
-article, a wiki DRAFT is created through the wiki door, which cannot publish)."""
+An approved item is recorded in the tracker and its final text is sent back for the owner to post (or, for a wiki
+article, a wiki DRAFT is created through the wiki door). Publishing that draft happens only after a Telegram Publish tap
+or when Auto-publish is on in /admin/pixin."""
 import datetime
 import os
 import re
 import threading
 
-from . import calendar, community_roundup, giveaways, ready, rules, telegram, words, writer
+from . import calendar, community_roundup, giveaways, ready, rules, site_publish, telegram, words, writer
 
 KIND = words.KIND_WORDS
 
@@ -152,6 +153,8 @@ class Approvals:
         self.on_giveaway = None                     # 'post' / 'winners': draft the giveaway post now (set by the engine)
         self.on_run = None                          # 'run <job>': start a job now (set by the engine)
         self.on_redo = None                         # 'redo N': a new topic for the same post (set by the engine)
+        self.on_published = None                    # wiki draft went live (set by the engine)
+        self.reply_markup = None                    # Telegram buttons for the last reply, if any
 
     def list_day(self):
         return self.store.get("list_day") or self.day_fn()
@@ -179,6 +182,7 @@ class Approvals:
 
     def handle(self, text, reply_to=""):
         """-> reply text (one string, possibly long: the bot splits it)."""
+        self.reply_markup = None
         cmd = telegram.parse_reply(text)
         if cmd[0] == "help":
             return help_text(cmd[1] if len(cmd) > 1 else "")
@@ -436,6 +440,19 @@ class Approvals:
             self.log("wiki refused the draft: %s %s" % (str(err)[:120], "; ".join(probs[:3])))
             return ("The wiki did not accept this article, so nothing was saved. It is still on your list, not lost. Type the same yes again in a few minutes to try again. "
                     "If it keeps happening, type status.")
+        extra = {"item_id": it["id"], "title": body.get("title") or it.get("topic") or "", "slug": res.get("slug"),
+                 "edit_url": "https://www.pixelsdojo.xyz" + (res.get("admin_edit_path") or "/admin")}
+        got = site_publish.after_draft(self.door, self.store, res, extra)
+        self.reply_markup = got.get("markup")
+        if got.get("published") and self.on_published:
+            try:
+                self.on_published(got.get("info") or {})
+            except Exception as err:
+                self.log("after wiki publish: %s" % str(err)[:120])
+        if got.get("published"):
+            return got["note"]
+        if got.get("mode") == "approval":
+            return got["note"]
         return "Saved as a wiki draft (nobody can see it yet): %s. When you like it, publish it in the admin page." % res.get("slug")
 
     def _edit(self, n, instruction):

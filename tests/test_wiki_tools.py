@@ -65,6 +65,41 @@ class ClientTests(DoorCase):
     def test_all_pages_follows_the_listing(self):
         self.assertEqual([p["slug"] for p in self.client.all_pages(page_size=1)], ["farming-basics", "tiny"])
 
+    def test_get_settings_falls_back_to_off_when_the_route_is_missing(self):
+        self.assertEqual(self.client.get_settings(), {"publish_mode": "off"})
+        self.assertIn(("GET", "/api/pixin/settings"), self.state["calls"])
+
+    def test_get_settings_returns_the_site_values(self):
+        self.state["settings"] = {"publish_mode": "approval", "daily_publish_limit": 5}
+        self.state["published_today"] = 1
+        got = self.client.get_settings()
+        self.assertEqual(got["publish_mode"], "approval")
+        self.assertEqual(got["daily_publish_limit"], 5)
+        self.assertEqual(got["published_today"], 1)
+
+    def test_publish_draft_posts_approved_by_and_returns_the_live_url(self):
+        self.state["settings"] = {"publish_mode": "approval", "daily_publish_limit": 5}
+        created = self.client.create_draft(GOOD)
+        got = self.client.publish_draft(created["id"], approved_by="telegram")
+        self.assertTrue(got["ok"])
+        self.assertEqual(got["status"], "published")
+        self.assertEqual(got["url"], "https://www.pixelsdojo.xyz/pages/" + created["slug"])
+        posted = [c for c in self.state["calls"] if c[0] == "POST" and str(c[1]).endswith("/publish")]
+        self.assertEqual(posted[-1][2]["approved_by"], "telegram")
+
+    def test_publish_draft_raises_on_403_404_and_429(self):
+        self.state["settings"] = {"publish_mode": "approval", "daily_publish_limit": 5}
+        created = self.client.create_draft(GOOD)
+        for code in (403, 404, 429):
+            self.state["publish_fail"] = (code, "no")
+            with self.assertRaises(door_client.DoorError) as cm:
+                self.client.publish_draft(created["id"])
+            self.assertEqual(cm.exception.status, code)
+            if code == 429:
+                self.assertEqual(cm.exception.kind, "rate_limited")
+            else:
+                self.assertEqual(cm.exception.kind, "refused")
+
     def test_a_patient_client_waits_out_a_429_and_an_ordinary_one_does_not(self):
         import urllib.error
         calls, slept = [], []

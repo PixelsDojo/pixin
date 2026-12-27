@@ -242,6 +242,13 @@ def item_keyboard(items):
     return {"inline_keyboard": rows} if rows else None
 
 
+def publish_keyboard(draft_id):
+    """1-tap Publish to site / Keep as draft for a wiki draft."""
+    n = int(draft_id)
+    return {"inline_keyboard": [[{"text": "Publish to site", "callback_data": "p:%d" % n},
+                                 {"text": "Keep as draft", "callback_data": "d:%d" % n}]]}
+
+
 def event_keyboard(rows):
     """Skip button for each new event alert. Event numbers are not list numbers."""
     keys = []
