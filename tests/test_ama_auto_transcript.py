@@ -13,14 +13,14 @@ from night import ama, intake, runjobs  # noqa: E402
 import night_job  # noqa: E402
 import run_once  # noqa: E402
 
-NOW = datetime.datetime(2026, 11, 18, 8, 0, 0)
-DAY = "2026-11-18"
+NOW = datetime.datetime(2026, 11, 19, 8, 0, 0)          # Thursday morning after the Wednesday AMA
+DAY = "2026-11-19"
 YT_XML = """<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns="http://www.w3.org/2005/Atom">
- <entry><id>yt:video:AAA11111111</id><yt:videoId>AAA11111111</yt:videoId><title>Pixels AMA with the team - November</title>
-  <link rel="alternate" href="https://www.youtube.com/watch?v=AAA11111111"/><published>2026-11-16T15:00:00+00:00</published></entry>
  <entry><id>yt:video:EEE55555555</id><yt:videoId>EEE55555555</yt:videoId><title>Pixels AMA December live</title>
-  <link rel="alternate" href="https://youtu.be/EEE55555555"/><published>2026-11-17T18:00:00+00:00</published></entry>
+  <link rel="alternate" href="https://youtu.be/EEE55555555"/><published>2026-11-18T16:00:00+00:00</published></entry>
+ <entry><id>yt:video:AAA11111111</id><yt:videoId>AAA11111111</yt:videoId><title>Pixels AMA with the team - November</title>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=AAA11111111"/><published>2026-11-17T16:00:00+00:00</published></entry>
 </feed>"""
 LONG = "Luke: welcome everyone to the AMA. " + "Heidi: here is another answer about farming and land. " * 12
 
@@ -47,13 +47,15 @@ class AutoTranscriptTests(T.Env):
             return {"text": LONG, "pieces": 1, "tokens": 10, "seconds": 900, "model": "gemini-3.8-flash", "ended": "done"}
 
         saved = ama.auto_transcribe(self.store, self.it, DAY, log=self.logs.append, transcribe_fn=fake)
-        self.assertEqual(saved, 2)
-        self.assertEqual(sorted(calls), ["https://www.youtube.com/watch?v=AAA11111111", "https://www.youtube.com/watch?v=EEE55555555"])
-        got = self.store.ama(row["n"])
+        self.assertEqual(saved, 1)
+        self.assertEqual(calls, ["https://www.youtube.com/watch?v=EEE55555555"])          # only this week's latest AMA, not last week's backlog
+        got = [r for r in self.store.amas() if r["vid"] == "EEE55555555"][0]
         self.assertEqual(got["status"], "got")
+        self.assertEqual(self.store.ama(row["n"])["status"], "waiting")
         self.assertEqual(self.store.transcript(got["transcript_id"])["text"], LONG.strip())
         self.assertEqual(self.store.transcript(got["transcript_id"])["via"], "gemini")
-        self.assertEqual(ama.send_reminders(self.store, self.bot_, DAY, now=NOW + datetime.timedelta(days=2)), 0)
+        self.store.put("ama_watch_week", "2026-11-18")
+        self.assertEqual(ama.send_reminders(self.store, self.bot_, DAY, now=NOW), 0)
         self.assertTrue(any("automatic transcript saved" in l for l in self.logs), self.logs)
 
     def test_gemini_errors_leave_the_ama_waiting_and_the_reminder_still_works(self):
@@ -68,7 +70,8 @@ class AutoTranscriptTests(T.Env):
             saved = ama.auto_transcribe(self.store, self.it, DAY, log=self.logs.append, transcribe_fn=boom(kind))
             self.assertEqual(saved, 0)
             self.assertTrue(all(r["status"] == "waiting" for r in self.store.amas()))
-        n = ama.send_reminders(self.store, self.bot_, DAY, now=NOW + datetime.timedelta(days=2), force=True)
+        self.store.put("ama_watch_week", "2026-11-18")
+        n = ama.send_reminders(self.store, self.bot_, DAY, now=NOW)
         self.assertGreaterEqual(n, 1)
         sent = [m["text"] for m in self.tg["sent"]]
         self.assertTrue(any(t.startswith("Hi Lizzy, the AMA transcript should be out now") for t in sent), sent)
@@ -133,10 +136,6 @@ class AutoTranscriptTests(T.Env):
         eng = self.engine()
         eng.xf = None
         os.environ["GEMINI_API_KEY"] = ""
-
-        def boom(*a, **k):
-            raise RuntimeError("should not be called without a key")
-
         real = ama.auto_transcribe
         ama.auto_transcribe = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom"))
         try:
@@ -144,6 +143,32 @@ class AutoTranscriptTests(T.Env):
         finally:
             ama.auto_transcribe = real
         self.assertTrue(self.store.amas("waiting"))
+        self.assertEqual(self.store.get("ama_watch_week"), "2026-11-18")
+
+    def test_scheduled_watch_skips_days_that_are_not_the_weekly_slot(self):
+        self.assertEqual(ama.ama_weekday(), 2)
+        self.assertEqual(ama.watch_weekday(), 3)
+        self.assertTrue(ama.is_watch_day("2026-11-19"))
+        self.assertFalse(ama.is_watch_day("2026-11-18"))
+        self.assertTrue(ama.should_run_weekly_watch(self.store, "2026-11-19"))
+        eng = self.engine()
+        eng.xf = None
+        called = []
+        real = ama.detect
+        ama.detect = lambda *a, **k: called.append("detect") or []
+        try:
+            eng.step_ama_watch("2026-11-18")                                         # Wednesday: the AMA day itself
+        finally:
+            ama.detect = real
+        self.assertEqual(called, [])
+        self.assertFalse(self.store.get("ama_watch_week"))
+
+    def test_manual_ama_fetch_still_works_on_a_non_watch_day(self):
+        self.store.exec("DELETE FROM amas")
+        result = ama.fetch_latest(self.store, self.it, "2026-11-18", feed_fn=lambda: ama.parse_youtube_feed(YT_XML), now=NOW,
+                                  log=lambda m: None, transcribe_fn=lambda url, log=print, **kw: {"text": LONG}, air_fn=lambda vid: None)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["row"]["status"], "got")
 
 
 if __name__ == "__main__":

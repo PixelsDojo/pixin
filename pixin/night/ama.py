@@ -1,4 +1,5 @@
-"""AMAs and live streams: detect them, remind the owner 24 hours after the stream (and every day after that) until the transcript is pasted.
+"""AMAs and live streams: once a week, detect the current week's AMA and try to fetch its transcript.
+If that fetch fails, remind the owner once. Manual `ama fetch` still works on any day.
 Sources, in order: the Pixels YouTube channel feed (@pixels_xyz), then (if YouTube cannot be read from this server) the @pixels_online posts through xflux
 (one search a day, inside its cap). Standard library only."""
 import datetime
@@ -15,7 +16,9 @@ FEED_URL = os.environ.get("PIXIN_YT_FEED_URL") or "https://www.youtube.com/feeds
 LOOKBACK_DAYS = int(os.environ.get("PIXIN_AMA_LOOKBACK_DAYS", "10") or 10)           # older streams are not chased
 REMIND_AFTER_H = int(os.environ.get("PIXIN_AMA_REMIND_AFTER_HOURS", "24") or 24)
 SINCE = os.environ.get("PIXIN_AMA_SINCE", "2026-11-16")                              # only streams from this SAST date onward count
-REMIND_AT = (9, 0)                                                                    # SAST: the daily reminder
+REMIND_AT = (9, 0)                                                                    # SAST: one reminder if the weekly fetch failed
+WEEKDAY_NAMES = {"mon": 0, "monday": 0, "tue": 1, "tuesday": 1, "wed": 2, "wednesday": 2, "thu": 3, "thursday": 3,
+                 "fri": 4, "friday": 4, "sat": 5, "saturday": 5, "sun": 6, "sunday": 6}
 AMA_RE = re.compile(r"\b(ama|ask me anything|town hall|live ?stream|livestream|live|community call|dev ?stream|stream)\b", re.I)
 YT = "{http://www.youtube.com/xml/schemas/2015}"
 ATOM = "{http://www.w3.org/2005/Atom}"
@@ -23,6 +26,43 @@ ATOM = "{http://www.w3.org/2005/Atom}"
 
 def looks_like_ama(title):
     return bool(AMA_RE.search(title or ""))
+
+
+def ama_weekday():
+    """The SAST weekday Pixels usually holds the AMA. Default Wednesday (the 18 Nov 2026 AMA aired that day at 18:00 SAST)."""
+    raw = (os.environ.get("PIXIN_AMA_WEEKDAY") or "wed").strip().lower()
+    if raw.isdigit() and 0 <= int(raw) <= 6:
+        return int(raw)
+    return WEEKDAY_NAMES.get(raw, 2)
+
+
+def watch_weekday():
+    """The morning after the AMA: Thursday 01:10 SAST by default, so a Wednesday 18:00 stream has ended and the recording is likely up."""
+    return (ama_weekday() + 1) % 7
+
+
+def week_start(day):
+    """The AMA weekday that starts this weekly cycle, as YYYY-MM-DD."""
+    d = datetime.date.fromisoformat(day) if isinstance(day, str) else day
+    return (d - datetime.timedelta(days=(d.weekday() - ama_weekday()) % 7)).isoformat()
+
+
+def is_watch_day(day):
+    d = datetime.date.fromisoformat(day) if isinstance(day, str) else day
+    return d.weekday() == watch_weekday()
+
+
+def should_run_weekly_watch(store, day):
+    """True on the weekly watch day, or later in the same AMA week if that week's check has not run yet."""
+    if store.get("ama_watch_week") == week_start(day):
+        return False
+    d = datetime.date.fromisoformat(day) if isinstance(day, str) else day
+    since_watch = (d.weekday() - watch_weekday()) % 7
+    return since_watch < 6                                                         # watch day through the day before the next AMA
+
+
+def mark_weekly_watch(store, day):
+    store.put("ama_watch_week", week_start(day))
 
 
 def utc(text):
@@ -266,21 +306,30 @@ def reminder_text(rows):
         lines.append("%d. %s (aired %s)%s" % (r["n"], r["title"], when_text(r), (" " + r["link"]) if r["link"] else ""))
         if date_hint(r):
             lines.append("   (" + date_hint(r) + ")")
-    lines.append("Easiest: on the site, in the admin page, use \"Send transcript to Pixin\". Or send the file here. The list of waiting AMAs is also in the WebUI file \"AMA waiting.md\". I ask again every day until I have it.")
+    lines.append("Easiest: on the site, in the admin page, use \"Send transcript to Pixin\". Or send the file here. The list of waiting AMAs is also in the WebUI file \"AMA waiting.md\". I ask once if the automatic fetch did not work. You can also type ama fetch.")
     lines.append("Already covered it? Type: ama done %d. Not needed? Type: ama skip %d." % (rows[0]["n"], rows[0]["n"]))
     return "\n".join(lines)
 
 
 def send_reminders(store, bot, day, now=None, force=False):
-    """One message listing every waiting AMA that is due and not yet reminded today. -> how many AMAs were in it."""
+    """At most one reminder for this week's waiting AMA, and only after the weekly fetch day unless force=True. -> how many AMAs were in it."""
     now = now or datetime.datetime.utcnow()
-    rows = [r for r in store.amas("waiting") if (force or due(r, now)) and r.get("reminded") != day]
-    if not rows or not bot:
+    if not force and store.get("ama_watch_week") != week_start(day):
         return 0
-    bot.send(reminder_text(rows))
-    for r in rows:
-        store.set_ama(r["n"], reminded=day)
-    return len(rows)
+    if not force:
+        d = datetime.date.fromisoformat(day) if isinstance(day, str) else day
+        if (d.weekday() - watch_weekday()) % 7 >= 6:                               # the AMA day itself: the weekly fetch has not run yet
+            return 0
+    row = current_week_latest(store, day)
+    if not row or row.get("status") != "waiting":
+        return 0
+    if row.get("reminded") and not force:
+        return 0
+    if not bot:
+        return 0
+    bot.send(reminder_text([row]))
+    store.set_ama(row["n"], reminded=day)
+    return 1
 
 
 YT_LINK = re.compile(r"(?:youtube\.com/watch\?v=|youtu\.be/|youtube\.com/embed/|youtube\.com/shorts/)([A-Za-z0-9_-]{11})", re.I)
@@ -354,21 +403,35 @@ def transcribe_row(store, intake, row, log=print, transcribe_fn=None, day=None, 
         return False, "automatic transcript crashed (%s)" % type(err).__name__
 
 
-def auto_transcribe(store, intake, day, log=print, transcribe_fn=None):
-    """Night path: at most one automatic attempt per waiting YouTube AMA. Failures leave the AMA waiting for the Telegram reminder. -> how many saved."""
-    saved = 0
-    for row in list(store.amas("waiting")):
-        if not youtube_url(row):
+def current_week_latest(store, day):
+    """The latest YouTube AMA from this weekly cycle (AMA weekday through the next one), or None. Older waiting AMAs are left alone."""
+    start = week_start(day)
+    rows = []
+    for r in store.amas():
+        if not youtube_url(r):
             continue
-        ok, reply = transcribe_row(store, intake, row, log=log, transcribe_fn=transcribe_fn, day=day, once_a_night=True)
-        if ok:
-            saved += 1
-            if intake.bot and reply:
-                try:
-                    intake.bot.send(reply)
-                except Exception as err:
-                    log("ama_watch: could not confirm the automatic transcript: %s" % str(err)[:80])
-    return saved
+        aired = sast_day(r)
+        if aired and aired >= start:
+            rows.append(r)
+    if not rows:
+        return None
+    return sorted(rows, key=lambda r: (r.get("published") or "", r["n"]))[-1]
+
+
+def auto_transcribe(store, intake, day, log=print, transcribe_fn=None):
+    """Weekly path: at most one automatic attempt for this week's latest waiting YouTube AMA. -> how many saved."""
+    row = current_week_latest(store, day)
+    if not row or row.get("status") != "waiting" or not youtube_url(row):
+        return 0
+    ok, reply = transcribe_row(store, intake, row, log=log, transcribe_fn=transcribe_fn, day=day, once_a_night=True)
+    if not ok:
+        return 0
+    if intake.bot and reply:
+        try:
+            intake.bot.send(reply)
+        except Exception as err:
+            log("ama_watch: could not confirm the automatic transcript: %s" % str(err)[:80])
+    return 1
 
 
 def latest_ama(store):

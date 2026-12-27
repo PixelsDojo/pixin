@@ -195,21 +195,23 @@ class AdminTabInboxTests(T.Env):
 
 
 class ReminderTests(T.Env):
-    def test_the_reminder_comes_24_hours_after_the_stream_and_then_every_day_until_the_transcript_is_here(self):
-        ama.detect(self.store, feed_fn=lambda: ama.parse_youtube_feed(YT_XML), now=NOW, log=lambda m: None)       # stream: 15 Nov 15:00 UTC
+    def test_the_reminder_comes_once_after_the_weekly_fetch_and_does_not_nag_every_day(self):
+        xml = YT_XML.replace("2026-11-16T15:00:00+00:00", "2026-11-18T16:00:00+00:00")                 # Wed 18 Nov 18:00 SAST
+        ama.detect(self.store, feed_fn=lambda: ama.parse_youtube_feed(xml), now=datetime.datetime(2026, 11, 19, 8, 0), log=lambda m: None, air_fn=lambda vid: None)
         bot = self.bot()
-        early = datetime.datetime(2026, 11, 17, 14, 0)
-        self.assertEqual(ama.send_reminders(self.store, bot, "2026-11-17", now=early), 0)                       # 23 hours: too early
-        self.assertEqual(ama.send_reminders(self.store, bot, "2026-11-17", now=datetime.datetime(2026, 11, 17, 15, 1)), 1)
-        self.assertEqual(ama.send_reminders(self.store, bot, "2026-11-17", now=datetime.datetime(2026, 11, 17, 16, 0)), 0)  # once a day
-        self.assertEqual(ama.send_reminders(self.store, bot, "2026-11-18", now=NOW), 1)                         # next day: again
+        self.assertEqual(ama.send_reminders(self.store, bot, "2026-11-18", now=datetime.datetime(2026, 11, 18, 20, 0)), 0)  # AMA day: no reminder yet
+        self.store.put("ama_watch_week", "2026-11-18")
+        self.assertEqual(ama.send_reminders(self.store, bot, "2026-11-19", now=datetime.datetime(2026, 11, 19, 7, 0)), 1)   # Thursday 09:00 SAST after the weekly fetch
+        self.assertEqual(ama.send_reminders(self.store, bot, "2026-11-19", now=datetime.datetime(2026, 11, 19, 8, 0)), 0)   # once
+        self.assertEqual(ama.send_reminders(self.store, bot, "2026-11-20", now=datetime.datetime(2026, 11, 20, 8, 0)), 0)   # no daily nag
         sent = [m["text"] for m in self.tg["sent_fn"]()] if "sent_fn" in self.tg else [m["text"] for m in self.tg["sent"]]
-        self.assertTrue(all(t.startswith("Hi Lizzy, the AMA transcript should be out now") for t in sent) and len(sent) == 2, sent)
-        self.assertIn("Pixels AMA with the team - November (aired Mon 16 Nov 2026, 17:00 SAST) https://www.youtube.com/watch?v=AAA11111111", sent[0])
+        self.assertTrue(all(t.startswith("Hi Lizzy, the AMA transcript should be out now") for t in sent) and len(sent) == 1, sent)
+        self.assertIn("Pixels AMA with the team - November (aired Wed 18 Nov 2026, 18:00 SAST) https://www.youtube.com/watch?v=AAA11111111", sent[0])
         self.assertIn("AMA waiting.md", sent[0])
+        self.assertNotIn("every day", sent[0])
         n = self.store.amas()[0]["n"]
         self.store.set_ama(n, status="skipped")
-        self.assertEqual(ama.send_reminders(self.store, bot, "2026-11-19", now=NOW + datetime.timedelta(days=1)), 0)   # skipped / pasted: no more
+        self.assertEqual(ama.send_reminders(self.store, bot, "2026-11-26", now=datetime.datetime(2026, 11, 26, 8, 0)), 0)   # skipped / pasted: no more
 
 
 class IntakeTests(T.Env):

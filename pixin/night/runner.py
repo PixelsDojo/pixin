@@ -798,6 +798,10 @@ class Engine:
             log("could not write the AMA waiting file: %s" % err)
 
     def step_ama_watch(self, day):
+        if not ama_mod.should_run_weekly_watch(self.store, day):
+            log("ama_watch: skipped (weekly AMA check is the morning after the %s AMA)" % calendar.DAYS[ama_mod.ama_weekday()])
+            self.write_ama_file()
+            return
         ama_mod.purge_old(self.store, log)
         new = ama_mod.detect(self.store, xf=self.xf, now=clock().astimezone(datetime.timezone.utc).replace(tzinfo=None), log=log)
         log("ama_watch: %d new AMA/live stream(s)%s; waiting for a transcript: %d" % (len(new), (" (" + "; ".join(new)[:140] + ")") if new else "", len(self.store.amas("waiting"))))
@@ -807,6 +811,7 @@ class Engine:
                 log("ama_watch: %d AMA transcript(s) fetched automatically" % saved)
         except Exception as err:
             log("ama_watch: automatic transcript failed: %s %s" % (type(err).__name__, str(err)[:120]))
+        ama_mod.mark_weekly_watch(self.store, day)
         self.write_ama_file()
 
     def ama_fetch_command(self):
