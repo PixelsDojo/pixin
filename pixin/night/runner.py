@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 
-from . import ama as ama_mod, ama_content, approvals, article_content, article_share, docx as docx_mod, creator_feed, creators as creators_mod, calendar, community_roundup, events as events_mod, logfile, giveaways as giveaways_mod, intake as intake_mod, runjobs, facts as facts_mod, llm, ready, rules, sources, store as store_mod, telegram, voice, words, writer, xflux as xflux_mod
+from . import ama as ama_mod, ama_content, approvals, article_content, article_share, docx as docx_mod, creator_feed, creators as creators_mod, calendar, community_roundup, events as events_mod, logfile, giveaways as giveaways_mod, intake as intake_mod, runjobs, facts as facts_mod, llm, ready, rules, site_publish, sources, store as store_mod, telegram, voice, words, writer, xflux as xflux_mod
 from .calendar import SAST
 import status as status_mod
 
@@ -104,6 +104,7 @@ class Engine:
         self.jobs = runjobs.JobRunner(send=self._say, engine_busy=lambda: self.running_step, now=lambda: clock().timestamp(), day_fn=lambda: calendar.day_str(calendar.now_sast(clock())), log=log)
         self.approvals.on_run = self.jobs.handle                    # "run <job>" in Telegram
         self.approvals.on_redo = self.redo_item                      # "redo N" in Telegram
+        self.approvals.on_published = self.wiki_published            # a wiki draft went live: store the url and queue shares
         self.intake = intake_mod.Intake(store, bot, log=log, now_fn=lambda: clock().timestamp(), on_transcript=self.on_transcript, on_article=self.on_article, on_change=self.write_ama_file, on_share=self.share_now, on_ama_date=self.ama_set_date,
                                     day_fn=lambda: calendar.day_str(calendar.now_sast(clock())))
 
@@ -329,7 +330,7 @@ class Engine:
         if not art:
             return False
         self.store.set_article(art["id"], "working")
-        say = lambda m: self.bot.send(m) if self.bot else None
+        say = lambda m, markup=None: self.bot.send(m, reply_markup=markup) if self.bot else None
 
         def fail(why):
             self.store.set_article(art["id"], "failed", error=why)
@@ -375,21 +376,40 @@ class Engine:
         public = "%s/pages/%s" % (site, res.get("slug"))
         result = {"slug": res.get("slug"), "id": res.get("id"), "edit_url": edit_url, "public_url": public, "title": made["article"]["title"], "flags": made["flags"]}
         self.store.set_article(art["id"], "done", result=result)
-        msg = "Draft ready ✅%s \"%s\"\nOpen it in the editor (the Publish button is there): %s\nPreview (you only, while logged in): %s\n(Not public yet.)" % (
-            (" (version %d)" % (art["rev"] + 1)) if art["rev"] else "", made["article"]["title"], edit_url, preview_url)
+        extra_bits = []
         if art["rev"]:
-            msg += "\nThe earlier draft stays in /admin: delete it there if you do not need it."
+            extra_bits.append("The earlier draft stays in /admin: delete it there if you do not need it.")
         if made["flags"]:
-            msg += "\n⚠ " + "; ".join(made["flags"])
+            extra_bits.append("⚠ " + "; ".join(made["flags"]))
         if art.get("videos") and made.get("how"):
-            msg += "\n" + self.video_summary(art["videos"], made["how"])
+            extra_bits.append(self.video_summary(art["videos"], made["how"]))
         if picture_note:
-            msg += "\n" + picture_note
+            extra_bits.append(picture_note)
             if made.get("how"):
-                msg += "\n" + self.placement_summary(art["images"], made["how"])
-        share_note = "When you publish it, I make an X thread and a Facebook post for the next list (or say: share %d to have them now)." % art["id"]
-        say(msg + "\n" + share_note)
-        log("article %d done: draft %s" % (art["id"], res.get("slug")))
+                extra_bits.append(self.placement_summary(art["images"], made["how"]))
+        published = site_publish.after_draft(self.door, self.store, res, {"article_id": art["id"], "title": made["article"]["title"],
+                                                                          "slug": res.get("slug"), "edit_url": edit_url, "public_url": public})
+        markup = published.get("markup")
+        if published.get("published"):
+            result = dict(result, public_url=published.get("url") or public, published=True)
+            self.store.set_article(art["id"], "done", result=result)
+            try:
+                self.wiki_published(published.get("info") or {"article_id": art["id"], "public_url": result["public_url"]})
+            except Exception as err:
+                log("article %d shares after publish: %s" % (art["id"], str(err)[:120]))
+            msg = "Published ✅%s \"%s\"\n%s\nYou can Unpublish anytime in /admin/pixin." % (
+                (" (version %d)" % (art["rev"] + 1)) if art["rev"] else "", made["article"]["title"], result["public_url"])
+            share_note = "The X thread and Facebook post will be in your next list (or say: share %d to have them now)." % art["id"]
+        else:
+            msg = "Draft ready ✅%s \"%s\"\nOpen it in the editor (the Publish button is there): %s\nPreview (you only, while logged in): %s\n(Not public yet.)" % (
+                (" (version %d)" % (art["rev"] + 1)) if art["rev"] else "", made["article"]["title"], edit_url, preview_url)
+            if published.get("mode") == "approval":
+                msg += "\nTap Publish to site to make it public, or Keep as draft."
+            share_note = "When you publish it, I make an X thread and a Facebook post for the next list (or say: share %d to have them now)." % art["id"]
+        if extra_bits:
+            msg += "\n" + "\n".join(extra_bits)
+        say(msg + "\n" + share_note, markup)
+        log("article %d done: draft %s%s" % (art["id"], res.get("slug"), " published" if published.get("published") else ""))
         return True
 
     def placement_summary(self, images, how):
@@ -463,6 +483,37 @@ class Engine:
             ids.append(self.store.add_item(day, slot, kind, platform, topic, draft["text"], link=url, writer=draft["writer"], checker=draft["checker"],
                                            flags=list(draft["flags"]), payload={"facts": article_share.facts_for(art, url)[:3500]}))
         return ids
+
+    def wiki_published(self, info):
+        """A wiki draft went live: keep the public url, and for one of her articles queue the X/Facebook shares."""
+        info = info or {}
+        url = info.get("public_url") or ""
+        item_id = info.get("item_id")
+        if item_id and url:
+            self.store.exec("UPDATE items SET link = ? WHERE id = ?", (url, int(item_id)))
+        article_id = info.get("article_id")
+        if not article_id:
+            return
+        art = self.store.article(int(article_id))
+        if not art or not art.get("result"):
+            return
+        result = dict(art["result"], public_url=url or art["result"].get("public_url"), published=True)
+        if result.get("shared"):
+            self.store.set_article(art["id"], "done", result=result)
+            return
+        day = self.next_list_day()
+        ids = self.make_article_shares(dict(art, result=result), day)
+        self.store.set_article(art["id"], "done", result=dict(result, shared=True))
+        log("article %d is published: %d share item(s) made for the %s list" % (art["id"], len(ids), day))
+
+    def publish_tap(self, draft_id):
+        ok, text, info = site_publish.tap_publish(self.door, self.store, draft_id)
+        if ok:
+            try:
+                self.wiki_published(info)
+            except Exception as err:
+                log("after wiki publish: %s" % str(err)[:120])
+        return text
 
     def check_published_articles(self):
         """Has the owner published one of her articles? (the door lists Pixin's pages with their status) Then its shares go into the next list."""
@@ -1291,8 +1342,8 @@ class Engine:
                     log("could not send: %s" % err)
 
     def button(self, data):
-        """An inline Show / Approve / Skip / Answer button. Old Yes / No / Edit buttons still work."""
-        m = re.fullmatch(r"([ynesak]):(\d{1,4})", str(data or ""))
+        """An inline Show / Approve / Skip / Answer / Publish button. Old Yes / No / Edit buttons still work."""
+        m = re.fullmatch(r"([ynesakpd]):(\d{1,10})", str(data or ""))
         if not m:
             return "I did not understand that button. Type help to see the commands."
         kind, n = m.group(1), int(m.group(2))
@@ -1305,6 +1356,10 @@ class Engine:
         if kind == "k":
             now = calendar.now_sast(clock())
             return events_mod.handle(self.store, "event skip %d" % n, now.date(), now) or "I could not skip that event."
+        if kind == "p":
+            return self.publish_tap(n)
+        if kind == "d":
+            return site_publish.tap_keep(self.store, n)
         return self.approvals.handle("yes %d" % n if kind == "y" else "no %d" % n)
 
     def poll_once(self, timeout=25):
@@ -1315,6 +1370,7 @@ class Engine:
         handled = 0
         for msg in self.bot.messages(offset, timeout):
             self.store.put("tg_offset", msg["update_id"] + 1)
+            self.approvals.reply_markup = None
             if msg.get("callback_id"):
                 try:
                     self.bot.answer_callback(msg["callback_id"], "" if msg["chat"] else "Only the owner can use these buttons.")
@@ -1324,7 +1380,7 @@ class Engine:
                     continue
                 reply = self.button(msg.get("callback_data") or "")
                 try:
-                    self.bot.send(reply)
+                    self.bot.send(reply, reply_markup=self.approvals.reply_markup)
                 except telegram.TelegramError as err:
                     log("could not send the button reply: %s" % err)
                 handled += 1
@@ -1332,11 +1388,13 @@ class Engine:
             if msg["chat"] is None or not (msg["text"] or msg["document"] or msg["photos"]):
                 continue
             reply = self.intake.handle(msg)
+            markup = None
             if reply is None:
                 if not msg["text"]:
                     continue
                 reply = self.approvals.handle(msg["text"], reply_to=msg.get("reply_to") or "")
-            self.bot.send(reply)
+                markup = self.approvals.reply_markup
+            self.bot.send(reply, reply_markup=markup)
             handled += 1
         return handled
 

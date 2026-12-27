@@ -4,11 +4,12 @@
   wiki_search        find published wiki pages
   wiki_read          read one published page
   game_lookup        ask the site's game-knowledge engine (code-written answers with named sources, no language model)
-  wiki_create_draft  save a wiki DRAFT (never public; the owner approves it in /admin)
+  wiki_create_draft  save a wiki DRAFT (the chat cannot publish; Telegram Publish or /admin/pixin does)
   list_my_drafts     see his own drafts and whether they were approved
   pixin_status       read-only: his jobs, queue, calendar, health, logs, versions; section "doctor" says what is wrong and what to do
 
-There is no publish, edit, delete, file, web or shell tool here, and none can be added from the chat. The agent starts
+There is no publish, edit, delete, file, web or shell tool here, and none can be added from the chat. Publishing a saved
+draft is a Telegram /admin/pixin action, not a chat tool. The agent starts
 this program with a filtered environment: only PIXIN_WIKI_TOKEN and PIXIN_WIKI_BASE_URL reach it.
 
 Plain JSON-RPC over stdin/stdout (newline-delimited), standard library only, so it does not depend on the agent's MCP SDK

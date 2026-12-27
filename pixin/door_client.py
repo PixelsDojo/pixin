@@ -1,8 +1,9 @@
 """Client for the Pixels Dojo wiki door (/api/pixin/*). Standard library only.
 
-The ONLY way Pixin reads the wiki and the game data, and the ONLY way he writes: drafts, nothing else.
-The door itself (routes/pixin-door.js in the site repo) enforces the rules (the server forces status=draft and the author,
-refuses status/author fields, has no publish, edit or delete). This client adds nothing that could weaken them.
+The ONLY way Pixin reads the wiki and the game data, and the way he writes drafts. Publishing a draft is a separate
+door call, used only after the owner taps Publish on Telegram or turns on Auto-publish in /admin/pixin.
+The door itself (routes/pixin-door.js in the site repo) still forces new pages to status=draft and refuses status/author
+fields on create. This client adds nothing that could weaken those create rules.
 
 Environment (names only; values are never printed, logged or put into an error message):
   PIXIN_WIKI_TOKEN      the door's bearer token (the same value is set on the site service)
@@ -113,7 +114,7 @@ class DoorClient:
             raise DoorError("The wiki door is rate limiting this client (429): %s" % msg, 429, kind="rate_limited", retry_after=wait or None)
         if status == 503:
             raise DoorError("The game data is still starting up (503). Try again in a minute.", 503, kind="warming")
-        if status in (400, 404, 405, 409, 413):
+        if status in (400, 403, 404, 405, 409, 413):
             raise DoorError("The wiki door said no (%d): %s" % (status, msg), status, problems, kind="refused")
         raise DoorError("The wiki door failed (%d): %s" % (status, msg), status, problems)
 
@@ -136,6 +137,27 @@ class DoorClient:
 
     def create_draft(self, payload):
         return self._request("POST", "/wiki/drafts", body=payload)
+
+    def get_settings(self):
+        """Publish settings from the site. If the route is not deployed yet, treat publishing as off."""
+        try:
+            data = self._request("GET", "/settings")
+        except DoorError as err:
+            if err.status in (404, 405):
+                return {"publish_mode": "off"}
+            raise
+        if not isinstance(data, dict):
+            return {"publish_mode": "off"}
+        mode = data.get("publish_mode")
+        if mode not in ("off", "approval", "auto"):
+            data = dict(data)
+            data["publish_mode"] = "off"
+        return data
+
+    def publish_draft(self, draft_id, approved_by="telegram"):
+        """Publish one wiki draft. approved_by is 'telegram' (1-tap) or 'auto' (the site's Auto-publish toggle)."""
+        who = approved_by if approved_by in ("telegram", "auto") else "telegram"
+        return self._request("POST", "/wiki/drafts/%s/publish" % int(draft_id), body={"approved_by": who})
 
     def create_suggestion(self, payload):
         """A SUGGESTED edit to an existing page (stored as pending; the owner approves it in /admin/suggestions)."""
