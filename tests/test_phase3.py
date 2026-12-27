@@ -58,6 +58,7 @@ class CodesServer:
         }
         self.status = status
         self.hits = 0
+        self.auth = []
         outer = self
 
         class H(BaseHTTPRequestHandler):
@@ -66,6 +67,7 @@ class CodesServer:
 
             def do_GET(self):
                 outer.hits += 1
+                outer.auth.append(self.headers.get("Authorization") or "")
                 if self.path.split("?")[0] != "/api/pixin/creator-codes":
                     self.send_response(404)
                     self.end_headers()
@@ -126,6 +128,30 @@ class CreatorCodeTests(unittest.TestCase):
         creator_codes.clear_cache()
         os.environ["PIXELSDOJO_SITE_URL"] = "http://127.0.0.1:1"
         self.assertEqual(creator_codes.fetch_codes(force=True), {})
+
+    def test_live_creators_wrapper_and_door_token_header(self):
+        payload = {
+            "ok": True,
+            "creators": [
+                {"x_handle": "@FarmQueen", "display_name": "Farm Queen", "creator_code": "FARMQUEEN",
+                 "platform": "x", "notes": "listed"},
+                {"x_handle": "builderbob", "display_name": "Builder Bob", "creator_code": "BUILDBOB",
+                 "platform": "x", "notes": ""},
+            ],
+        }
+        parsed = creator_codes.parse_codes(payload)
+        self.assertEqual(parsed, {"farmqueen": "FARMQUEEN", "builderbob": "BUILDBOB"})
+        srv = CodesServer(payload=payload)
+        token = "door-token-0123456789abcdef"
+        try:
+            os.environ["PIXELSDOJO_SITE_URL"] = srv.url
+            os.environ["PIXIN_WIKI_TOKEN"] = token
+            got = creator_codes.fetch_codes(force=True)
+            self.assertEqual(got["farmqueen"], "FARMQUEEN")
+            self.assertEqual(got["builderbob"], "BUILDBOB")
+            self.assertEqual(srv.auth[-1], "Bearer " + token)
+        finally:
+            srv.close()
 
 
 class EventWikiTests(T.Env):

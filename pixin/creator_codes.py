@@ -13,6 +13,8 @@ import time
 import urllib.error
 import urllib.request
 
+from door_client import clean_token
+
 DEFAULT_SITE = "https://www.pixelsdojo.xyz"
 PATH = "/api/pixin/creator-codes"
 CACHE_TTL = 600
@@ -87,7 +89,7 @@ def parse_codes(data):
     out = {}
     if isinstance(data, dict):
         rows = None
-        for key in ("codes", "creator_codes", "creatorCodes", "items", "data", "results"):
+        for key in ("codes", "creator_codes", "creatorCodes", "creators", "items", "data", "results"):
             if isinstance(data.get(key), list):
                 rows = data.get(key)
                 break
@@ -129,7 +131,12 @@ def fetch_codes(opener=None, env=None, now=None, ttl=None, force=False):
             and (now - _cache["at"]) < ttl):
         return dict(_cache["codes"])
     opener = opener or urllib.request.urlopen
-    req = urllib.request.Request(url, method="GET", headers={"Accept": "application/json", "User-Agent": USER_AGENT})
+    headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
+    env_map = os.environ if env is None else env
+    token = clean_token(env_map.get("PIXIN_WIKI_TOKEN"))
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    req = urllib.request.Request(url, method="GET", headers=headers)
     codes = {}
     try:
         with opener(req, timeout=TIMEOUT) as resp:
