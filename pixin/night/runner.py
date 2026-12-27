@@ -107,7 +107,7 @@ class Engine:
         self.approvals.on_catchup = self.catchup_now                 # "catchup" / "catchup 5" in Telegram
         self.approvals.on_published = self.wiki_published            # a wiki draft went live: store the url and queue shares
         self.intake = intake_mod.Intake(store, bot, log=log, now_fn=lambda: clock().timestamp(), on_transcript=self.on_transcript, on_article=self.on_article, on_change=self.write_ama_file, on_share=self.share_now, on_ama_date=self.ama_set_date,
-                                    day_fn=lambda: calendar.day_str(calendar.now_sast(clock())))
+                                    on_ama_fetch=self.ama_fetch_command, day_fn=lambda: calendar.day_str(calendar.now_sast(clock())))
 
     def on_transcript(self, row, transcript_id):
         log("ama_content: the transcript of \"%s\" is saved; the X thread and the wiki draft are made at 02:30 SAST for the 04:30 list" % row["title"][:60])
@@ -800,7 +800,35 @@ class Engine:
         ama_mod.purge_old(self.store, log)
         new = ama_mod.detect(self.store, xf=self.xf, now=clock().astimezone(datetime.timezone.utc).replace(tzinfo=None), log=log)
         log("ama_watch: %d new AMA/live stream(s)%s; waiting for a transcript: %d" % (len(new), (" (" + "; ".join(new)[:140] + ")") if new else "", len(self.store.amas("waiting"))))
+        try:
+            saved = ama_mod.auto_transcribe(self.store, self.intake, day, log=log)
+            if saved:
+                log("ama_watch: %d AMA transcript(s) fetched automatically" % saved)
+        except Exception as err:
+            log("ama_watch: automatic transcript failed: %s %s" % (type(err).__name__, str(err)[:120]))
         self.write_ama_file()
+
+    def ama_fetch_command(self):
+        """Telegram 'ama fetch': start the same job as run ama_fetch, without blocking the Telegram poll."""
+        reply = self.jobs.handle("amafetch")
+        return reply or ""
+
+    def fetch_ama(self, day, draft=True, feed_fn=None, transcribe_fn=None, now=None):
+        """Detect the latest YouTube AMA, transcribe it, and optionally write the recap. -> the fetch_latest result."""
+        result = ama_mod.fetch_latest(self.store, self.intake, day, feed_fn=feed_fn, xf=self.xf, now=now or clock().astimezone(datetime.timezone.utc).replace(tzinfo=None),
+                                      log=log, transcribe_fn=transcribe_fn)
+        self.write_ama_file()
+        if draft and result.get("ok") and result.get("row") and result["row"].get("transcript_id"):
+            try:
+                self.step_ama_content(day)
+            except Exception as err:
+                log("ama_fetch: the recap could not be made now (%s: %s); the transcript is saved" % (type(err).__name__, str(err)[:120]))
+        if self.bot and result.get("message"):
+            try:
+                self.bot.send(result["message"])
+            except telegram.TelegramError as err:
+                log("ama_fetch: could not send the result: %s" % err)
+        return result
 
     def ama_reminders(self, day, force=False):
         n = ama_mod.send_reminders(self.store, self.bot, day, now=clock().astimezone(datetime.timezone.utc).replace(tzinfo=None), force=force)

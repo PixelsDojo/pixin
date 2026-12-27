@@ -281,3 +281,120 @@ def send_reminders(store, bot, day, now=None, force=False):
     for r in rows:
         store.set_ama(r["n"], reminded=day)
     return len(rows)
+
+
+YT_LINK = re.compile(r"(?:youtube\.com/watch\?v=|youtu\.be/|youtube\.com/embed/|youtube\.com/shorts/)([A-Za-z0-9_-]{11})", re.I)
+
+
+def youtube_url(row):
+    """The public YouTube watch address for an AMA row, or '' when the row has no YouTube link."""
+    raw = " ".join(str(x or "") for x in ((row or {}).get("link"), (row or {}).get("vid")))
+    m = YT_LINK.search(raw)
+    if m:
+        return "https://www.youtube.com/watch?v=" + m.group(1)
+    vid = str((row or {}).get("vid") or "")
+    if re.fullmatch(r"[A-Za-z0-9_-]{11}", vid):
+        return "https://www.youtube.com/watch?v=" + vid
+    return ""
+
+
+def _gemini():
+    import gemini_transcript
+    return gemini_transcript
+
+
+def save_transcript(intake, row, text, via="gemini"):
+    """Save through the same intake path as a pasted transcript. -> (ok, reply)."""
+    from . import intake as intake_mod
+    text = intake_mod.clean_transcript(text or "")
+    if len(text) < 200:
+        return False, "the automatic transcript was only %d characters, so it was not saved" % len(text)
+    intake.store.add_chunk("transcript", row["n"], text, via, intake.now())
+    reply = intake.finish(row, via)
+    return True, reply
+
+
+def tried_today(store, n, day):
+    return store.get("ama_auto_%s_%s" % (day, n)) == "yes"
+
+
+def mark_tried(store, n, day):
+    store.put("ama_auto_%s_%s" % (day, n), "yes")
+
+
+def transcribe_row(store, intake, row, log=print, transcribe_fn=None, day=None, once_a_night=True):
+    """One automatic attempt for a waiting YouTube AMA. Never raises. -> (ok, message)."""
+    gt = _gemini()
+    url = youtube_url(row)
+    if not url:
+        return False, "AMA %d has no YouTube link, so the transcript still has to be pasted" % row["n"]
+    if row.get("status") != "waiting":
+        return False, "AMA %d is already %s" % (row["n"], row.get("status") or "closed")
+    if once_a_night and day and tried_today(store, row["n"], day):
+        return False, "AMA %d was already tried tonight" % row["n"]
+    if not (transcribe_fn or gt.api_key()):
+        log("ama_watch: no GEMINI_API_KEY, so AMA %d still waits for a pasted transcript" % row["n"])
+        return False, "no GEMINI_API_KEY is set, so the transcript still has to be pasted"
+    if once_a_night and day:
+        mark_tried(store, row["n"], day)                                         # marked BEFORE the call: a crash cannot start a tight retry loop
+    try:
+        result = (transcribe_fn or gt.transcribe)(url, log=log)
+        text = (result or {}).get("text") if isinstance(result, dict) else (result or "")
+        ok, reply = save_transcript(intake, store.ama(row["n"]), text, via="gemini")
+        if not ok:
+            log("ama_watch: automatic transcript for AMA %d was not saved (%s)" % (row["n"], reply))
+            return False, reply
+        log("ama_watch: automatic transcript saved for AMA %d (%d characters)" % (row["n"], len(text)))
+        return True, reply
+    except gt.TranscribeError as err:
+        log("ama_watch: automatic transcript for AMA %d failed (%s): %s" % (row["n"], err.kind, str(err)[:160]))
+        return False, "automatic transcript failed (%s): %s" % (err.kind, str(err)[:160])
+    except Exception as err:
+        log("ama_watch: automatic transcript for AMA %d crashed (%s: %s)" % (row["n"], type(err).__name__, str(err)[:120]))
+        return False, "automatic transcript crashed (%s)" % type(err).__name__
+
+
+def auto_transcribe(store, intake, day, log=print, transcribe_fn=None):
+    """Night path: at most one automatic attempt per waiting YouTube AMA. Failures leave the AMA waiting for the Telegram reminder. -> how many saved."""
+    saved = 0
+    for row in list(store.amas("waiting")):
+        if not youtube_url(row):
+            continue
+        ok, reply = transcribe_row(store, intake, row, log=log, transcribe_fn=transcribe_fn, day=day, once_a_night=True)
+        if ok:
+            saved += 1
+            if intake.bot and reply:
+                try:
+                    intake.bot.send(reply)
+                except Exception as err:
+                    log("ama_watch: could not confirm the automatic transcript: %s" % str(err)[:80])
+    return saved
+
+
+def latest_ama(store):
+    """The most recently aired AMA that has a YouTube link, or None."""
+    rows = [r for r in store.amas() if youtube_url(r)]
+    if not rows:
+        return None
+    return sorted(rows, key=lambda r: (r.get("published") or "", r["n"]))[-1]
+
+
+def fetch_latest(store, intake, day, feed_fn=None, xf=None, now=None, log=print, transcribe_fn=None, air_fn=None):
+    """On-demand: detect the latest Pixels YouTube AMA, transcribe it if it is waiting, save through the intake path.
+    -> {"ok", "row", "saved", "message"}."""
+    purge_old(store, log)
+    new = detect(store, feed_fn=feed_fn, xf=xf, now=now, log=log, air_fn=air_fn)
+    if new:
+        log("ama_fetch: %d new AMA/live stream(s): %s" % (len(new), "; ".join(new)[:140]))
+    row = latest_ama(store)
+    if not row:
+        return {"ok": False, "row": None, "saved": False, "message": "I could not find a Pixels YouTube AMA to fetch. Type ama list, or paste the transcript."}
+    if row["status"] == "got" and row.get("transcript_id"):
+        return {"ok": True, "row": row, "saved": False, "message": "AMA %d (\"%s\") already has its transcript. I will write the recap from it." % (row["n"], row["title"])}
+    if row["status"] in ("done", "skipped"):
+        return {"ok": False, "row": row, "saved": False, "message": "The latest AMA %d (\"%s\") is marked %s, so I did not fetch a transcript." % (row["n"], row["title"], row["status"])}
+    ok, detail = transcribe_row(store, intake, row, log=log, transcribe_fn=transcribe_fn, day=day, once_a_night=False)
+    row = store.ama(row["n"])
+    if ok:
+        return {"ok": True, "row": row, "saved": True, "message": detail}
+    return {"ok": False, "row": row, "saved": False, "message": "I could not fetch the transcript for AMA %d (\"%s\"). %s Please paste it, or try ama fetch again later." % (row["n"], row["title"], detail)}

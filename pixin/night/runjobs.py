@@ -22,6 +22,7 @@ STATE_FILE = "telegram-job.json"
 CATALOG = [
     ("night", "night_now", "all of tonight's work now, then your list", "10 to 40 minutes", "main"),
     ("ama", "ama_content", "the AMA recap (X thread and wiki draft) from the transcript you sent, then your list", "10 to 40 minutes", "main"),
+    ("amafetch", "ama_fetch", "finds the latest Pixels YouTube AMA, fetches its transcript, and drafts the recap", "10 to 40 minutes", "main"),
     ("news", "news", "reads the Pixels Post for news and events", "a minute", "main"),
     ("catchup", "catchup", "drafts recent Pixels Post issues that were seen before posting was on, skipping anything already posted", "a few minutes", "main"),
     ("wiki", "ama_wiki", "makes the wiki draft that an AMA recap is missing (when the recap only has its X thread)", "a few minutes", "main"),

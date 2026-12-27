@@ -24,8 +24,9 @@ SHORT_FIX = "fix-short.txt"
 SOUL_SRC = os.environ.get("PIXIN_SOUL_SRC") or os.path.join(HERE, "SOUL.md")
 
 # the number of the release this manual is written for: raised in every release, with one plain line in RELEASES (a test keeps the two in step)
-RELEASE = 22
+RELEASE = 23
 RELEASES = [
+    (23, "Pixin can fetch a waiting AMA transcript himself from the YouTube link, using Gemini, and then write the recap. If that fails he still asks you to paste it. Type ama fetch or run ama_fetch to do the latest AMA now."),
     (22, "When two or more creators post about the same Pixels event, Pixin drafts one English wiki page, flags single-source claims, and credits every contributor with their creator code when the site lists it. If someone tags @pixelsdojo, he drafts one reply in their language, under 280 characters, and asks you on Telegram unless you turn auto-reply on."),
     (21, "A Pixels Post issue that covers several topics is split into one X draft and one wiki draft per topic. Type catchup to draft recent issues that were seen before posting was on, without repeating anything already posted. Drafts have Read / Yes / No / Edit buttons; questions do not. Pixin can credit creators in their own language. After you edit a draft he remembers a short style lesson, never the post itself."),
     (20, "When you tag Pixin on X from your personal account, he can repost that post: at once if Auto-publish is on, or with Repost now / Skip buttons. He also nominates a creator post of the week for Dojo Picks, in any language, with an English summary and Feature / Skip buttons."),
@@ -47,12 +48,12 @@ RELEASES = [
 
 STEP_WORDS = {
     "news": "reads the Pixels Post and news for ideas",
-    "ama_watch": "looks at the Pixels YouTube channel for a new AMA or live stream",
+    "ama_watch": "looks at the Pixels YouTube channel for a new AMA or live stream, and tries to fetch its transcript",
     "x_research": "reads X (Pixels Dojo and @pixels_online posts, read only) for events and news",
     "voice_guide": "learns how you write, until your writing style is saved",
     "slots": "writes the two posts of the day (the daily post and the themed one) and has a second AI helper check them",
     "x_research_retry": "tries X again if the first read failed",
-    "ama_content": "writes the AMA recap (X thread and wiki draft) from a transcript you sent",
+    "ama_content": "writes the AMA recap (X thread and wiki draft) from a transcript that arrived",
     "extras": "writes news posts and the giveaway posts when they are due",
     "suggestions": "suggests up to 3 small fixes to existing wiki pages (missing summaries first, then short pages); you approve or reject each on the site, under Suggested edits",
     "queue_files": "saves the queue backup files in the WebUI",
@@ -268,7 +269,7 @@ Pixin checks himself and says what is wrong and the one thing to do. Do that thi
 
 ## Step 2: the usual problems
 - No list arrived at 04:30: type list. If nothing comes, type status, then run night. If Pixin does not answer at all, redeploy the pixin service in Railway.
-- The AMA recap is missing: make sure you sent the transcript (type ama list: it should say "transcript received"). Then type run ama. (If Telegram is not working: in Railway set PIXIN_RUN_ONCE=ama_content:2, a new number each time, and watch the deploy log, filter pixin-run-once.)
+- The AMA recap is missing: type ama fetch to get the latest YouTube transcript now, or paste it yourself (type ama list: it should say "transcript received"). Then type run ama. (If Telegram is not working: in Railway set PIXIN_RUN_ONCE=ama_content:2, a new number each time, and watch the deploy log, filter pixin-run-once.)
 - The AMA recap has its X thread but no wiki draft: type run wiki. (The wiki draft is saved only when you approve the item, so the drafts list stays empty until then.)
 - A post was skipped: type show dropped to see why. Nothing is lost; you do not have to do anything.
 - Wiki draft was not saved: check that PIXIN_WIKI_TOKEN is exactly the same on the site and on the pixin service, and that the site is up. Then type the same yes again.
