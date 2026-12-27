@@ -129,8 +129,8 @@ class Buttons(T.Env):
         rows = telegram.item_keyboard([question, post])["inline_keyboard"]
         self.assertEqual([b["text"] for b in rows[0]], ["Answer 1", "Skip 1"])
         self.assertEqual([b["callback_data"] for b in rows[0]], ["a:1", "n:1"])
-        self.assertEqual([b["text"] for b in rows[1]], ["Show 2", "Approve 2", "Skip 2"])
-        self.assertEqual([b["callback_data"] for b in rows[1]], ["s:2", "y:2", "n:2"])
+        self.assertEqual([b["text"] for b in rows[1]], ["Read 2", "Yes 2", "No 2", "Edit 2"])
+        self.assertEqual([b["callback_data"] for b in rows[1]], ["s:2", "y:2", "n:2", "e:2"])
 
     def test_event_alert_has_skip_buttons_and_decoded_text(self):
         n = self.store.add_event("k", "winter fun, surprises &amp; big updates!", "https://x/y", "", "")

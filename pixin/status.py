@@ -33,6 +33,7 @@ JOB_HELP = {
     "night_now": "runs every night step for today NOW and sends the approval list now",
     "ama_wiki": "makes the wiki draft that an AMA recap is missing (the recap has its X thread but the wiki step failed)",
     "news": "reads the Pixels Post for news and events (the first night step on its own)",
+    "catchup": "drafts recent Pixels Post issues that were marked seen before posting was on, skipping anything already posted or published",
     "xflux_test": "3 test reads of X (two timelines, one search) to see that the key and the paths work (uses 3 of the 25 daily reads)",
     "tracker": "shows what Pixin's notebook holds: what you approved, the idea bank, today's items",
     "queue": "shows today's list as it would be sent, without sending it",

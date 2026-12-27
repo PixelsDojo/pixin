@@ -5,7 +5,7 @@ import json
 import os
 import re
 
-from . import llm, rules
+from . import lessons, llm, rules
 
 class Dropped(Exception):
     """The draft still failed the checks after two automatic rewrites (or no second provider could check it): the owner gets one line instead of a post."""
@@ -31,7 +31,9 @@ def voice():
 
 
 def system_prompt(platform="X", audience="advanced"):
-    return voice() + "\n\n" + (rules.rules_fb() if platform == "Facebook" else rules.rules_for(audience))
+    extra = lessons.prompt_block()
+    base = voice() + "\n\n" + (rules.rules_fb() if platform == "Facebook" else rules.rules_for(audience))
+    return base + (("\n\n" + extra) if extra else "")
 
 
 PUBLIC_ONLY = ("The post is public text only: never write internal labels, ids or notes about this task (no week codes like 2026-W47, no names with underscores, no words like "
@@ -82,11 +84,13 @@ CHECK_FACTS = 6000          # the checker sees AT LEAST everything the writer sa
 MAX_REWRITES = 2
 
 
-def make(slot, instruction, facts, needs_tag=True, platform="X", log=None, basic_terms=None, tags=(), allow_basic=False, link="", tweets=None, audience="advanced", check_facts=None, allow_link=True):
+def make(slot, instruction, facts, needs_tag=True, platform="X", log=None, basic_terms=None, tags=(), allow_basic=False, link="", tweets=None, audience="advanced", check_facts=None, allow_link=True, allow_thread=None):
     """-> {"text", "writer", "checker", "flags": [..]}. Writes, fixes the mechanical things in code (links, thread split, the @ rule), then checks with code rules, the
     number/handle check against the facts, and the strict fact-checker on ANOTHER provider. Any problem: rewrite (at most 2 rewrites). Still failing:
     raise Dropped(reason). Beginner material raises TooBasic."""
     log = log or (lambda m: None)
+    if allow_thread is None:
+        allow_thread = rules.thread_allowed(slot) or bool(tweets)
     if not allow_link and platform == "X":                                         # X charges more for a post with a link: this kind of post has none
         instruction = re.sub(r"\s*(The one link is \S+|End with the page address\.)", "", instruction) + " Do NOT write any link or URL."
     advanced = audience == "advanced" and not allow_basic                          # the "mid to advanced" rule is only for topics Pixin picks himself
@@ -103,8 +107,8 @@ def make(slot, instruction, facts, needs_tag=True, platform="X", log=None, basic
             text = rules.fb_normalize(rules.clean(res["text"]), link)
             problems = rules.fb_check(text, link)
         else:
-            text = rules.normalize(rules.clean(res["text"]), platform, needs_tag, tags, allow_link=allow_link)
-            problems = rules.rule_check(text, platform, needs_tag, basic_terms)
+            text = rules.normalize(rules.clean(res["text"]), platform, needs_tag, tags, allow_link=allow_link, allow_thread=allow_thread)
+            problems = rules.rule_check(text, platform, needs_tag, basic_terms, allow_thread=allow_thread)
             if tweets and not (tweets[0] <= len(rules.split_thread(text)) <= tweets[1]):
                 problems.append("the thread must have %d to %d tweets (it has %d)" % (tweets[0], tweets[1], len(rules.split_thread(text))))
         wlabel, writer = "%s/%s" % (res["provider"], res["model"]), res["provider"]
@@ -150,6 +154,6 @@ def edit(original, instruction, facts="", log=None, basic_terms=None):
     if facts:
         prompt += "\n\nFACTS:\n" + facts[:2500]
     res = llm.complete(system_prompt(audience="any"), prompt, max_tokens=500, log=log)               # she asked for this edit: no audience rule
-    text = rules.normalize(rules.clean(res["text"]))
-    flags = rules.rule_check(text) + (rules.unsupported_facts(text, facts) if facts else []) + rules.human_flags(text)
+    text = rules.normalize(rules.clean(res["text"]), allow_thread=False)
+    flags = rules.rule_check(text, allow_thread=False) + (rules.unsupported_facts(text, facts) if facts else []) + rules.human_flags(text)
     return {"text": text, "writer": "%s/%s" % (res["provider"], res["model"]), "flags": flags}
