@@ -34,7 +34,8 @@ def plural(n, word, many=None):
 
 # what an item is, in everyday words (used in the daily list)
 KIND_WORDS = {"post": "X post", "news": "News post", "wiki_article": "Wiki article and share posts", "alert": "Heads-up", "voice_guide": "Writing style notes",
-              "question": "Question for you", "thread": "X thread", "giveaway": "Giveaway reminder", "dropped": "Skipped"}
+              "question": "Question for you", "thread": "X thread", "giveaway": "Giveaway reminder", "dropped": "Skipped",
+              "mention_reply": "Reply to an X mention"}
 STATUS_WORDS = {"pending": "still waiting for your answer", "approved": "already approved", "rejected": "already rejected", "answered": "already answered",
                 "dropped": "skipped", "posted": "already posted"}
 

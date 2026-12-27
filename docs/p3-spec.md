@@ -265,7 +265,7 @@ Built on 23 Nov and shipped in release 14 (24 Nov).
 
 ## Later (not planned)
 The project is finished at release 16. These were wished for and are NOT planned or built:
-- replies when someone tags Pixels Dojo (P5)
+- replies when someone tags Pixels Dojo: Phase 3 drafts one reply per tag, in the mention's language, under 280 characters, queued on Telegram unless `PIXIN_MENTION_AUTO_REPLY=on`
 - giveaway checks (likers, tag replies, follow check, a fair logged random spin)
 - Discord
 - Dojo Picks

@@ -61,6 +61,9 @@ CREATE TABLE IF NOT EXISTS giveaway_draws (
   id INTEGER PRIMARY KEY AUTOINCREMENT, giveaway_n INTEGER NOT NULL, method TEXT NOT NULL, seed TEXT, entrants INTEGER, winners TEXT NOT NULL DEFAULT '[]',
   status TEXT NOT NULL DEFAULT 'recorded', created TEXT NOT NULL, note TEXT);
 CREATE TABLE IF NOT EXISTS seen (source TEXT NOT NULL, key TEXT NOT NULL, first_seen TEXT NOT NULL, PRIMARY KEY (source, key));
+CREATE TABLE IF NOT EXISTS mention_replies (
+  tweet_id TEXT PRIMARY KEY, handle TEXT, text TEXT, reply TEXT, language TEXT,
+  status TEXT NOT NULL DEFAULT 'claimed', reply_tweet_id TEXT, created TEXT NOT NULL);
 """
 
 _lock = threading.RLock()
@@ -317,7 +320,7 @@ class Store:
 
     def approved_posts(self, limit=60):
         """Approved items that are posts for the owner to publish by hand, newest decision first."""
-        rows = self.all("SELECT * FROM items WHERE status = 'approved' AND kind IN ('post', 'news', 'thread', 'wiki_article') "
+        rows = self.all("SELECT * FROM items WHERE status = 'approved' AND kind IN ('post', 'news', 'thread', 'wiki_article', 'mention_reply') "
                         "ORDER BY decided DESC, id DESC LIMIT ?", (int(limit),))
         return [self._decode(r) for r in rows]
 

@@ -224,7 +224,7 @@ def sec_queue(ctx):
     out = ["Approval list of %s: %d item(s)." % (day, len(items))]
     for it in items[:14]:
         out.append("%s. %s [%s] %s" % (it["number"] or "-", it["kind"], it["status"], clip(nocode(it["topic"]), 50)))
-    ready = t.all("SELECT id, kind, platform, topic, decided FROM items WHERE status = 'approved' AND kind IN ('post', 'news', 'thread', 'wiki_article') ORDER BY decided DESC LIMIT 12")
+    ready = t.all("SELECT id, kind, platform, topic, decided FROM items WHERE status = 'approved' AND kind IN ('post', 'news', 'thread', 'wiki_article', 'mention_reply') ORDER BY decided DESC LIMIT 12")
     out.append("Ready to post (approved, not yet marked posted): %d%s" % (len(ready), ": " + "; ".join(clip(nocode(r["topic"]), 30) for r in ready[:8]) if ready else "."))
     if ready:
         out.append("To clear Ready to post: on Telegram type posted all (or posted N). The chat cannot do it. Do not show item codes like #25 to the owner; say the topic.")

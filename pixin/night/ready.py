@@ -8,7 +8,8 @@ from . import calendar, rules
 
 FILE = os.environ.get("PIXIN_READY_FILE") or os.path.join(os.environ.get("HERMES_HOME", "/opt/data"), "workspace", "Ready to post.md")
 STALE_DAYS = int(os.environ.get("PIXIN_READY_STALE_DAYS", "7") or 7)
-KIND = {"post": "Post", "news": "News post", "thread": "Thread", "wiki_article": "Post sharing a new wiki article"}
+KIND = {"post": "Post", "news": "News post", "thread": "Thread", "wiki_article": "Post sharing a new wiki article",
+        "mention_reply": "Reply to an X mention"}
 HEADER = ("# Ready to post\n\nNewest first. Each box holds only the final text: copy it and paste it into X. "
           "Approve or reject on Telegram; rejected posts never appear here.\n\n"
           "When you have posted something: Telegram `posted 14` (the number after # in its heading), `posted all`, or the button \"Mark all as posted\" in /admin -> Pixin. "
