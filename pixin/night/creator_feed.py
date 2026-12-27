@@ -19,6 +19,10 @@ def read_timeline(xf, store, handle, with_handle_fallback=False):
     return tweets, 1, ""
 
 
+def owner_handle():
+    return (os.environ.get("PIXIN_OWNER_X_HANDLE") or "lizzylizzysims").strip().lstrip("@") or "lizzylizzysims"
+
+
 def refresh(store, xf, handles, log=print, max_calls=None, reserve=None):
     """Reads the timelines of the listed creators in turn, starting where the last night stopped; keeps their posts for the spotlight.
     -> {"read": [handles], "posts": n, "calls": n, "errors": [str], "left": n}"""

@@ -177,6 +177,12 @@ def fake_xflux(port=0, tweets=None):
                 page2 = q.get("cursor") == ["p2"]
                 chunk = mine[6:] if page2 else mine[:6]
                 return self._json({"data": {"tweets": [dict(t, user={"username": "pixelsdojo"}) for t in chunk]}, "next_cursor": None if page2 else "p2"})
+            owner = (state.get("owner_handle") or "lizzylizzysims").lower()
+            if u.path.lower() == "/api/v1/users/%s/tweets" % owner:
+                rows = state.get("owner_tweets")
+                if rows is None:
+                    return self._json({"data": []})
+                return self._json({"data": [dict(t, user={"username": owner}) for t in rows]})
             if u.path == "/api/v1/users/pixels_online/tweets":                                        # the X-API-v2 shape: data + includes.users + meta.next_token
                 return self._json({"data": [{"id": "9101", "text": "Official: the Neon Zone update is live on Pixels today with new quests and a new area to explore.", "author_id": "55",
                                              "created_at": "2026-11-16T07:00:00Z", "public_metrics": {"like_count": 480, "retweet_count": 90}},

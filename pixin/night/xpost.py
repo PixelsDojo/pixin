@@ -23,7 +23,9 @@ import urllib.request
 from . import calendar, rules
 
 API = "https://api.x.com/2/tweets"
+ME_URL = "https://api.x.com/2/users/me"
 TOKEN_URL = "https://api.x.com/2/oauth2/token"
+USER_STORE = "xpost_user_id"
 VARS = ("X_API_KEY", "X_API_SECRET", "X_ACCESS_TOKEN", "X_ACCESS_TOKEN_SECRET")          # OAuth 1.0a (older apps)
 OAUTH2_REQUIRED = ("X_CLIENT_ID", "X_REFRESH_TOKEN")
 OAUTH2_VARS = ("X_CLIENT_ID", "X_CLIENT_SECRET", "X_REFRESH_TOKEN", "X_ACCESS_TOKEN")
@@ -149,6 +151,48 @@ class Poster:
             return self._tweet_oauth2(text, reply_to)
         return self._tweet_oauth1(text, reply_to)
 
+    def user_id(self):
+        """The authenticated account's numeric id (string). Cached in the tracker. Raises XError."""
+        if self.store is not None:
+            cached = (self.store.get(USER_STORE) or "").strip()
+            if cached.isdigit():
+                return cached
+        data = self._authorized("GET", ME_URL)
+        uid = str(((data or {}).get("data") or {}).get("id") or "")
+        if not uid:
+            raise XError("no user id in the answer", None, "error")
+        if self.store is not None:
+            self.store.put(USER_STORE, uid)
+        return uid
+
+    def repost(self, tweet_id):
+        """Retweet one post as the authenticated account. -> True. Raises XError."""
+        tid = str(tweet_id or "").strip()
+        if not tid:
+            raise XError("no tweet id", None, "error")
+        uid = self.user_id()
+        url = "https://api.x.com/2/users/%s/retweets" % uid
+        data = self._authorized("POST", url, {"tweet_id": tid})
+        if not ((data or {}).get("data") or {}).get("retweeted") and not ((data or {}).get("data") or {}).get("id"):
+            # X answers {"data": {"retweeted": true}}; accept a bare ok as well
+            if not (data or {}).get("data"):
+                raise XError("no retweet confirmation in the answer", None, "error")
+        return True
+
+    def _authorized(self, method, url, body=None):
+        """One X API call with the current login. OAuth 2.0 refreshes once on 401. -> parsed JSON."""
+        if self.mode == "oauth2":
+            token = self._access_token()
+            try:
+                return self._send(method, url, body, "Bearer " + token)
+            except XError as err:
+                if err.status != 401:
+                    raise
+                token = self._refresh()
+                return self._send(method, url, body, "Bearer " + token)
+        header = oauth_header(method, url, self.env)
+        return self._send(method, url, body, header)
+
     def _tweet_oauth1(self, text, reply_to=None):
         return self._send_tweet(text, reply_to, oauth_header("POST", API, self.env))
 
@@ -166,21 +210,27 @@ class Poster:
         body = {"text": text}
         if reply_to:
             body["reply"] = {"in_reply_to_tweet_id": str(reply_to)}
-        req = urllib.request.Request(API, data=json.dumps(body).encode(), method="POST",
-                                     headers={"Authorization": authorization, "Content-Type": "application/json", "User-Agent": "pixin"})
+        data = self._send("POST", API, body, authorization)
+        tid = ((data or {}).get("data") or {}).get("id")
+        if not tid:
+            raise XError("no tweet id in the answer", None, "error")
+        return str(tid)
+
+    def _send(self, method, url, body, authorization):
+        payload = json.dumps(body).encode() if body is not None else None
+        headers = {"Authorization": authorization, "User-Agent": "pixin"}
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(url, data=payload, method=method, headers=headers)
         try:
             with self.opener(req, timeout=TIMEOUT) as resp:
-                data = json.loads(resp.read(200000).decode("utf-8", "replace") or "{}")
+                return json.loads(resp.read(200000).decode("utf-8", "replace") or "{}")
         except urllib.error.HTTPError as err:
             raw = err.read(400).decode("utf-8", "replace")
             kind = "billing" if err.code == 402 or "credits" in raw.lower() or "billing" in raw.lower() else "error"
             raise XError(self._safe("HTTP %d %s" % (err.code, " ".join(raw.split())[:120])), err.code, kind)
         except (urllib.error.URLError, OSError, ValueError) as err:
             raise XError(self._safe(type(err).__name__), None, "network")
-        tid = ((data or {}).get("data") or {}).get("id")
-        if not tid:
-            raise XError("no tweet id in the answer", None, "error")
-        return str(tid)
 
     def _safe(self, text):
         extra = []
@@ -260,6 +310,13 @@ class Poster:
 
 def link_for(tweet_id):
     return "https://x.com/i/status/%s" % tweet_id
+
+
+def repost_tweet(tweet_id, env=None, store=None, opener=None, poster=None):
+    """Retweet tweet_id with the owner's X login (OAuth 2.0 refresh, or the older OAuth 1.0a keys). Standard library only.
+    -> True. Raises XError. Never prints a token."""
+    p = poster or Poster(env, opener=opener, store=store)
+    return p.repost(tweet_id)
 
 
 def _state(store, item_id):

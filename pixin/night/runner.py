@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 
-from . import ama as ama_mod, ama_content, approvals, article_content, article_share, docx as docx_mod, creator_feed, creators as creators_mod, calendar, community_roundup, events as events_mod, logfile, giveaways as giveaways_mod, intake as intake_mod, runjobs, facts as facts_mod, llm, ready, rules, site_publish, sources, store as store_mod, telegram, voice, words, writer, xflux as xflux_mod
+from . import ama as ama_mod, ama_content, approvals, article_content, article_share, docx as docx_mod, creator_feed, creators as creators_mod, calendar, community_roundup, dojo_picks, events as events_mod, logfile, giveaways as giveaways_mod, intake as intake_mod, owner_repost, runjobs, facts as facts_mod, llm, ready, rules, site_publish, sources, store as store_mod, telegram, voice, words, writer, xflux as xflux_mod
 from .calendar import SAST
 import status as status_mod
 
@@ -814,9 +814,10 @@ class Engine:
             log("x_research: no XFLUX_API_KEY, skipped")
             return
         creator_feed.clear_old_blocks(self.store, log)                      # once, after the path fix: forget the old 3-day search block, remembered ids and routes
-        tweets, problem = [], ""
+        tweets, problem, official_ok = [], "", False
         try:
             tweets, used, note = creator_feed.read_timeline(self.xf, self.store, creator_feed.OFFICIAL, with_handle_fallback=True)
+            official_ok = True
             log("x_research: read the @%s timeline (%d posts, %d xflux calls)%s" % (creator_feed.OFFICIAL, len(tweets), used, (" " + note) if note else ""))
         except Exception as err:
             if isinstance(err, xflux_mod.XfluxError) and err.kind == "rate_limit":
@@ -851,6 +852,15 @@ class Engine:
             self.step_events(day)                                          # an event announced on X (the Pixels Post step ran earlier tonight)
         if not retry:
             creator_feed.refresh(self.store, self.xf, creators_mod.get(self.store), log)
+            try:
+                dojo_picks.nominate(self.store, self.door, self.bot, day, log)
+            except Exception as err:
+                log("dojo picks: %s %s" % (type(err).__name__, str(err)[:120]))
+        if official_ok:
+            try:
+                owner_repost.scan(self.store, self.xf, self.door, self.bot, log, now=clock())
+            except Exception as err:
+                log("owner scan: %s %s" % (type(err).__name__, str(err)[:120]))
 
     def step_x_research_retry(self, day):
         if self.store.get("x_retry:" + day) == "yes":
@@ -941,6 +951,11 @@ class Engine:
                         continue
                     self.store.add_item(day, slot, "question", "—", spec["topic"], spec["ask"], idea_id=spec.get("idea_id"))
                     continue
+                if slot == "creator_spotlight":
+                    try:
+                        dojo_picks.nominate(self.store, self.door, self.bot, day, log)
+                    except Exception as err:
+                        log("dojo picks: %s %s" % (type(err).__name__, str(err)[:120]))
                 if slot.startswith("wiki_article"):
                     article, res, problems = self.build_article(spec)
                     ck = writer.ai_check(json.dumps(article)[:2500], spec["facts"], res["provider"], audience=spec.get("audience", "advanced"))
@@ -1330,6 +1345,7 @@ class Engine:
             log("data fix: %s %s" % (type(err).__name__, str(err)[:120]))
         self.events_tick()
         self.xpost_throttled()
+        self.owner_scan_throttled()
         self.chat_requests_throttled()
         self.sync_inbox_throttled()
         self.process_articles_throttled()
@@ -1341,9 +1357,44 @@ class Engine:
                 except telegram.TelegramError as err:
                     log("could not send: %s" % err)
 
+    def owner_scan_throttled(self, every=4 * 3600):
+        """Daytime look at the owner's timeline so a tag is not left until the next night. One xflux call, at most every few hours."""
+        now = time.time()
+        if now - getattr(self, "_owner_scan_at", 0) < every:
+            return
+        last = self.store.get("owner_scan_at")
+        if last:
+            try:
+                if now - float(last) < every:
+                    self._owner_scan_at = now
+                    return
+            except ValueError:
+                pass
+        self._owner_scan_at = now
+        if not (self.xf and self.xf.key) or self.xf.remaining() <= creator_feed.RESERVE:
+            return
+        self.store.put("owner_scan_at", str(now))
+        try:
+            owner_repost.scan(self.store, self.xf, self.door, self.bot, log, now=clock())
+        except Exception as err:
+            log("owner scan: %s %s" % (type(err).__name__, str(err)[:120]))
+
     def button(self, data):
-        """An inline Show / Approve / Skip / Answer / Publish button. Old Yes / No / Edit buttons still work."""
-        m = re.fullmatch(r"([ynesakpd]):(\d{1,10})", str(data or ""))
+        """An inline Show / Approve / Skip / Answer / Publish / Repost / Dojo Picks button. Old Yes / No / Edit buttons still work."""
+        raw = str(data or "")
+        m2 = re.fullmatch(r"(rt|rk):(\d{1,20})", raw)
+        if m2:
+            kind, tid = m2.group(1), m2.group(2)
+            if kind == "rt":
+                return owner_repost.tap_repost(self.store, tid, log=log)
+            return owner_repost.tap_skip(self.store, tid)
+        m3 = re.fullmatch(r"(pf|ps):(\d{1,10})", raw)
+        if m3:
+            kind, n = m3.group(1), int(m3.group(2))
+            if kind == "pf":
+                return dojo_picks.tap_feature(self.store, n, self.door)
+            return dojo_picks.tap_skip(self.store, n)
+        m = re.fullmatch(r"([ynesakpd]):(\d{1,10})", raw)
         if not m:
             return "I did not understand that button. Type help to see the commands."
         kind, n = m.group(1), int(m.group(2))

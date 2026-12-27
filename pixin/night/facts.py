@@ -181,20 +181,34 @@ class Facts:
             return {"ok": False, "topic": "creator spotlight", "ask": "I cannot read X right now, so I cannot find a creator to spotlight. " + ask_tail}
         if not creators_mod.get(self.store):
             return {"ok": False, "topic": "creator spotlight", "ask": "My creator list is empty. Add creators (their X handles) in the admin page, Pixin tab, and I will read their posts. " + ask_tail}
-        best = None
+        from . import dojo_picks
         asof = datetime.datetime.combine(datetime.date.fromisoformat(self.day), datetime.time(12, 0))              # the night job's own day (not the wall clock)
-        for r in self.store.creator_posts(days=8, now=asof):
-            if r["text"].startswith("@") or self.store.covered("creator spotlight " + r["tid"]) or ("creator spotlight " + r["tid"]).lower() in self.skip_topics:
+        best = None
+        ranked = dojo_picks.candidates(self.store, self.door, self.day, days=8)
+        for r in ranked:
+            if self.store.covered("creator spotlight " + r["tid"]) or ("creator spotlight " + r["tid"]).lower() in self.skip_topics:
                 continue
             best = r
             break
         if not best:
+            for r in self.store.creator_posts(days=8, now=asof):
+                if r["text"].startswith("@") or self.store.covered("creator spotlight " + r["tid"]) or ("creator spotlight " + r["tid"]).lower() in self.skip_topics:
+                    continue
+                if dojo_picks.is_spam(r["text"]):
+                    continue
+                best = r
+                break
+        if not best:
             return {"ok": False, "topic": "creator spotlight", "ask": "None of the %d creators on my list has a new post I can spotlight yet. " % len(creators_mod.get(self.store)) + ask_tail}
         handle, url = best["handle"], best["url"] or ("https://twitter.com/%s/status/%s" % (best["handle"], best["tid"]))
+        lang, summary = dojo_picks.describe(best["text"])
+        facts = "Creator: @%s\nTheir post (%s): %s\nLikes: %s\nLanguage: %s" % (handle, url, best["text"][:400], best["likes"], lang)
+        if lang != "en" and summary:
+            facts += "\nEnglish summary: %s" % summary
         return {"ok": True, "topic": "creator spotlight " + best["tid"], "link": SITE, "creator": handle,
-                "facts": "Creator: @%s\nTheir post (%s): %s\nLikes: %s" % (handle, url, best["text"][:400], best["likes"]),
+                "facts": facts,
                 "instruction": "Write ONE post spotlighting this creator's post. Tag the creator (@%s) in the first tweet and say what is good about their post." % handle,
-                "note": "Add this post to Dojo Picks by hand: %s" % url, "audience": "any"}
+                "audience": "any"}
 
     def hints(self):
         return self.tip()

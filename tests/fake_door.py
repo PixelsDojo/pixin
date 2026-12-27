@@ -17,7 +17,7 @@ def make(pages=None):
         {"slug": "tiny", "title": "Tiny page", "summary": "", "category": "Crafting", "difficulty": "Beginner",
          "updated_at": "2020-01-01 10:00:00", "text": "Short.", "words": 1, "keywords": ""}],
         "drafts": [], "calls": [], "lookup_found": True, "token_seen": [], "inbox": [], "amas": None, "acked": [], "states": {}, "files": {}, "images": [], "image_fail": False,
-        "settings": None, "publish_fail": None, "published_today": 0}
+        "settings": None, "publish_fail": None, "published_today": 0, "picks": [], "picks_missing": False, "picks_fail": None}
 
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -83,6 +83,10 @@ def make(pages=None):
                 if state.get("settings") is None:
                     return self._send(404, {"error": "not found"})
                 return self._send(200, dict(state["settings"], published_today=state.get("published_today") or 0))
+            if u.path == "/api/pixin/picks":
+                if state.get("picks_missing"):
+                    return self._send(404, {"error": "not found"})
+                return self._send(200, {"picks": list(state.get("picks") or [])})
             self._send(404, {"error": "not found"})
 
         def do_POST(self):
@@ -111,6 +115,20 @@ def make(pages=None):
                 state["acked"] += body.get("ids") or []
                 state["inbox"] = [i for i in state["inbox"] if i["id"] not in (body.get("ids") or [])]
                 return self._send(200, {"ok": True})
+            if u.path == "/api/pixin/picks":
+                if state.get("picks_missing"):
+                    return self._send(404, {"error": "not found"})
+                if state.get("picks_fail"):
+                    code, err = state["picks_fail"]
+                    return self._send(code, {"error": err})
+                settings = state.get("settings") or {}
+                mode = settings.get("publish_mode") or "approval"
+                who = body.get("approved_by")
+                if mode == "off" or (mode == "approval" and who != "telegram"):
+                    return self._send(403, {"error": "publishing is not allowed"})
+                row = dict(body, id=len(state.setdefault("picks", [])) + 1)
+                state["picks"].append(row)
+                return self._send(200, {"ok": True, "id": row["id"], "url": "https://www.pixelsdojo.xyz/tweets"})
             m = re.match(r"^/api/pixin/wiki/drafts/(\d+)/publish$", u.path)
             if m:
                 if state.get("publish_fail"):

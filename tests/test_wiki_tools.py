@@ -69,6 +69,10 @@ class ClientTests(DoorCase):
         self.assertEqual(self.client.get_settings(), {"publish_mode": "off"})
         self.assertIn(("GET", "/api/pixin/settings"), self.state["calls"])
 
+    def test_list_picks_falls_back_when_the_route_is_missing(self):
+        self.state["picks_missing"] = True
+        self.assertEqual(self.client.list_picks(), {"picks": []})
+
     def test_get_settings_returns_the_site_values(self):
         self.state["settings"] = {"publish_mode": "approval", "daily_publish_limit": 5}
         self.state["published_today"] = 1

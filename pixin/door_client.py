@@ -138,6 +138,31 @@ class DoorClient:
     def create_draft(self, payload):
         return self._request("POST", "/wiki/drafts", body=payload)
 
+    def list_picks(self):
+        """Dojo Picks already on the site. If the route is not live yet, return an empty list."""
+        try:
+            data = self._request("GET", "/picks")
+        except DoorError as err:
+            if err.status in (404, 405):
+                return {"picks": []}
+            raise
+        if not isinstance(data, dict):
+            return {"picks": []}
+        if not isinstance(data.get("picks"), list):
+            data = dict(data)
+            data["picks"] = []
+        return data
+
+    def create_pick(self, tweet_url, tweet_username, tweet_snippet="", language="en", english_summary="",
+                    week_number=None, week_dates="", is_winner=True, approved_by="telegram"):
+        """Add one Dojo Pick. approved_by is 'telegram' (1-tap) or 'auto'. The site may answer 403 when publishing is off or approval is required."""
+        who = approved_by if approved_by in ("telegram", "auto") else "telegram"
+        body = {"tweet_url": tweet_url, "tweet_username": tweet_username, "tweet_snippet": tweet_snippet or "",
+                "language": language or "en", "english_summary": english_summary or "",
+                "week_number": week_number, "week_dates": week_dates or "", "is_winner": bool(is_winner),
+                "approved_by": who}
+        return self._request("POST", "/picks", body=body)
+
     def get_settings(self):
         """Publish settings from the site. If the route is not deployed yet, treat publishing as off."""
         try:
