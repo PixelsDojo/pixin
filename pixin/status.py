@@ -49,6 +49,7 @@ JOB_HELP = {
     "community_roundup_check": "dry run of the community round-up: shows what would be featured; saves nothing",
     "chain": "which AI helpers he uses and why the others are out (no requests are made)",
     "probe": "tests the AI helpers that are not in use now",
+    "archive_backlog": "archives old drafts and queued posts from before a cutoff date, after a backup of the notebook; needs archive_backlog:YYYY-MM-DD",
 }
 
 SECRET_RES = (re.compile(r"(?i)bearer\s+[A-Za-z0-9._~+/=-]{8,}"), re.compile(r"\b\d{6,}:[A-Za-z0-9_-]{20,}\b"), re.compile(r"\bxflux_[A-Za-z0-9_-]{6,}"),

@@ -4,7 +4,7 @@ OAuth 1.0a user context (older apps): X_API_KEY, X_API_SECRET, X_ACCESS_TOKEN, X
 OFF unless X_POSTING is on AND one of those two sets is complete. OAuth 2.0 is used when its required variables are set.
 What it posts: approved X items that are waiting in "Ready to post" (posts, news posts, threads). NOT the wiki-article share posts (their link only exists after the
 owner publishes the article: those stay in Ready to post for her). A thread is posted as replies to its own first tweet.
-When: only in the daytime window (09:00 to 19:00 South African time), at least 2 hours apart, at most 3 a day, the oldest approved first.
+When: only in the daytime window (09:00 to 19:00 South African time), at least 2 hours apart, at most 3 a day, the oldest still-recent approved item first. Approvals older than the Ready to post stale window (PIXIN_READY_STALE_DAYS, default 7) stay in Not posted and are never auto-posted.
 After a post: the item is marked posted, the ledger gets the tweet link, Telegram says "Posted: <topic>". When X refuses: ONE retry (at least 10 minutes later), then a plain
 message and the item stays in Ready to post (it is never tried again by itself). A thread that stopped half way continues from where it stopped: never a double post.
 Never prints a key, token, secret or Authorization header."""
@@ -20,7 +20,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import calendar, rules
+from . import calendar, ready, rules
 
 API = "https://api.x.com/2/tweets"
 ME_URL = "https://api.x.com/2/users/me"
@@ -359,7 +359,9 @@ def due_item(store, now_utc, now_sast):
     day = calendar.day_str(now_sast)
     if int(store.get("xpost_count_" + day, "0") or 0) >= cap:
         return None
-    for it in reversed(store.approved_posts(60)):                         # oldest approval first
+    now = datetime.datetime.fromtimestamp(now_utc, datetime.timezone.utc).replace(tzinfo=None)
+    recent, _stale = ready.split_by_age(store.approved_posts(60), now=now)  # same 7-day window as Ready to post / posted all
+    for it in reversed(recent):                                           # oldest approval first, never the Not posted backlog
         if it["platform"] != "X" or it["kind"] not in KINDS:
             continue
         st = _state(store, it["id"])
