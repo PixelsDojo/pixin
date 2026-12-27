@@ -67,6 +67,7 @@ class Env(unittest.TestCase):
         self.door = door_client.DoorClient(self.door_url, fake_door.TOKEN)
         self.xsrv = nf.fake_xflux()
         self.feedsrv = nf.fake_feed()
+        os.environ["PIXIN_YT_FEED_URL"] = self.feedsrv["url"].rstrip("/") + "/yt"   # AMA detection never hits the real YouTube feed
         self.tg = nf.fake_telegram()
         os.environ["PIXIN_TELEGRAM_API"] = self.tg["url"]
         telegram.API = self.tg["url"]

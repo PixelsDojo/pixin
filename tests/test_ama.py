@@ -49,12 +49,34 @@ class DetectTests(T.Env):
         xf.search = lambda *a, **k: (_ for _ in ()).throw(AssertionError("a second search on the same day"))
         ama.detect(self.store, feed_fn=boom, xf=xf, now=NOW, log=lambda m: None)         # same day: no second call
 
-    def test_an_ama_the_ledger_already_covers_is_not_chased(self):
+    def test_a_ledger_topic_does_not_hide_a_new_youtube_video_id(self):
         self.store.seed()
         cov = self.store.all("SELECT topic FROM ledger WHERE topic LIKE '%AMA%'")
         self.assertTrue(cov)
         xml = YT_XML.replace("Pixels AMA with the team - November", cov[0]["topic"])
-        self.assertEqual(ama.detect(self.store, feed_fn=lambda: ama.parse_youtube_feed(xml), now=NOW, log=lambda m: None), [])
+        self.assertEqual(ama.detect(self.store, feed_fn=lambda: ama.parse_youtube_feed(xml), now=NOW, log=lambda m: None, air_fn=lambda vid: None), [cov[0]["topic"]])
+        self.assertEqual(self.store.amas()[0]["vid"], "AAA11111111")
+
+    def test_a_new_youtube_id_is_a_new_ama_even_when_every_week_has_the_same_title(self):
+        """Weekly Pixels AMAs all use the title 'Pixels Live Stream AMA'. A later video ID is a new AMA even after the first one is in the ledger."""
+        title = "Pixels Live Stream AMA"
+        self.store.add_ama("SsjBfg4vB3I", title, "https://www.youtube.com/watch?v=SsjBfg4vB3I", "2026-11-19 06:08:21", "youtube")
+        self.store.set_ama(1, status="done")
+        self.store.add_ledger("2026-11-20", "AMA", "https://www.youtube.com/watch?v=SsjBfg4vB3I", title, source="ama done (owner: already covered)")
+        self.store.add_ledger("2026-11-21", "X", "", "AMA recap " + title, source="approved")
+        xml = """<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns="http://www.w3.org/2005/Atom">
+ <entry><id>yt:video:8Nt56Xm08gA</id><yt:videoId>8Nt56Xm08gA</yt:videoId><title>Pixels Live Stream AMA</title>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=8Nt56Xm08gA"/><published>2026-12-17T06:27:08+00:00</published></entry>
+ <entry><id>yt:video:SsjBfg4vB3I</id><yt:videoId>SsjBfg4vB3I</yt:videoId><title>Pixels Live Stream AMA</title>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=SsjBfg4vB3I"/><published>2026-11-19T06:08:21+00:00</published></entry>
+</feed>"""
+        now = datetime.datetime(2026, 12, 20, 0, 10, 0)                                 # 20 Dec: the 17 Dec AMA is inside the 10-day lookback
+        new = ama.detect(self.store, feed_fn=lambda: ama.parse_youtube_feed(xml), now=now, log=lambda m: None, air_fn=lambda vid: None)
+        self.assertEqual(new, [title])
+        vids = [r["vid"] for r in self.store.amas()]
+        self.assertEqual(vids, ["SsjBfg4vB3I", "8Nt56Xm08gA"])
+        self.assertEqual(self.store.amas()[1]["status"], "waiting")
 
 
 class CutoffAndFileTests(T.Env):
@@ -201,7 +223,7 @@ class ReminderTests(T.Env):
         bot = self.bot()
         self.assertEqual(ama.send_reminders(self.store, bot, "2026-11-18", now=datetime.datetime(2026, 11, 18, 20, 0)), 0)  # AMA day: no reminder yet
         self.store.put("ama_watch_week", "2026-11-18")
-        self.assertEqual(ama.send_reminders(self.store, bot, "2026-11-19", now=datetime.datetime(2026, 11, 19, 7, 0)), 1)   # Thursday 09:00 SAST after the weekly fetch
+        self.assertEqual(ama.send_reminders(self.store, bot, "2026-11-19", now=datetime.datetime(2026, 11, 19, 11, 0)), 1)   # Thursday 13:00 SAST after the weekly fetch
         self.assertEqual(ama.send_reminders(self.store, bot, "2026-11-19", now=datetime.datetime(2026, 11, 19, 8, 0)), 0)   # once
         self.assertEqual(ama.send_reminders(self.store, bot, "2026-11-20", now=datetime.datetime(2026, 11, 20, 8, 0)), 0)   # no daily nag
         sent = [m["text"] for m in self.tg["sent_fn"]()] if "sent_fn" in self.tg else [m["text"] for m in self.tg["sent"]]

@@ -139,7 +139,7 @@ class AutoTranscriptTests(T.Env):
         real = ama.auto_transcribe
         ama.auto_transcribe = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom"))
         try:
-            eng.step_ama_watch(DAY)
+            eng.weekly_ama_cycle(DAY, feed_fn=lambda: ama.parse_youtube_feed(YT_XML), now=NOW)
         finally:
             ama.auto_transcribe = real
         self.assertTrue(self.store.amas("waiting"))
@@ -148,6 +148,7 @@ class AutoTranscriptTests(T.Env):
     def test_scheduled_watch_skips_days_that_are_not_the_weekly_slot(self):
         self.assertEqual(ama.ama_weekday(), 2)
         self.assertEqual(ama.watch_weekday(), 3)
+        self.assertEqual(ama.WATCH_AT, (11, 10))
         self.assertTrue(ama.is_watch_day("2026-11-19"))
         self.assertFalse(ama.is_watch_day("2026-11-18"))
         self.assertTrue(ama.should_run_weekly_watch(self.store, "2026-11-19"))
@@ -157,11 +158,44 @@ class AutoTranscriptTests(T.Env):
         real = ama.detect
         ama.detect = lambda *a, **k: called.append("detect") or []
         try:
-            eng.step_ama_watch("2026-11-18")                                         # Wednesday: the AMA day itself
+            eng.step_ama_watch("2026-11-19")                                         # night slot never fetches
+            eng.weekly_ama_cycle("2026-11-18")                                       # Wednesday: the AMA day itself
         finally:
             ama.detect = real
         self.assertEqual(called, [])
         self.assertFalse(self.store.get("ama_watch_week"))
+
+    def test_the_weekly_check_adds_only_this_weeks_ama_not_a_backlog(self):
+        self.store.exec("DELETE FROM amas")
+        xml = """<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns="http://www.w3.org/2005/Atom">
+ <entry><yt:videoId>8Nt56Xm08gA</yt:videoId><title>Pixels Live Stream AMA</title>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=8Nt56Xm08gA"/><published>2026-12-17T06:27:08+00:00</published></entry>
+ <entry><yt:videoId>SHQFQjVII4g</yt:videoId><title>Pixels Live Stream AMA</title>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=SHQFQjVII4g"/><published>2026-12-10T06:12:03+00:00</published></entry>
+</feed>"""
+        eng = self.engine()
+        eng.xf = None
+        os.environ["GEMINI_API_KEY"] = ""
+        eng.weekly_ama_cycle("2026-12-17", feed_fn=lambda: ama.parse_youtube_feed(xml), now=datetime.datetime(2026, 12, 17, 9, 10))
+        self.assertEqual([r["vid"] for r in self.store.amas()], ["8Nt56Xm08gA"])
+
+    def test_thursday_0110_does_not_run_the_weekly_check_but_1110_does(self):
+        eng = self.engine()
+        eng.xf = None
+        called = []
+        real = eng.weekly_ama_cycle
+        eng.weekly_ama_cycle = lambda *a, **k: called.append("cycle") or True
+        try:
+            os.environ["PIXIN_NIGHT_NOW"] = T.at("2026-11-19", 1, 10).isoformat()
+            eng.tick()
+            self.assertEqual(called, [])
+            os.environ["PIXIN_NIGHT_NOW"] = T.at("2026-11-19", 11, 10).isoformat()
+            eng.tick()
+            self.assertEqual(called, ["cycle"])
+        finally:
+            eng.weekly_ama_cycle = real
+            os.environ.pop("PIXIN_NIGHT_NOW", None)
 
     def test_manual_ama_fetch_still_works_on_a_non_watch_day(self):
         self.store.exec("DELETE FROM amas")
@@ -169,6 +203,36 @@ class AutoTranscriptTests(T.Env):
                                   log=lambda m: None, transcribe_fn=lambda url, log=print, **kw: {"text": LONG}, air_fn=lambda vid: None)
         self.assertTrue(result["ok"], result)
         self.assertEqual(result["row"]["status"], "got")
+
+    def test_ama_fetch_targets_the_latest_channel_video_even_after_the_lookback_and_does_not_succeed_on_an_old_stored_ama(self):
+        title = "Pixels Live Stream AMA"
+        self.store.exec("DELETE FROM amas")
+        self.store.add_ama("SsjBfg4vB3I", title, "https://www.youtube.com/watch?v=SsjBfg4vB3I", "2026-11-18 16:00:00", "youtube")
+        self.store.add_transcript(1, LONG, via="paste")
+        self.store.exec("UPDATE transcripts SET used = 1 WHERE ama_n = 1")
+        xml = """<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns="http://www.w3.org/2005/Atom">
+ <entry><yt:videoId>8Nt56Xm08gA</yt:videoId><title>Pixels Live Stream AMA</title>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=8Nt56Xm08gA"/><published>2026-12-17T06:27:08+00:00</published></entry>
+ <entry><yt:videoId>SsjBfg4vB3I</yt:videoId><title>Pixels Live Stream AMA</title>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=SsjBfg4vB3I"/><published>2026-11-19T06:08:21+00:00</published></entry>
+</feed>"""
+        logs, calls = [], []
+        now = datetime.datetime(2026, 12, 27, 9, 23)                                  # more than 10 days after 17 Dec
+        result = ama.fetch_latest(self.store, self.it, "2026-12-27", feed_fn=lambda: ama.parse_youtube_feed(xml), now=now,
+                                  log=logs.append, transcribe_fn=lambda url, log=print, **kw: calls.append(url) or {"text": LONG}, air_fn=lambda vid: None)
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(result["saved"])
+        self.assertEqual(result["row"]["vid"], "8Nt56Xm08gA")
+        self.assertEqual(calls, ["https://www.youtube.com/watch?v=8Nt56Xm08gA"])
+        self.assertTrue(any("8Nt56Xm08gA" in l and "youtube.com/watch?v=8Nt56Xm08gA" in l for l in logs), logs)
+        self.store.exec("UPDATE transcripts SET used = 1 WHERE ama_n = ?", (result["row"]["n"],))
+        self.store.add_item("2026-12-27", "ama_recap_%d" % result["row"]["n"], "thread", "X", "AMA recap " + title, "done")
+        again = ama.fetch_latest(self.store, self.it, "2026-12-27", feed_fn=lambda: ama.parse_youtube_feed(xml), now=now,
+                                 log=lambda m: None, transcribe_fn=lambda url, log=print, **kw: {"text": LONG}, air_fn=lambda vid: None)
+        self.assertFalse(again["ok"], again)
+        self.assertFalse(again["useful"])
+        self.assertIn("Nothing new was made", again["message"])
 
 
 if __name__ == "__main__":

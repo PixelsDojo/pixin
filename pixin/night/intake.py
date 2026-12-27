@@ -62,7 +62,7 @@ class Intake:
     def list_text(self):
         rows = self.store.amas()
         if not rows:
-            return "I have not seen any AMA yet. I check the Pixels YouTube channel once a week, the morning after the AMA."
+            return "I have not seen any AMA yet. I check the Pixels YouTube channel once a week, Thursday 11:10 SAST, after the recording is published."
         return "Your AMAs:\n" + "\n".join("%d. %s (%s)%s" % (r["n"], r["title"], {"waiting": "waiting for the transcript", "got": "transcript received", "done": "done", "skipped": "skipped"}.get(r["status"], r["status"]), (" " + r["link"]) if r["link"] else "") for r in rows)
 
     def ama_date_command(self, rest):

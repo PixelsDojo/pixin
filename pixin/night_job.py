@@ -140,9 +140,15 @@ def job_ama_fetch(eng, day):
     """Detect the latest Pixels YouTube AMA, fetch its transcript through Gemini, save it, and write the recap."""
     result = eng.fetch_ama(day, draft=True)
     out(result.get("message") or "ama fetch finished")
-    if result.get("ok"):
+    row = result.get("row") or {}
+    if row:
+        out("AMA %s | %s | %s | %s" % (row.get("n"), row.get("vid") or "", row.get("link") or "", row.get("published") or ""))
+    useful = bool(result.get("saved") or (result.get("ok") and result.get("useful") and row.get("transcript_id")))
+    if useful:
         eng.send_list(day)
-    return 0 if result.get("ok") else 1
+        return 0
+    out("NOTHING USEFUL WAS MADE: ama fetch did not save a new transcript or a new recap.")
+    return 1
 
 
 def job_ama_content(eng, day):
@@ -201,7 +207,7 @@ def job_ama_check(eng, day):
     except Exception as err:
         out("the feed could NOT be read from this server: %s: %s (the night job then uses the @pixels_online posts through xflux)" % (type(err).__name__, str(err)[:160]))
     ama.purge_old(eng.store, out)
-    new = ama.detect(eng.store, xf=eng.xf, log=out)
+    new = ama.detect(eng.store, xf=eng.xf, log=out, lookback_days=None, latest_only=True)
     out("new AMAs added now: %d%s" % (len(new), (" (" + "; ".join(new)[:200] + ")") if new else ""))
     for r in eng.store.amas():
         out("AMA %d [%s] %s | stream %s | last reminder %s" % (r["n"], r["status"], r["title"][:70], ama.sast(r["published"]), r["reminded"] or "never"))
