@@ -94,6 +94,28 @@ class XPostTests(T.Env):
         self.assertEqual([t for t, _ in x.sent], ["gm @pixels_online post 0", "gm @pixels_online post 1", "gm @pixels_online post 2"])
         self.assertEqual(self.tick(at(9, 0, day=26), x), "posted")             # next day
 
+    def test_a_stale_approved_item_is_not_posted_when_a_fresh_one_is_waiting(self):
+        """Ready to post moves approvals older than STALE_DAYS into Not posted, and posted all leaves those there.
+        Auto-posting must skip that backlog and take the fresh approval instead."""
+        stale = self.item("old", "gm @pixels_online old december thread", kind="thread", topic="early December thread")
+        stale_when = datetime.datetime(2026, 11, 25, 10, 0, tzinfo=UTC) - datetime.timedelta(days=ready.STALE_DAYS + 1)
+        self.store.exec("UPDATE items SET decided = ? WHERE id = ?", (stale_when.strftime("%Y-%m-%d %H:%M:%S"), stale))
+        fresh = self.item("neon", "gm @pixels_online neon pass", topic="Neon Pass")
+        fresh_when = datetime.datetime(2026, 11, 25, 10, 0, tzinfo=UTC)
+        self.store.exec("UPDATE items SET decided = ? WHERE id = ?", (fresh_when.strftime("%Y-%m-%d %H:%M:%S"), fresh))
+        x = FakeX()
+        picked = xpost.due_item(self.store, at(12, 0), calendar.now_sast(datetime.datetime.fromtimestamp(at(12, 0), UTC)))
+        self.assertIsNotNone(picked)
+        self.assertEqual(picked["id"], fresh, "auto-posting picked the stale backlog item instead of the fresh approval")
+        self.assertEqual(self.tick((12, 0), x), "posted")
+        self.assertEqual(x.sent, [("gm @pixels_online neon pass", None)])
+        self.assertEqual(self.store.item(stale)["status"], "approved")
+        self.assertEqual(self.store.item(fresh)["status"], "posted")
+        x2 = FakeX()
+        self.assertEqual(self.tick((14, 1), x2), "")                             # the stale leftover is still not auto-posted
+        self.assertEqual(x2.sent, [])
+        self.assertEqual(self.store.item(stale)["status"], "approved")
+
     def test_other_platforms_wiki_shares_and_unapproved_items_are_never_posted(self):
         self.item("fb", "A Facebook post", platform="Facebook")
         self.item("w", "gm new wiki article", kind="wiki_article")
