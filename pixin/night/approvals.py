@@ -200,7 +200,10 @@ class Approvals:
         if cmd[0] == "showdropped":
             return self._show_dropped()
         if cmd[0] == "list":
-            return render_list(self.store, self.list_day())
+            day = self.list_day()
+            pending = [it for it in self.store.number_items(day) if it.get("status", "pending") == "pending"]
+            self.reply_markup = telegram.item_keyboard(pending)
+            return render_list(self.store, day)
         if cmd[0] == "status":
             day = self.list_day()
             items = self.store.items_for(day)

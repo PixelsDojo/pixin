@@ -225,13 +225,6 @@ def normalize_command(text):
 
 
 DRAFT_KINDS = ("post", "news", "thread", "wiki_article", "giveaway", "voice_guide", "alert", "mention_reply")
-PREVIEW_CUT = 60
-
-
-def is_truncated(item):
-    """True when the list line cannot show the whole draft."""
-    text = (item or {}).get("text") or ""
-    return len(text) > PREVIEW_CUT or (item or {}).get("kind") == "wiki_article"
 
 
 def draft_keyboard(item):
@@ -239,12 +232,10 @@ def draft_keyboard(item):
     n = (item or {}).get("number")
     if not n or (item or {}).get("kind") == "question":
         return None
-    row = []
-    if is_truncated(item) or not (item or {}).get("text"):
-        row.append({"text": "Read %d" % n, "callback_data": "s:%d" % n})
-    row += [{"text": "Yes %d" % n, "callback_data": "y:%d" % n},
-            {"text": "No %d" % n, "callback_data": "n:%d" % n},
-            {"text": "Edit %d" % n, "callback_data": "e:%d" % n}]
+    row = [{"text": "Read %d" % n, "callback_data": "s:%d" % n},
+           {"text": "Yes %d" % n, "callback_data": "y:%d" % n},
+           {"text": "No %d" % n, "callback_data": "n:%d" % n},
+           {"text": "Edit %d" % n, "callback_data": "e:%d" % n}]
     return {"inline_keyboard": [row]}
 
 

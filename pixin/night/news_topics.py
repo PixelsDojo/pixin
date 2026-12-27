@@ -30,6 +30,16 @@ def _slug(text):
     return "-".join(words[:6]) or "topic"
 
 
+def _headline(text, fallback=""):
+    """A short topic title from the first sentence, or the fallback family/issue title."""
+    blob = re.sub(r"\s+", " ", str(text or "")).strip()
+    sent = re.split(r"(?<=[.!?])\s+", blob)[0].strip(" .") if blob else ""
+    title = sent or str(fallback or "").strip()
+    if len(title) > 70:
+        title = title[:67].rstrip() + "…"
+    return title
+
+
 def family_of(text):
     blob = text or ""
     for name, rx in FAMILIES:
@@ -72,7 +82,7 @@ def _chunks_from_families(text):
         groups[order[0]].extend(leftover)
     elif leftover:
         return []
-    return [(fam.replace("-", " "), " ".join(groups[fam])) for fam in order if groups[fam]]
+    return [(_headline(" ".join(groups[fam]), fam.replace("-", " ")), " ".join(groups[fam])) for fam in order if groups[fam]]
 
 
 def split_topics(item):
@@ -113,9 +123,8 @@ def split_topics(item):
             continue
         seen.add(slug)
         key = source_key if len(chunks) < 2 and not fam else "%s::%s" % (source_key, slug)
-        label = topic_title if topic_title.lower() != title.lower() else (fam.replace("-", " ") if fam else title)
-        if fam and fam.replace("-", " ") not in label.lower():
-            label = "%s: %s" % (title, fam.replace("-", " "))
+        generic = {title.lower(), (fam or "").replace("-", " "), fam or ""}
+        label = topic_title if topic_title.lower() not in generic else _headline(topic_text, title)
         out.append(dict(base, key=key, title=label[:120], text=topic_text, topic_slug=slug, family=fam))
     if not out:
         out.append(dict(base, key=source_key, title=title, text=text, topic_slug="topic"))
