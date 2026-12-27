@@ -24,6 +24,7 @@ COMMANDS = (
     ("ama", "AMA commands, for example /ama list"),
     ("event", "Events, for example /event list"),
     ("run", "Start a job, for example /run night"),
+    ("catchup", "Catch up recent Pixels Post issues"),
 )
 
 
@@ -223,20 +224,48 @@ def normalize_command(text):
     return (m.group(1).lower() + ((" " + rest) if rest else "")).strip()
 
 
+DRAFT_KINDS = ("post", "news", "thread", "wiki_article", "giveaway", "voice_guide", "alert")
+PREVIEW_CUT = 60
+
+
+def is_truncated(item):
+    """True when the list line cannot show the whole draft."""
+    text = (item or {}).get("text") or ""
+    return len(text) > PREVIEW_CUT or (item or {}).get("kind") == "wiki_article"
+
+
+def draft_keyboard(item):
+    """Read / Yes / No / Edit for one actionable draft. Questions never get these buttons."""
+    n = (item or {}).get("number")
+    if not n or (item or {}).get("kind") == "question":
+        return None
+    row = []
+    if is_truncated(item) or not (item or {}).get("text"):
+        row.append({"text": "Read %d" % n, "callback_data": "s:%d" % n})
+    row += [{"text": "Yes %d" % n, "callback_data": "y:%d" % n},
+            {"text": "No %d" % n, "callback_data": "n:%d" % n},
+            {"text": "Edit %d" % n, "callback_data": "e:%d" % n}]
+    return {"inline_keyboard": [row]}
+
+
 def item_keyboard(items):
-    """Show / Approve / Skip for a post, Answer / Skip for a question. callback_data stays short (Telegram's limit is 64 bytes)."""
+    """Read / Yes / No / Edit for a draft, Answer / Skip for a question. Never Yes/No/Edit on a question or suggestion.
+    callback_data stays short (Telegram's limit is 64 bytes)."""
     rows = []
     for it in items or []:
         n = it.get("number")
         if not n:
             continue
-        if it.get("kind") == "question":
+        kind = it.get("kind") or "post"
+        if kind == "question":
             rows.append([{"text": "Answer %d" % n, "callback_data": "a:%d" % n},
                          {"text": "Skip %d" % n, "callback_data": "n:%d" % n}])
+        elif kind in ("suggestion", "suggest"):
+            continue
         else:
-            rows.append([{"text": "Show %d" % n, "callback_data": "s:%d" % n},
-                         {"text": "Approve %d" % n, "callback_data": "y:%d" % n},
-                         {"text": "Skip %d" % n, "callback_data": "n:%d" % n}])
+            one = draft_keyboard(dict(it, kind=kind, number=n))
+            if one:
+                rows.extend(one["inline_keyboard"])
         if len(rows) >= 30:
             break
     return {"inline_keyboard": rows} if rows else None
@@ -275,7 +304,7 @@ def event_keyboard(rows):
     return {"inline_keyboard": keys} if keys else None
 
 
-COMMAND = re.compile(r"^\s*(yes|y|ok|okay|approve|no|n|skip|edit|show|note|basic|redo|giveaway|winner|runner-?ups?|voice|posted|list|status|help|run)\b\s*(.*)$", re.I | re.S)
+COMMAND = re.compile(r"^\s*(yes|y|ok|okay|approve|no|n|skip|edit|show|read|note|basic|redo|giveaway|winner|runner-?ups?|voice|posted|list|status|help|run|catchup)\b\s*(.*)$", re.I | re.S)
 
 
 def parse_reply(text):
@@ -292,6 +321,10 @@ def parse_reply(text):
         return ("unknown",)
     if cmd == "run":
         return ("run", rest.strip().lower())
+    if cmd == "catchup":
+        return ("catchup", rest.strip())
+    if cmd == "read":
+        cmd = "show"
     if cmd == "help":
         return ("help", rest.lower().rstrip("?.! ")) if rest else ("help",)
     if cmd in ("list", "status"):

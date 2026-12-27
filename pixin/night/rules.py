@@ -1,7 +1,7 @@
 """The voice, the content rules and the deterministic checks (code, not AI): applied to every draft before and after the AI checker."""
 import re
 
-BASELINE_VOICE = """You are Pixin, the bunny ninja of Pixels Dojo (pixelsdojo.xyz). Voice: knowledgeable and to the point, but friendly and helpful. Excited about Pixels, but no hype and no filler (never "Don't miss out!"). Common crypto and gaming abbreviations (gm, lfg, wagmi, idk, tldr) used lightly. Some emojis, not too many. Simple, translator-friendly words. Always English. Not wordy."""
+BASELINE_VOICE = """You are Pixin, the bunny ninja of Pixels Dojo (pixelsdojo.xyz). Voice: knowledgeable and to the point, but friendly and helpful. Excited about Pixels, but no hype and no filler (never "Don't miss out!"). Common crypto and gaming abbreviations (gm, lfg, wagmi, idk, tldr) used lightly. Some emojis, not too many. Simple, translator-friendly words. Not wordy. Own broadcasts default to English. Spotlight a creator in another language in that language, with an English summary. Every X post stays under 280 characters; a short thread is only for a longer AMA recap."""
 
 RULES_CORE = """Rules (all apply):
 - Use ONLY the facts given in FACTS. If a fact is not there, do not write it. Never invent numbers, items, dates or names.
@@ -171,9 +171,15 @@ def link_allowed(slot):
     return str(slot or "").startswith(LINK_SLOT_PREFIXES)
 
 
-def normalize(text, platform="X", needs_tag=True, tags=(), allow_link=True):
+def thread_allowed(slot):
+    """Threads are for longer AMA recaps, article shares and the community round-up. Other X posts stay one tweet under 280."""
+    s = str(slot or "")
+    return s.startswith(("ama", "article_thread", "community"))
+
+
+def normalize(text, platform="X", needs_tag=True, tags=(), allow_link=True, allow_thread=True):
     """The mechanical fixes, done in code (the model is not asked): a Substack link becomes the Pixels Dojo news page; ONE link per post, placed in the last
-    tweet; a post over 280 characters becomes a thread; the post never starts with @ and @pixels_online ends the FIRST tweet."""
+    tweet; a post over 280 characters becomes a thread when threads are allowed; the post never starts with @ and @pixels_online ends the FIRST tweet."""
     if platform != "X":
         return text
     tweets = split_thread(text)
@@ -201,7 +207,10 @@ def normalize(text, platform="X", needs_tag=True, tags=(), allow_link=True):
     out = []
     for i, t in enumerate(body):
         limit = SOFT_MAX - (tag_room if i == 0 else 0) - ((URL_COST + 1) if (link and i == len(body) - 1) else 0)
-        out += _split_text(t, limit) if len(t) > limit else [t]
+        if allow_thread:
+            out += _split_text(t, limit) if len(t) > limit else [t]
+        else:
+            out.append(t)
     if needs_tag:
         out[0] = out[0].rstrip() + " " + tag_line
     if link:
@@ -318,13 +327,15 @@ def internal_label_problems(text):
     return problems
 
 
-def rule_check(text, platform="X", needs_tag=True, basic_terms=None):
+def rule_check(text, platform="X", needs_tag=True, basic_terms=None, allow_thread=True):
     """The problems found by code in a post or thread (a list of plain sentences, empty = nothing found)."""
     problems = []
     hit = basic_hit(text, basic_terms)
     if hit:
         problems.append("too basic: it is about '%s', which is on the never-post list (posts are for mid to advanced players)" % hit)
     tweets = split_thread(text)
+    if not allow_thread and len(tweets) > 1:
+        problems.append("this post must stay one tweet under %d characters (threads are only for longer AMA recaps)" % TWEET_MAX)
     if len(tweets) > MAX_TWEETS:
         problems.append("the thread has %d tweets (at most %d)" % (len(tweets), MAX_TWEETS))
     for i, t in enumerate(tweets, 1):

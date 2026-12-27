@@ -7,7 +7,7 @@ import os
 import re
 import threading
 
-from . import calendar, community_roundup, giveaways, ready, rules, site_publish, telegram, words, writer
+from . import calendar, community_roundup, giveaways, lessons, ready, rules, site_publish, telegram, words, writer
 
 KIND = words.KIND_WORDS
 
@@ -18,7 +18,7 @@ GROUPS = [
     ("daily", "Daily list", [
         "yes 1 3  (approve those)    yes all",
         "no 2  (reject it)",
-        "show 2  (read it in full)    list  (the list again)",
+        "show 2  or read 2  (read it in full)    list  (the list again)",
         "edit 2: shorter  (I rewrite it and send it back)",
         "redo 2  (a NEW topic for that post, not a rewrite)",
         "note 4: <your answer>  (when I ask you a question)",
@@ -32,6 +32,7 @@ GROUPS = [
         "run night  (all of tonight's work now, then your list)",
         "run ama  (the AMA recap from the transcript you sent)",
         "run news  (read the Pixels Post)",
+        "catchup  (draft the last few Pixels Post issues again, skipping anything already posted)    catchup 5",
         "run roundup  (a trial of the Saturday community round-up; saves nothing)",
         "Only one job runs at a time. I say Started, then Done."]),
     ("amas", "AMAs", [
@@ -153,6 +154,7 @@ class Approvals:
         self.on_giveaway = None                     # 'post' / 'winners': draft the giveaway post now (set by the engine)
         self.on_run = None                          # 'run <job>': start a job now (set by the engine)
         self.on_redo = None                         # 'redo N': a new topic for the same post (set by the engine)
+        self.on_catchup = None                      # 'catchup [N]': recent Pixels Post issues (set by the engine)
         self.on_published = None                    # wiki draft went live (set by the engine)
         self.reply_markup = None                    # Telegram buttons for the last reply, if any
 
@@ -191,6 +193,8 @@ class Approvals:
             return answered if answered is not None else "Sorry, I did not get that. Type help to see what you can say."
         if cmd[0] == "run":
             return self.on_run(cmd[1]) if self.on_run else "I cannot start jobs right now."
+        if cmd[0] == "catchup":
+            return self.on_catchup(cmd[1] if len(cmd) > 1 else "") if self.on_catchup else "I cannot catch up the Pixels Post right now."
         if cmd[0] == "redo":
             return self.on_redo(cmd[1]) if self.on_redo else "I cannot make a new post right now."
         if cmd[0] == "showdropped":
@@ -299,6 +303,8 @@ class Approvals:
                 replies.append("Number %s is not on today's list." % n)
             elif action == "show":
                 replies.append(render_item(it, full=True))
+                if it.get("kind") != "question" and it.get("status") == "pending":
+                    self.reply_markup = telegram.draft_keyboard(it)
             elif it["status"] != "pending":
                 replies.append("Number %d is %s." % (n, words.STATUS_WORDS.get(it["status"], it["status"])))
             elif action == "no":
@@ -469,8 +475,14 @@ class Approvals:
         except Exception as err:
             self.log("edit %d failed: %s" % (n, str(err)[:100]))
             return "I could not rewrite number %d just now. Nothing changed. Type the same edit again in a minute." % n
+        before = it["text"]
         self.store.revise(it["id"], out["text"], writer=out["writer"], flags=out["flags"])
         it = self.store.item(it["id"])
+        try:
+            lessons.remember(instruction, before, it["text"])
+        except Exception as err:
+            self.log("style lesson not saved: %s" % str(err)[:80])
+        self.reply_markup = telegram.draft_keyboard(it)
         return "Number %d is rewritten. Here it is:\n%s%s\nType yes %d to approve it." % (n, it["text"], ("".join("\n⚠ " + d for d in words.plain_flags(out["flags"])[0])), n)
 
     def _note(self, n, text):

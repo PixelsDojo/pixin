@@ -5,7 +5,7 @@ import email.utils
 import os
 import re
 
-from . import calendar, events as events_mod
+from . import calendar, events as events_mod, news_topics
 
 SITE = "https://www.pixelsdojo.xyz"
 NEWS_PAGE = SITE + "/news"            # the site's own Pixels Post feed: news posts link here, never straight to Substack
@@ -76,11 +76,13 @@ class Facts:
     def fresh_news(self, within_days=FRESH_DAYS):
         now = datetime.datetime.now(datetime.timezone.utc)
         out = []
-        for it in self.feed:
+        for it in news_topics.expand_feed(self.feed):
             d = parse_date(it.get("published"))
             if d and (now - d).days > within_days:
                 continue
-            if self.store.seen("news-used", it["key"]) or it["key"] in self.used_news or self.store.covered(it["title"]) or it["title"].lower() in self.skip_topics:
+            if it.get("is_ama"):
+                continue
+            if news_topics.topic_handled(self.store, it) or it["key"] in self.used_news or it["title"].lower() in self.skip_topics:
                 continue
             out.append(it)
         return out
@@ -124,9 +126,10 @@ class Facts:
         if news:
             it = news[0]
             self.used_news.add(it["key"])
-            return {"ok": True, "topic": it["title"], "link": NEWS_PAGE, "news_key": it["key"],
-                    "facts": "From the Pixels Post (the game team's official newsletter, so this is confirmed news). The news page is %s\nTitle: %s\n%s" % (NEWS_PAGE, it["title"], it["text"][:1800]),
-                    "instruction": "Write ONE short post telling players this news. Say it is from the Pixels Post. The one link is %s" % NEWS_PAGE, "audience": "any"}
+            source = it.get("source_title") or it["title"]
+            return {"ok": True, "topic": it["title"], "link": NEWS_PAGE, "news_key": it["key"], "news_item": it,
+                    "facts": "From the Pixels Post (the game team's official newsletter, so this is confirmed news). The news page is %s\nIssue: %s\nTopic: %s\n%s" % (NEWS_PAGE, source, it["title"], it["text"][:1800]),
+                    "instruction": "Write ONE short post about THIS topic only. Say it is from the Pixels Post. Stay under 280 characters. The one link is %s" % NEWS_PAGE, "audience": "any"}
         return self.tip()
 
     def companion_promo(self):
@@ -207,7 +210,7 @@ class Facts:
             facts += "\nEnglish summary: %s" % summary
         return {"ok": True, "topic": "creator spotlight " + best["tid"], "link": SITE, "creator": handle,
                 "facts": facts,
-                "instruction": "Write ONE post spotlighting this creator's post. Tag the creator (@%s) in the first tweet and say what is good about their post." % handle,
+                "instruction": "Write ONE post spotlighting this creator's post. Tag the creator (@%s) in the first tweet and say what is good about their post. If the post is not in English, credit the creator in their language when natural and give English readers a clear summary. Never skip the post because of language." % handle,
                 "audience": "any"}
 
     def hints(self):

@@ -31,6 +31,17 @@ def job_night_now(eng, day):
     return 0
 
 
+def job_catchup(eng, day):
+    """Catch up recent Pixels Post issues that were marked seen before drafts were made. Nothing is posted."""
+    n = 4
+    raw = (os.environ.get("PIXIN_CATCHUP") or "").strip()
+    if raw.isdigit():
+        n = int(raw)
+    reply = eng.catchup_now(str(n))
+    out(reply)
+    return 0
+
+
 def job_news(eng, day):
     """The first night step on its own: read the Pixels Post, note what is new, and look for announced events."""
     eng.prepare(day)
@@ -370,7 +381,7 @@ def job_ready_check(eng, day):
     return 0
 
 
-JOBS = {"ama_wiki": job_ama_wiki, "news": job_news, "community_roundup_check": job_community_roundup_check, "community_test": job_community_test, "giveaway_check": job_giveaway_check, "events_check": job_events_check, "creators_check": job_creators_check, "ama_content": job_ama_content, "ama_check": job_ama_check, "ready_check": job_ready_check, "night_now": job_night_now, "xflux_test": job_xflux_test, "tracker": job_tracker, "queue": job_queue, "voice_guide": job_voice_guide, "telegram_test": job_telegram_test}
+JOBS = {"ama_wiki": job_ama_wiki, "catchup": job_catchup, "news": job_news, "community_roundup_check": job_community_roundup_check, "community_test": job_community_test, "giveaway_check": job_giveaway_check, "events_check": job_events_check, "creators_check": job_creators_check, "ama_content": job_ama_content, "ama_check": job_ama_check, "ready_check": job_ready_check, "night_now": job_night_now, "xflux_test": job_xflux_test, "tracker": job_tracker, "queue": job_queue, "voice_guide": job_voice_guide, "telegram_test": job_telegram_test}
 
 
 def main(argv=None):

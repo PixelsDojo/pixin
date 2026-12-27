@@ -24,8 +24,9 @@ SHORT_FIX = "fix-short.txt"
 SOUL_SRC = os.environ.get("PIXIN_SOUL_SRC") or os.path.join(HERE, "SOUL.md")
 
 # the number of the release this manual is written for: raised in every release, with one plain line in RELEASES (a test keeps the two in step)
-RELEASE = 20
+RELEASE = 21
 RELEASES = [
+    (21, "A Pixels Post issue that covers several topics is split into one X draft and one wiki draft per topic. Type catchup to draft recent issues that were seen before posting was on, without repeating anything already posted. Drafts have Read / Yes / No / Edit buttons; questions do not. Pixin can credit creators in their own language. After you edit a draft he remembers a short style lesson, never the post itself."),
     (20, "When you tag Pixin on X from your personal account, he can repost that post: at once if Auto-publish is on, or with Repost now / Skip buttons. He also nominates a creator post of the week for Dojo Picks, in any language, with an English summary and Feature / Skip buttons."),
     (19, "You can change how Pixin writes, the weekday posts, the night times, the auto-post limits and the Telegram help text, from the chat or from the pixin-behaviour folder in the WebUI. He shows the change first and saves only when you say so. A bad edit is ignored and the built-in text is used. Telegram has a command menu, slash commands and Yes / No / Edit buttons. Gemini is no longer used. If X reading is rate-limited, that night's creator reads stop and continue tomorrow."),
     (18, "Pixin can read X again. Since 23 Nov every X read failed because he asked xflux the wrong way (a number instead of the account name, and a wrong search address). Now he reads by name, which also costs one read per creator instead of two. To test it, type run xflux in Telegram (3 reads)."),

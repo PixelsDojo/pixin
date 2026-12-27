@@ -65,7 +65,7 @@ Last updated: 15 Nov 2026. Add to this as new wishes come up; Code builds from i
 - Knowledgeable and to the point, but friendly and helpful.
 - Excited about Pixels, but no hype, no filler ("Don't miss out!").
 - Common crypto/gaming abbreviations (gm, lfg, wagmi, idk, tldr) used lightly.
-- Some emojis, not too many. Simple, translator-friendly words. Always English. Not wordy.
+- Some emojis, not too many. Simple, translator-friendly words. Own broadcasts default to English; creator spotlights may credit a non-English post. Not wordy.
 - Tone learned from the existing Pixels Dojo posts.
 
 ### Content level (from Lizzy, 16 Nov)

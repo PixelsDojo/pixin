@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 
-from . import ama as ama_mod, ama_content, approvals, article_content, article_share, docx as docx_mod, creator_feed, creators as creators_mod, calendar, community_roundup, dojo_picks, events as events_mod, logfile, giveaways as giveaways_mod, intake as intake_mod, owner_repost, runjobs, facts as facts_mod, llm, ready, rules, site_publish, sources, store as store_mod, telegram, voice, words, writer, xflux as xflux_mod
+from . import ama as ama_mod, ama_content, approvals, article_content, article_share, catchup as catchup_mod, docx as docx_mod, creator_feed, creators as creators_mod, calendar, community_roundup, dojo_picks, events as events_mod, logfile, giveaways as giveaways_mod, intake as intake_mod, news_topics, owner_repost, runjobs, facts as facts_mod, llm, ready, rules, site_publish, sources, store as store_mod, telegram, voice, words, writer, xflux as xflux_mod
 from .calendar import SAST
 import status as status_mod
 
@@ -35,7 +35,7 @@ def active_list_at():
         got = None
     return got[1] if got else LIST_AT
 WORKSPACE = os.environ.get("PIXIN_QUEUE_DIR", os.path.join(os.environ.get("HERMES_HOME", "/opt/data"), "workspace", "pixin-queue"))
-MAX_NEWS_EXTRAS = 2
+MAX_NEWS_EXTRAS = 6
 
 
 def log(msg):
@@ -104,6 +104,7 @@ class Engine:
         self.jobs = runjobs.JobRunner(send=self._say, engine_busy=lambda: self.running_step, now=lambda: clock().timestamp(), day_fn=lambda: calendar.day_str(calendar.now_sast(clock())), log=log)
         self.approvals.on_run = self.jobs.handle                    # "run <job>" in Telegram
         self.approvals.on_redo = self.redo_item                      # "redo N" in Telegram
+        self.approvals.on_catchup = self.catchup_now                 # "catchup" / "catchup 5" in Telegram
         self.approvals.on_published = self.wiki_published            # a wiki draft went live: store the url and queue shares
         self.intake = intake_mod.Intake(store, bot, log=log, now_fn=lambda: clock().timestamp(), on_transcript=self.on_transcript, on_article=self.on_article, on_change=self.write_ama_file, on_share=self.share_now, on_ama_date=self.ama_set_date,
                                     day_fn=lambda: calendar.day_str(calendar.now_sast(clock())))
@@ -895,7 +896,8 @@ class Engine:
         audience = spec.get("audience", "advanced")                                  # the "mid to advanced" rule is only for what Pixin picks himself
         linked = rules.link_allowed(slot)                                            # only themed posts that point to a page get a link (X costs more for it); tips and news have none
         draft = writer.make(slot, spec["instruction"], spec["facts"], needs_tag=needs_tag, log=log, audience=audience, tags=tuple(spec.get("tags") or ()),
-                            basic_terms=self.store.too_basic_terms() if audience == "advanced" else None, allow_link=linked)
+                            basic_terms=self.store.too_basic_terms() if audience == "advanced" else None, allow_link=linked,
+                            allow_thread=rules.thread_allowed(slot))
         payload = {"facts": spec["facts"][:3500]}
         if spec.get("note"):
             payload["note"] = spec["note"]
@@ -903,6 +905,61 @@ class Engine:
         item = self.store.add_item(day, slot, kind, "X", topic, draft["text"], link=spec.get("link", "") if linked else "", writer=draft["writer"], checker=draft["checker"],
                                    flags=draft["flags"] + ([spec["note"]] if spec.get("note") else []), payload=payload, idea_id=spec.get("idea_id"))
         return item, draft
+
+    def news_wiki_spec(self, topic):
+        source = topic.get("source_title") or topic.get("title") or "Pixels Post"
+        title = topic.get("title") or source
+        facts = ("From the Pixels Post (official, confirmed). Issue: %s\nTopic: %s\n%s" % (source, title, (topic.get("text") or "")[:1800]))
+        return {"ok": True, "topic": "wiki: " + title, "article_topic": title, "facts": facts, "link": "", "audience": "any",
+                "news_key": topic.get("key"), "news_item": topic}
+
+    def make_news_wiki(self, day, slot, topic):
+        """One focused wiki draft for one Pixels Post topic. -> item id or None."""
+        spec = self.news_wiki_spec(topic)
+        try:
+            article, res, problems = self.build_article(spec)
+        except Exception as err:
+            log("news wiki '%s' could not be written: %s" % (str(topic.get("title"))[:60], str(err)[:120]))
+            return None
+        payload = {"facts": spec["facts"][:3500], "article": article, "news_key": topic.get("key")}
+        flags = list(problems)
+        text = (article.get("title") or spec["article_topic"]) + "\n" + (article.get("summary") or "")
+        return self.store.add_item(day, slot, "wiki_article", "wiki", spec["topic"], text, writer="%s/%s" % (res["provider"], res["model"]),
+                                   flags=flags, payload=payload)
+
+    def draft_news_topic(self, day, topic, slot_prefix="news"):
+        """One topic -> a focused X post and a focused wiki draft. -> list of item ids."""
+        ids = []
+        source = topic.get("source_title") or topic.get("title")
+        spec = {"audience": "any", "topic": topic["title"], "link": facts_mod.NEWS_PAGE, "news_key": topic["key"],
+                "instruction": "Write ONE short news post about THIS topic only. Say it is from the Pixels Post. Stay under 280 characters.",
+                "facts": "From the Pixels Post (official, confirmed). Issue: %s\nTopic: %s\n%s" % (source, topic["title"], (topic.get("text") or "")[:1800])}
+        try:
+            iid, _ = self.make_post(day, slot_prefix, spec, kind="news")
+            ids.append(iid)
+        except writer.Dropped as err:
+            self.drop(day, slot_prefix, topic["title"], err)
+        except writer.TooBasic as err:
+            log("news topic skipped, beginner material (%s)" % str(err)[:100])
+        except llm.LLMUnavailable:
+            raise
+        wiki_id = self.make_news_wiki(day, slot_prefix + "_wiki", topic)
+        if wiki_id:
+            ids.append(wiki_id)
+        self.store.mark_seen("news-used", topic["key"])
+        return ids
+
+    def catchup_now(self, rest=""):
+        n = catchup_mod.parse_n(rest)
+        if self.bot:
+            try:
+                self.bot.send("Catching up the last %d Pixels Post issues now. This can take a few minutes." % n)
+            except telegram.TelegramError:
+                pass
+        try:
+            return catchup_mod.run(self, n)
+        except llm.LLMUnavailable:
+            return "My writing helpers are busy right now, so the catch-up made nothing. Type catchup again in a few minutes."
 
     def drop(self, day, slot, topic, reason, idea_id=None, plain=None):
         """The one-line note for a draft that failed the checks twice. Status 'dropped': never numbered, never approvable, and the slot is not redone."""
@@ -968,6 +1025,8 @@ class Engine:
                     item_id, draft = self.make_post(day, slot, spec)
                 if spec.get("news_key"):
                     self.store.mark_seen("news-used", spec["news_key"])
+                    if spec.get("news_item"):
+                        self.make_news_wiki(day, slot + "_wiki", spec["news_item"])
             except writer.Dropped as err:
                 if spec.get("news_key"):
                     self.store.mark_seen("news-used", spec["news_key"])
@@ -1032,18 +1091,9 @@ class Engine:
                 break
             if it["is_ama"]:
                 continue                                   # AMA threads come with P3a-2 (transcripts)
-            spec = {"audience": "any", "topic": it["title"], "link": facts_mod.NEWS_PAGE, "instruction": "Write ONE short news post. Say it is from the Pixels Post. The one link is " + facts_mod.NEWS_PAGE,
-                    "facts": "From the Pixels Post (official, confirmed). The news page is %s\nTitle: %s\n%s" % (facts_mod.NEWS_PAGE, it["title"], it["text"][:1800])}
             try:
-                self.make_post(day, "news", spec, kind="news")
-                self.store.mark_seen("news-used", it["key"])
+                self.draft_news_topic(day, it, slot_prefix="news")
                 n += 1
-            except writer.Dropped as err:
-                self.store.mark_seen("news-used", it["key"])
-                self.drop(day, "news", it["title"], err)
-            except writer.TooBasic as err:
-                log("news extra skipped, beginner material (%s)" % str(err)[:100])
-                self.store.mark_seen("news-used", it["key"])
             except llm.LLMUnavailable as err:
                 log("news extra: no model (%s)" % str(err)[:100])
                 break
