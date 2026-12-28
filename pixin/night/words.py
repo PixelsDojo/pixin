@@ -50,6 +50,7 @@ def preview(text, n=60):
 _REASONS = [
     (r"community hub|too few usable|hub could not", "I could not get enough from the community hub, so I wrote my normal Saturday post instead."),
     (r"too basic|beginner", "It was too basic for your readers."),
+    (r"retry limit is reached|will not be tried again automatically", "I tried this on several nights and will not try it again by myself. Type ama redo if you want another try."),
     (r"no other provider|could not be read|fact-checker's answer|could not fact-check", "My second reader was not available, so I could not double-check it."),
     (r"is not in the facts|fact-checker|did not match|not in the source", "Something in it did not match what I had read, so I did not trust it."),
     (r"thread must have|too long|characters|over 280|tweet", "It did not fit the post rules (too long or too short)."),

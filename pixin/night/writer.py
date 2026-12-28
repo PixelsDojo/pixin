@@ -30,9 +30,11 @@ def voice():
     return rules.baseline_voice()
 
 
-def system_prompt(platform="X", audience="advanced"):
+def system_prompt(platform="X", audience="advanced", slot=None):
     extra = lessons.prompt_block()
     base = voice() + "\n\n" + (rules.rules_fb() if platform == "Facebook" else rules.rules_for(audience))
+    if platform != "Facebook" and slot:
+        base += "\n\n" + rules.slot_post_rule(slot)
     return base + (("\n\n" + extra) if extra else "")
 
 
@@ -41,8 +43,12 @@ PUBLIC_ONLY = ("The post is public text only: never write internal labels, ids o
 
 
 def write_prompt(slot, instruction, facts, extra="", platform="X"):
-    tail = ("Reply with the post text only: short paragraphs separated by a blank line; the hashtags near the end." if platform == "Facebook"
-            else "Reply with the post text only. For a thread put each tweet on its own and separate tweets with a line containing ---.")
+    if platform == "Facebook":
+        tail = "Reply with the post text only: short paragraphs separated by a blank line; the hashtags near the end."
+    elif rules.thread_allowed(slot):
+        tail = "Reply with the post text only. For a thread put each tweet on its own and separate tweets with a line containing ---."
+    else:
+        tail = "Reply with the post text only: one short tweet, at most 280 characters. Do not write a thread and do not use ---."
     return ("TASK: WRITE\nSLOT: %s (an internal name: never write it)\nWhat to write: %s\n\nFACTS (use only these):\n%s\n\n%s%s%s" % (slot, instruction, facts[:3500], extra, PUBLIC_ONLY, tail))
 
 
@@ -95,7 +101,7 @@ def make(slot, instruction, facts, needs_tag=True, platform="X", log=None, basic
         instruction = re.sub(r"\s*(The one link is \S+|End with the page address\.)", "", instruction) + " Do NOT write any link or URL."
     advanced = audience == "advanced" and not allow_basic                          # the "mid to advanced" rule is only for topics Pixin picks himself
     audience = audience if advanced or audience != "advanced" else "any"
-    system = system_prompt(platform, audience)
+    system = system_prompt(platform, audience, slot=slot)
     if not advanced:
         basic_terms = None                                                          # the too-basic list (Clayum ...) blocks Pixin's own picks only
     res = llm.complete(system, write_prompt(slot, instruction, facts, platform=platform), max_tokens=900 if platform == "Facebook" else 500, log=log)

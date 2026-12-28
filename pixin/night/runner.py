@@ -36,6 +36,13 @@ def active_list_at():
     return got[1] if got else LIST_AT
 WORKSPACE = os.environ.get("PIXIN_QUEUE_DIR", os.path.join(os.environ.get("HERMES_HOME", "/opt/data"), "workspace", "pixin-queue"))
 MAX_NEWS_EXTRAS = 6
+AMA_PROVIDER_RETRIES = 3          # failed nights caused by providers being unavailable, then the transcript is marked used and the report says so
+
+
+def provider_unavailable(err):
+    """True when a draft failed because no second provider could fact-check it (budget, 429, or every other helper down)."""
+    t = str(err or "").lower()
+    return "no other provider" in t or "could not fact-check" in t or "night budget" in t
 
 
 def log(msg):
@@ -662,7 +669,26 @@ class Engine:
         check_facts = ama_content.checker_facts(facts, tr["text"])            # the checks compare with the notes AND the whole transcript (not only the short notes)
         try:
             draft = ama_content.make_thread(facts, tags, log, basic_terms=self.store.too_basic_terms(), check_facts=check_facts)
-        except (writer.Dropped, writer.TooBasic) as err:
+        except writer.TooBasic as err:
+            self.store.exec("UPDATE transcripts SET used = 1 WHERE id = ?", (tr["id"],))
+            self.drop(day, slot, "AMA recap " + title, "the thread: " + str(err))
+            return
+        except writer.Dropped as err:
+            if provider_unavailable(err):
+                retries = int(tr.get("retries") or 0) + 1
+                self.store.exec("UPDATE transcripts SET retries = ? WHERE id = ?", (retries, tr["id"]))
+                if retries >= AMA_PROVIDER_RETRIES:
+                    self.store.exec("UPDATE transcripts SET used = 1 WHERE id = ?", (tr["id"],))
+                    why = ("the thread: %s. Tried %d nights; the retry limit is reached, so this transcript will not be tried again automatically. "
+                           "Type ama redo %d to try again." % (err, retries, row["n"]))
+                    log("ama_content: fact-check helpers unavailable for AMA %d (%d/%d); transcript marked used" % (row["n"], retries, AMA_PROVIDER_RETRIES))
+                    self.drop(day, slot, "AMA recap " + title, why)
+                    return
+                log("ama_content: fact-check helpers unavailable for AMA %d (%d/%d); transcript kept for tomorrow night" % (row["n"], retries, AMA_PROVIDER_RETRIES))
+                self.drop(day, "ama_retry_%d" % row["n"], "AMA recap " + title,
+                          "no other provider could fact-check the thread tonight (%s). Transcript kept: retry tomorrow night (%d of %d), or now PIXIN_RUN_ONCE=ama_content:2"
+                          % (str(err)[:80], retries, AMA_PROVIDER_RETRIES))
+                return
             self.store.exec("UPDATE transcripts SET used = 1 WHERE id = ?", (tr["id"],))
             self.drop(day, slot, "AMA recap " + title, "the thread: " + str(err))
             return
@@ -1013,6 +1039,9 @@ class Engine:
             ids.append(iid)
         except writer.Dropped as err:
             self.drop(day, slot_prefix, topic["title"], err)
+            if provider_unavailable(err):
+                log("news topic '%s': fact-check helpers unavailable; the topic stays for the next run" % str(topic.get("title"))[:60])
+                return ids
         except writer.TooBasic as err:
             log("news topic skipped, beginner material (%s)" % str(err)[:100])
         except llm.LLMUnavailable:
@@ -1118,8 +1147,10 @@ class Engine:
                     if spec.get("news_item"):
                         self.make_news_wiki(day, slot + "_wiki", spec["news_item"])
             except writer.Dropped as err:
-                if spec.get("news_key"):
+                if spec.get("news_key") and not provider_unavailable(err):
                     self.store.mark_seen("news-used", spec["news_key"])
+                elif spec.get("news_key"):
+                    log("slot %s: fact-check helpers unavailable; news topic stays for the next run" % slot)
                 self.drop(day, slot, spec["topic"], err, spec.get("idea_id"))
             except writer.TooBasic as err:
                 log("slot %s: skipped, beginner material (%s)" % (slot, str(err)[:120]))
