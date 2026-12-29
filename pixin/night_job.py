@@ -301,7 +301,7 @@ def job_community_roundup_check(eng, day):
         out("note: %s" % n)
     out("read: %d open requests; in progress view: %s; funded view: %s" % (len(data["hot"]), "%d" % len(data["progress"]) if data["progress"] is not None else "not readable",
                                                                            "%d" % len(data["funded"]) if data["funded"] is not None else "not readable"))
-    sel = cr.select(eng.store, data, day)
+    sel = cr.select(eng.store, data, day, now=runner.clock())
     out("left out by the content rules (@handle or link in the title, money / token talk, hype, rumours) in ANY view: %d" % sel["excluded"])
     for title, why in sel["excluded_why"][:15]:
         out("  left out: %s | %s" % (title[:80], why))
