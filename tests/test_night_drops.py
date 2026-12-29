@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.join(ROOT, "tests"))
 import fake_provider  # noqa: E402
 import test_night as T  # noqa: E402
 from test_ama_content import BODY  # noqa: E402
-from night import ama_content, behaviour, llm, rules, runner, writer  # noqa: E402
+from night import ama_content, approvals, behaviour, giveaways, llm, rules, runner, writer  # noqa: E402
 
 
 LONG_NEWS = (
@@ -301,6 +301,137 @@ class NewsRetry(T.Env):
         ids = eng.draft_news_topic(self.DAY, self.TOPIC)
         self.assertTrue(ids)
         self.assertTrue(self.store.seen("news-used", self.TOPIC["key"]))
+
+
+THREAD_EDIT = (
+    "AMA recap with the team. The Neon Zone update is live with 12 new quests. @pixels_online\n---\n"
+    "Speed boots now cost 450 coins in the shop, and farmers asked about the new festival races.\n---\n"
+    "The Farming Festival starts on 20 Nov. All the AMAs: https://www.pixelsdojo.xyz/amas"
+)
+FB_EDIT = (
+    "Friendly check-in from Pixels Dojo. The community hub has several open requests right now, and these are player suggestions, "
+    "not plans from the team. Players are sharing what they would like to see, and voting on the ideas they like most. "
+    "It is a useful way to see what the community cares about this week. You can see the full list on our page.\n\n"
+    "#Pixels #PixelsDojo #Community https://www.pixelsdojo.xyz/community-requests"
+)
+WIKI_THREAD = (
+    "New on the Dojo wiki: how farming works in Pixels. A farm has 12 slots. @pixels_online\n---\n"
+    "Speed boots cost 450 coins in the shop.\n---\n"
+    "Read the full guide: https://www.pixelsdojo.xyz/pages/draft-1"
+)
+WINNER_FACTS = (
+    "GIVEAWAY RESULT (from the owner, confirmed). Winner: @FarmQueen\nRunner-ups: 2nd @PlotKing, 3rd @SeedSower\n"
+    "Prize: a Pixels Land NFT\nRunner-up prizes: 500 coins each for two players"
+)
+LONG_WINNER = (
+    "Congratulations to the monthly giveaway winner and the runner-ups, and thank you to everyone who entered. "
+    "The prize is a Pixels Land NFT, and the runner-up prizes are 500 coins each for two players. "
+    "The draw was random among everyone who qualified, and we are glad so many farmers joined in this month."
+)
+
+
+class EditAndTags(T.Env):
+    DAY = "2026-12-28"
+
+    def test_owner_edit_of_a_thread_wiki_draft_or_facebook_post_keeps_the_content(self):
+        orig = llm.complete
+
+        def fake(system, user, **kw):
+            if "TASK: EDIT" in user:
+                if "Facebook" in user or "#PixelsDojo" in user or "community hub" in user:
+                    return {"text": FB_EDIT, "provider": "p1", "model": "p1-model", "same_provider": False}
+                if "wiki" in user.lower() or "farming works" in user:
+                    return {"text": WIKI_THREAD, "provider": "p1", "model": "p1-model", "same_provider": False}
+                return {"text": THREAD_EDIT, "provider": "p1", "model": "p1-model", "same_provider": False}
+            return orig(system, user, **kw)
+
+        llm.complete = fake
+        try:
+            thread = writer.edit(THREAD_EDIT, "keep every tweet")
+            wiki = writer.edit(WIKI_THREAD, "keep every tweet")
+            fb = writer.edit(FB_EDIT, "keep the facebook post")
+        finally:
+            llm.complete = orig
+        self.assertIn("\n---\n", thread["text"], thread["text"])
+        self.assertGreater(len(rules.split_thread(thread["text"])), 1)
+        self.assertIn("Farming Festival", thread["text"])
+        self.assertIn("https://www.pixelsdojo.xyz/amas", thread["text"])
+        self.assertIn("\n---\n", wiki["text"], wiki["text"])
+        self.assertIn("12 slots", wiki["text"])
+        self.assertGreater(len(fb["text"]), 280, fb["text"])
+        self.assertIn("#PixelsDojo", fb["text"])
+        self.assertIn("community hub", fb["text"])
+
+        self.store.put("list_day", self.DAY)
+        iid = self.store.add_item(self.DAY, "ama_recap_1", "wiki_article", "X", "AMA recap", THREAD_EDIT)
+        self.store.number_items(self.DAY)
+        llm.complete = fake
+        try:
+            reply = approvals.Approvals(self.store, self.door, day_fn=lambda: self.DAY).handle("edit 1: keep every tweet")
+        finally:
+            llm.complete = orig
+        saved = self.store.item(iid)["text"]
+        self.assertIn("Number 1 is rewritten", reply)
+        self.assertIn("\n---\n", saved, saved)
+        self.assertIn("Farming Festival", saved)
+
+    def test_a_trimmed_giveaway_winner_post_keeps_the_winner_handles(self):
+        spec = giveaways.winner_spec({"date": "2026-12-12", "prize": "a Pixels Land NFT", "runner_prizes": "500 coins each"},
+                                     [(1, "FarmQueen"), (2, "PlotKing"), (3, "SeedSower")])
+        kept = rules.normalize(LONG_WINNER, tags=tuple(spec["tags"]), allow_thread=False, allow_link=False)
+        self.assertLessEqual(rules.tweet_len(kept), 280, kept)
+        for handle in spec["tags"] + ["@pixels_online"]:
+            self.assertIn(handle, kept, kept)
+        self.assertTrue(kept.rstrip().endswith("@pixels_online"), kept)
+
+        writes = []
+        orig = llm.complete
+
+        def fake(system, user, **kw):
+            if "TASK: CHECK" in user:
+                return {"text": '{"ok": true, "problems": []}', "provider": "p2", "model": "p2-model", "same_provider": False}
+            writes.append(user)
+            return {"text": LONG_WINNER, "provider": "p1", "model": "p1-model", "same_provider": False}
+
+        llm.complete = fake
+        try:
+            draft = writer.make("giveaway_winner", spec["instruction"], WINNER_FACTS, audience="any", tags=tuple(spec["tags"]), allow_link=False)
+        finally:
+            llm.complete = orig
+        for handle in spec["tags"] + ["@pixels_online"]:
+            self.assertIn(handle, draft["text"], draft["text"])
+        self.assertLessEqual(rules.tweet_len(draft["text"]), 280)
+
+    def test_make_uses_the_same_allow_thread_decision_for_the_prompt_and_the_trim(self):
+        seen = []
+        orig = llm.complete
+
+        def fake(system, user, **kw):
+            seen.append(system + "\n" + user)
+            if "TASK: CHECK" in user:
+                return {"text": '{"ok": true, "problems": []}', "provider": "p2", "model": "p2-model", "same_provider": False}
+            if "one short tweet" in (system + user).lower() or "do not write a thread" in (system + user).lower():
+                return {"text": "gm water crops daily @pixels_online", "provider": "p1", "model": "p1-model", "same_provider": False}
+            return {"text": "AMA recap hook. @pixels_online\n---\nSecond tweet with the confirmed news.", "provider": "p1", "model": "p1-model", "same_provider": False}
+
+        llm.complete = fake
+        try:
+            writer.make("news", "Write a recap.", "Water crops daily. Confirmed news.", audience="any", allow_thread=True, allow_link=False)
+            news_forced_thread = seen[-2] + seen[-1] if len(seen) >= 2 else "\n".join(seen)
+            seen.clear()
+            writer.make("ama_thread", "Write a short note.", "Water crops daily.", audience="any", allow_thread=False, allow_link=False)
+            ama_forced_single = "\n".join(seen)
+            seen.clear()
+            writer.make("news", "Write a recap.", "Confirmed news.", audience="any", tweets=(2, 4), allow_link=False)
+            tweets_forced = "\n".join(seen)
+        finally:
+            llm.complete = orig
+        self.assertIn("---", news_forced_thread)
+        self.assertNotIn("Do not write a thread", news_forced_thread)
+        self.assertIn("one short tweet", ama_forced_single.lower())
+        self.assertIn("Do not write a thread", ama_forced_single)
+        self.assertIn("---", tweets_forced)
+        self.assertNotIn("Do not write a thread", tweets_forced)
 
 
 if __name__ == "__main__":

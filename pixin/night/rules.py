@@ -177,9 +177,11 @@ def thread_allowed(slot):
     return s.startswith(("ama", "article_thread", "community"))
 
 
-def slot_post_rule(slot):
+def slot_post_rule(slot, allow_thread=None):
     """Locked length instruction for this slot. Appended after any behaviour-file override of voice or rules-core."""
-    if thread_allowed(slot):
+    if allow_thread is None:
+        allow_thread = thread_allowed(slot)
+    if allow_thread:
         return ("LOCKED LENGTH: this post may be a thread if it needs more than one tweet. Separate tweets with a line containing ---. "
                 "Each tweet stays at most 280 characters.")
     return ("LOCKED LENGTH: this post is ONE tweet only, at most 280 characters. Write one short tweet. "
@@ -232,7 +234,7 @@ def normalize(text, platform="X", needs_tag=True, tags=(), allow_link=True, allo
         else:
             out[-1] = out[-1].rstrip() + " " + link
     text = SEP.join(out) if len(out) > 1 else out[0]
-    return fit_single_tweet(text) if not allow_thread else text
+    return fit_single_tweet(text, tags=tags) if not allow_thread else text
 
 
 HASHTAG_RE = re.compile(r"(?<!\w)#\w+")
@@ -270,9 +272,29 @@ def _cut_tweet_body(text, limit):
     return (cut[:sp] if sp > 0 else cut).rstrip(" ,;:-\u2013\u2014")
 
 
-def fit_single_tweet(text, limit=TWEET_MAX):
+def _trailing_tag_line(text, tags=()):
+    """The required ending of a single tweet: extra handles (giveaway winners, AMA hosts) and @pixels_online."""
+    wanted = [h if str(h).startswith("@") else "@" + str(h) for h in (tags or ()) if h]
+    if TAG.lower() not in {h.lower() for h in wanted}:
+        wanted.append(TAG)
+    blob = text or ""
+    m = re.search(r"((?:\s*@\w+)+)\s*$", blob)
+    if m:
+        found = re.findall(r"@\w+", m.group(1))
+        if found and found[-1].lower() == TAG.lower():
+            return " ".join(found), blob[:m.start()].rstrip()
+    present = [h for h in wanted if re.search(re.escape(h) + r"\b", blob, re.I)]
+    if present:
+        body = blob
+        for h in present:
+            body = re.sub(r"\s*" + re.escape(h) + r"\b", "", body, flags=re.I)
+        return " ".join(present), re.sub(r"[ \t]{2,}", " ", body).strip()
+    return "", blob
+
+
+def fit_single_tweet(text, limit=TWEET_MAX, tags=()):
     """Mechanical fixes for a one-tweet post: extra emojis and hashtags come off, then a long tweet is trimmed at a sentence or word
-    boundary. The @pixels_online mention and an allowed link stay. The model is not asked."""
+    boundary. The whole tag line (winner handles and @pixels_online) and an allowed link stay. The model is not asked."""
     t = _trim_hashtags(_trim_emojis(text or ""))
     t = re.sub(r"[ \t]{2,}", " ", t).strip()
     if tweet_len(t) <= limit:
@@ -282,12 +304,8 @@ def fit_single_tweet(text, limit=TWEET_MAX):
     body = t
     if link:
         body = re.sub(re.escape(link) + r"[.,)]?", "", body).strip()
-    tag = ""
-    m = re.search(r"(?:^|\s)" + re.escape(TAG) + r"\s*$", body, re.I)
-    if m:
-        tag = TAG
-        body = body[:m.start()].rstrip()
-    suffix = ((" " + tag) if tag else "") + ((" " + link) if link else "")
+    tag_line, body = _trailing_tag_line(body, tags)
+    suffix = ((" " + tag_line) if tag_line else "") + ((" " + link) if link else "")
     room = limit - tweet_len(suffix.lstrip()) if suffix else limit
     if suffix and body:
         room -= 1
