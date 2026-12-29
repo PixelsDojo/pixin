@@ -118,7 +118,9 @@ class Giveaway(T.Env):
         self.assertIn("500 coins", t)
         for step in ("like this post", "tag a friend", "follow @pixelsdojo"):
             self.assertIn(step, t)
-        self.assertTrue(rules.split_thread(t)[0].rstrip().endswith("@pixels_online"))
+        first = rules.split_thread(t)[0]
+        self.assertIn("@pixels_online", first)
+        self.assertTrue(t.rstrip().endswith("use code: DOJO"), t)
         self.assertIn("picked at random", t)
         self.assertEqual(rules.rule_check(t), [])
         self.assertTrue(posts[0]["checker"])                                                # the checker ran (another provider)
@@ -181,7 +183,8 @@ class Giveaway(T.Env):
         w = self.items("giveaway_winner")[0]
         first = rules.split_thread(w["text"])[0]
         self.assertFalse(first.lstrip().startswith("@"))
-        self.assertTrue(first.rstrip().endswith("@pixels_online"))
+        self.assertIn("@pixels_online", first)
+        self.assertTrue(w["text"].rstrip().endswith("use code: DOJO"), w["text"])
         for h in ("@FarmQueen", "@Builder_Bob", "@pixel_pal"):
             self.assertIn(h, w["text"])
         self.assertEqual(rules.unsupported_facts(w["text"], w["payload"]["facts"]), [])

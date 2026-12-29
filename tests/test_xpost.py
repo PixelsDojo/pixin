@@ -68,7 +68,7 @@ class XPostTests(T.Env):
         self.assertEqual(self.tick((8, 59), x), "")                            # before the window
         self.assertEqual(self.tick((19, 0), x), "")                            # after it
         self.assertEqual(self.tick((12, 0), x), "posted")
-        self.assertEqual(x.sent, [("gm @pixels_online one", None)])
+        self.assertEqual(x.sent, [("gm @pixels_online one\nuse code: DOJO", None)])
         self.assertEqual(self.store.item(iid)["status"], "posted")
         row = self.store.one("SELECT link, source FROM ledger WHERE item_id = ? ORDER BY id DESC", (iid,))
         self.assertEqual(row["link"], "https://x.com/i/status/1001")
@@ -91,7 +91,7 @@ class XPostTests(T.Env):
         self.assertEqual(self.tick((11, 1), x), "posted")
         self.assertEqual(self.tick((13, 5), x), "posted")
         self.assertEqual(self.tick((15, 10), x), "")                           # three today: the cap
-        self.assertEqual([t for t, _ in x.sent], ["gm @pixels_online post 0", "gm @pixels_online post 1", "gm @pixels_online post 2"])
+        self.assertEqual([t for t, _ in x.sent], ["gm @pixels_online post 0\nuse code: DOJO", "gm @pixels_online post 1\nuse code: DOJO", "gm @pixels_online post 2\nuse code: DOJO"])
         self.assertEqual(self.tick(at(9, 0, day=26), x), "posted")             # next day
 
     def test_a_stale_approved_item_is_not_posted_when_a_fresh_one_is_waiting(self):
@@ -108,7 +108,7 @@ class XPostTests(T.Env):
         self.assertIsNotNone(picked)
         self.assertEqual(picked["id"], fresh, "auto-posting picked the stale backlog item instead of the fresh approval")
         self.assertEqual(self.tick((12, 0), x), "posted")
-        self.assertEqual(x.sent, [("gm @pixels_online neon pass", None)])
+        self.assertEqual(x.sent, [("gm @pixels_online neon pass\nuse code: DOJO", None)])
         self.assertEqual(self.store.item(stale)["status"], "approved")
         self.assertEqual(self.store.item(fresh)["status"], "posted")
         x2 = FakeX()
@@ -146,7 +146,7 @@ class XPostTests(T.Env):
         self.assertEqual(self.tick((10, 0), x), "retry")
         self.assertEqual(len(x.sent), 1)
         self.assertEqual(self.tick((10, 11), x), "posted")
-        self.assertEqual([t for t, _ in x.sent], ["gm @pixels_online one", "two", "three"])   # tweet 1 was not posted again
+        self.assertEqual([t for t, _ in x.sent], ["gm @pixels_online one", "two", "three\nuse code: DOJO"])   # tweet 1 was not posted again
 
     def test_oauth_header_is_the_documented_one(self):
         # the example from X's own documentation (signature base string for a POST with oauth params)
@@ -169,7 +169,7 @@ class XPostTests(T.Env):
         self.assertEqual(xpost.tick(self.store, self.said.append, self.logs.append, now_utc=at(12), poster=x, env=dict(OAUTH2, X_CLIENT_ID="")), "")
         self.assertEqual(x.sent, [])
         self.assertEqual(xpost.tick(self.store, self.said.append, self.logs.append, now_utc=at(12), poster=x, env=OAUTH2), "posted")
-        self.assertEqual(x.sent, [("gm @pixels_online one", None)])
+        self.assertEqual(x.sent, [("gm @pixels_online one\nuse code: DOJO", None)])
 
 
 class FakeResp:
