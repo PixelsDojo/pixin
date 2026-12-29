@@ -117,8 +117,16 @@ class Help(T.Env):
         self.assertEqual(telegram.parse_reply("help"), ("help",))
 
     def test_a_message_that_is_not_understood_does_not_dump_the_menu(self):
-        r = self.a.handle("blah blah")
-        self.assertEqual(r, "Sorry, I did not get that. Type help to see what you can say.")
+        real = llm.complete
+        llm.complete = lambda *a, **k: (_ for _ in ()).throw(llm.LLMUnavailable("no model could answer"))
+        try:
+            r = self.a.handle("blah blah")
+        finally:
+            llm.complete = real
+        self.assertNotIn("yes 1 3", r)
+        self.assertNotIn("Daily list", r)
+        self.assertIn("type a command", r.lower())
+        self.assertIn("help", r.lower())
 
     def test_every_command_in_the_help_still_parses(self):
         for cmd in ("yes 1 3", "no 2", "show 2", "list", "edit 2: shorter", "note 4: x", "basic 2", "basic: clayum", "posted 14", "posted all", "voice: a post", "status",

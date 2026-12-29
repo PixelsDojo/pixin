@@ -711,7 +711,14 @@ class ApprovalTests(Env):
         self.assertEqual(self.store.get("giveaway_date"), "2026-12-12")
         self.assertIn("3 waiting for your answer", self.a.handle("status"))
         self.assertIn("Hi Lizzy, it is Monday 16 Nov", self.a.handle("list"))
-        self.assertIn("did not get that", self.a.handle("blah"))
+        real = llm.complete
+        llm.complete = lambda *a, **k: (_ for _ in ()).throw(llm.LLMUnavailable("no model could answer"))
+        try:
+            fallback = self.a.handle("blah")
+        finally:
+            llm.complete = real
+        self.assertIn("type a command", fallback.lower())
+        self.assertNotIn("Daily list", fallback)
         self.assertIn("not on today's list", self.a.handle("yes 9"))
 
     def test_a_question_is_answered_with_note_and_cannot_be_approved(self):

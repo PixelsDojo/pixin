@@ -3,11 +3,12 @@ An approved item is recorded in the tracker and its final text is sent back for 
 article, a wiki DRAFT is created through the wiki door). Publishing that draft happens only after a Telegram Publish tap
 or when Auto-publish is on in /admin/pixin."""
 import datetime
+import json
 import os
 import re
 import threading
 
-from . import calendar, community_roundup, giveaways, lessons, mentions, ready, rules, site_publish, telegram, words, writer
+from . import calendar, community_roundup, giveaways, lessons, llm, mentions, natural, ready, rules, runjobs, site_publish, telegram, words, writer
 
 KIND = words.KIND_WORDS
 
@@ -82,6 +83,7 @@ def help_text(which=""):
         out.append("%s (help %s)" % (title, key))
         out += ["  " + l for l in lines]
         out.append("")
+    out.append("You can also just type normally, for example: show me the wiki one, or approve both.")
     out.append("Approved posts wait in your 'Ready to post' file in the WebUI.")
     return "\n".join(out)
 
@@ -98,12 +100,72 @@ def label(item):
     return KIND.get(item["kind"], item["kind"].title())
 
 
+def article_plain(article):
+    """The wiki draft as plain text: title, summary, then every block. No length cap: Telegram splits a long reply."""
+    if not isinstance(article, dict):
+        return ""
+    out = []
+    title = (article.get("title") or "").strip()
+    summary = (article.get("summary") or "").strip()
+    if title:
+        out.append(title)
+    if summary:
+        out.append(summary)
+    for b in article.get("blocks") or []:
+        if not isinstance(b, dict):
+            continue
+        kind = b.get("type")
+        if kind in ("h2", "h3"):
+            text = str(b.get("text") or "").strip()
+            if text:
+                out.append(text)
+        elif kind in ("ul", "ol"):
+            out += ["- " + str(i) for i in (b.get("items") or []) if str(i).strip()]
+        elif kind in ("img", "youtube"):
+            cap = str(b.get("caption") or b.get("text") or "").strip()
+            if cap:
+                out.append(cap)
+        elif b.get("text"):
+            out.append(str(b["text"]).strip())
+    return "\n".join(x for x in out if x)
+
+
+def _article_of(it):
+    payload = it.get("payload") if isinstance(it, dict) else None
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except ValueError:
+            payload = None
+    if not isinstance(payload, dict):
+        return None
+    art = payload.get("article")
+    return art if isinstance(art, dict) else None
+
+
 def render_item(it, full=False):
-    """'show N': the whole draft, then the technical details (who wrote it, who checked it, what was flagged)."""
+    """'show N': the whole draft, then the technical details (who wrote it, who checked it, what was flagged).
+    A wiki_article stores the article body in payload.article; the text field is often only the title and summary
+    (event / news wikis) or the share post (daily wiki slots). Read always shows the full article."""
     head = "%d. %s" % (it["number"], label(it))
-    body = it["text"] if full or len(it["text"]) < 900 else it["text"][:880] + "…"
-    lines = [head, body]
-    if it["link"] and it["link"] not in it["text"]:
+    article = _article_of(it)
+    article_text = article_plain(article) if article else ""
+    text = it.get("text") or ""
+    lines = [head]
+    if article_text and (full or it.get("kind") == "wiki_article"):
+        lines.append(article_text)
+        title_summary = ""
+        if article:
+            title_summary = ((article.get("title") or "") + "\n" + (article.get("summary") or "")).strip()
+        share = text.strip()
+        if share and share != title_summary and share not in article_text:
+            body = share if full or len(share) < 900 else share[:880] + "…"
+            lines.append("Share post:")
+            lines.append(body)
+    else:
+        body = text if full or len(text) < 900 else text[:880] + "…"
+        lines.append(body)
+    if it["link"] and it["link"] not in text and it["link"] not in article_text:
         lines.append(it["link"])
     doubts, notes = words.plain_flags(it["flags"], it.get("number"))
     for d in doubts:
@@ -189,11 +251,27 @@ class Approvals:
         self.reply_markup = None
         cmd = telegram.parse_reply(text)
         if cmd[0] == "help":
+            self.store.put("nl_pending", "")
             return help_text(cmd[1] if len(cmd) > 1 else "")
         if cmd[0] == "unknown":
+            pending = self._pending_confirm(text)
+            if pending is not None:
+                return pending
             answered = self._natural_answer(text, reply_to)
-            return answered if answered is not None else "Sorry, I did not get that. Type help to see what you can say."
+            if answered is not None:
+                return answered
+            return self._natural_command(text)
+        self.store.put("nl_pending", "")
         if cmd[0] == "run":
+            rest = (cmd[1] or "").strip()
+            if rest and not runjobs.lookup(rest):
+                pending = self._pending_confirm(text)
+                if pending is not None:
+                    return pending
+                answered = self._natural_answer(text, reply_to)
+                if answered is not None:
+                    return answered
+                return self._natural_command(text)
             return self.on_run(cmd[1]) if self.on_run else "I cannot start jobs right now."
         if cmd[0] == "catchup":
             return self.on_catchup(cmd[1] if len(cmd) > 1 else "") if self.on_catchup else "I cannot catch up the Pixels Post right now."
@@ -247,6 +325,70 @@ class Approvals:
         if cmd[0] == "note":
             return self._note(cmd[1][0], cmd[2])
         return HELP
+
+    def _today_pending(self):
+        return [it for it in self.store.number_items(self.list_day()) if it.get("status", "pending") == "pending"]
+
+    def _pending_confirm(self, text):
+        """A Yes/No while a natural-language action is waiting. Anything else is a new message."""
+        raw = (self.store.get("nl_pending") or "").strip()
+        if not raw:
+            return None
+        word = re.sub(r"[^a-z]+", "", (text or "").strip().lower())
+        if word in ("yes", "y", "ok", "okay", "approve"):
+            return self.confirm_nl(True)
+        if word in ("no", "n", "cancel", "stop"):
+            return self.confirm_nl(False)
+        return None
+
+    def confirm_nl(self, yes):
+        """The Yes/No tap (or typed yes/no) after Pixin said what he understood."""
+        raw = (self.store.get("nl_pending") or "").strip()
+        self.store.put("nl_pending", "")
+        if not raw:
+            return "Nothing is waiting for a yes or no."
+        if not yes:
+            return "OK, I left it as it was."
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            return "OK, I left it as it was."
+        commands = data.get("commands") if isinstance(data, dict) else None
+        if not isinstance(commands, list) or not commands:
+            return "OK, I left it as it was."
+        return self._run_commands(commands)
+
+    def _run_commands(self, commands):
+        replies, markup = [], None
+        for cmd in commands:
+            parsed = telegram.parse_reply(cmd)
+            if parsed[0] == "unknown":
+                return "I am not sure what you meant. Do you want to read one, approve one, or see the list?"
+            replies.append(self.handle(cmd))
+            if self.reply_markup:
+                markup = self.reply_markup
+        self.reply_markup = markup
+        return "\n\n".join(r for r in replies if r)
+
+    def _natural_command(self, text):
+        """Plain words that are not an exact command and not an answer to a waiting question."""
+        items = self._today_pending()
+        status, payload = natural.map_message(text, items, log=self.log)
+        if status == "unavailable":
+            return natural.fallback_message(items)
+        if status == "clarify":
+            return payload
+        if status != "ok":
+            return "I am not sure what you meant. Do you want to read one, approve one, or see the list?"
+        commands = natural.to_commands(payload)
+        if not commands:
+            return "I am not sure what you meant. Do you want to read one, approve one, or see the list?"
+        if natural.needs_confirm(payload):
+            sentence = natural.understand_sentence(payload, items)
+            self.store.put("nl_pending", json.dumps({"commands": commands, "sentence": sentence}))
+            self.reply_markup = natural.confirm_keyboard()
+            return sentence + " Tap Yes to do it, or No to leave it."
+        return self._run_commands(commands)
 
     def _pending_questions(self):
         return [it for it in self.store.items_for(self.list_day(), "pending") if it["kind"] == "question" and it.get("number")]

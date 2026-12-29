@@ -1596,6 +1596,9 @@ class Engine:
             if kind == "pf":
                 return dojo_picks.tap_feature(self.store, n, self.door)
             return dojo_picks.tap_skip(self.store, n)
+        mconfirm = re.fullmatch(r"(cy|cn):(\d{1,10})", raw)
+        if mconfirm:
+            return self.approvals.confirm_nl(mconfirm.group(1) == "cy")
         m = re.fullmatch(r"([ynesakpd]):(\d{1,10})", raw)
         if not m:
             return "I did not understand that button. Type help to see the commands."

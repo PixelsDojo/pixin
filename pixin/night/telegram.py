@@ -227,6 +227,12 @@ def normalize_command(text):
 DRAFT_KINDS = ("post", "news", "thread", "wiki_article", "giveaway", "voice_guide", "alert", "mention_reply")
 
 
+def confirm_keyboard():
+    """Yes / No after Pixin says what he understood from a plain message."""
+    return {"inline_keyboard": [[{"text": "Yes", "callback_data": "cy:1"},
+                                 {"text": "No", "callback_data": "cn:1"}]]}
+
+
 def draft_keyboard(item):
     """Read / Yes / No / Edit for one actionable draft. Questions never get these buttons."""
     n = (item or {}).get("number")
