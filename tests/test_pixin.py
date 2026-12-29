@@ -1312,13 +1312,14 @@ class ApplyMainTests(unittest.TestCase):
         self.data = os.path.join(self.home, "pixin")
         os.makedirs(self.home)
         self.saved = {n: getattr(apply_config, n) for n in ("HERMES_HOME", "CONFIG_PATH", "DATA_DIR", "MARKER", "SOUL_DEST",
-                                                              "SOUL_SRC", "SKILLS_DIR", "QUARANTINE_DIR")}
+                                                              "SOUL_SRC", "SKILLS_DIR", "QUARANTINE_DIR", "PLUGINS_DEST")}
         for name, val in (("HERMES_HOME", self.home), ("CONFIG_PATH", os.path.join(self.home, "config.yaml")),
                           ("DATA_DIR", self.data), ("MARKER", os.path.join(self.data, ".config-managed")),
                           ("SOUL_DEST", os.path.join(self.home, "SOUL.md")),
                           ("SOUL_SRC", os.path.join(ROOT, "pixin", "SOUL.md")),
                           ("SKILLS_DIR", os.path.join(self.home, "skills")),
-                          ("QUARANTINE_DIR", os.path.join(self.data, "removed-bundled-skills"))):
+                          ("QUARANTINE_DIR", os.path.join(self.data, "removed-bundled-skills")),
+                          ("PLUGINS_DEST", os.path.join(self.home, "plugins"))):
             setattr(apply_config, name, val)
 
     def tearDown(self):
