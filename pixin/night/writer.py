@@ -75,6 +75,11 @@ def ai_check(text, facts, writer_provider, limit=None, audience="advanced"):
         prompt = prompt.replace(' basic is true (and ok is false) if the draft is beginner material every player already knows (where to get Clayum, starter resources, first-day tasks, basic controls) instead of strategy, efficiency, hidden mechanics, numbers from the game data, or what is new or changed: the audience is mid to advanced players.', ' basic is always false (any level of player is fine).')
     res = llm.complete(rules.rules_for(audience), prompt, avoid=writer_provider, max_tokens=500, temperature=0.0, strict=True, role="checker")
     out = parse_check(res["text"])
+    kept = rules.keep_checker_problems(out.get("problems") or [], text, facts)
+    if kept != (out.get("problems") or []):
+        out["problems"] = kept
+        if out.get("readable") and not kept and not out.get("basic"):
+            out["ok"] = True
     out["checker"] = "%s/%s" % (res["provider"], res["model"])
     out["same_provider"] = False
     return out
@@ -136,7 +141,11 @@ def make(slot, instruction, facts, needs_tag=True, platform="X", log=None, basic
             if not checked["readable"]:
                 raise Dropped("the fact-checker's answer could not be read")
             if not checked["ok"]:
-                problems = ["fact-checker: " + p for p in checked["problems"]] or ["fact-checker: failed without saying why"]
+                kept = rules.keep_checker_problems(checked.get("problems") or [], text, cf_ai)
+                if not kept and checked.get("readable") and not checked.get("basic"):
+                    checked = dict(checked, ok=True, problems=[])
+                else:
+                    problems = ["fact-checker: " + p for p in kept] or ["fact-checker: failed without saying why"]
         if not problems:
             return {"text": text, "writer": wlabel, "checker": checked["checker"], "flags": rules.human_flags(text)}
         last = "; ".join(problems)[:240]

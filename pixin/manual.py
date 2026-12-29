@@ -24,8 +24,9 @@ SHORT_FIX = "fix-short.txt"
 SOUL_SRC = os.environ.get("PIXIN_SOUL_SRC") or os.path.join(HERE, "SOUL.md")
 
 # the number of the release this manual is written for: raised in every release, with one plain line in RELEASES (a test keeps the two in step)
-RELEASE = 24
+RELEASE = 25
 RELEASES = [
+    (25, "Hands-off mode: with PIXIN_AUTO_APPROVE=on, posts that passed the check queue for X and the 04:30 Telegram is one short daily summary. A new AMA tries free YouTube captions first, then the existing Gemini fetch, and you can still paste a transcript. Wiki pages follow the site publish mode. A game name that is already in the source is kept, and one busy creator read does not stop the rest."),
     (24, "Once a week, Thursday 11:10 SAST after the AMA recording is published, Pixin looks for this week's AMA by its YouTube video ID (the title is the same every week) and tries to fetch the transcript. The recap and your approval list follow in that same cycle. If the fetch fails he asks you once at 13:00 to paste it. Type ama fetch or run ama_fetch any day to do the latest AMA on the channel now."),
     (23, "Once a week, the morning after the Wednesday AMA, Pixin looks for that AMA and tries to fetch its transcript himself. If that fails he asks you once to paste it. Type ama fetch or run ama_fetch any day to do the latest AMA now."),
     (22, "When two or more creators post about the same Pixels event, Pixin drafts one English wiki page, flags single-source claims, and credits every contributor with their creator code when the site lists it. If someone tags @pixelsdojo, he drafts one reply in their language, under 280 characters, and asks you on Telegram unless you turn auto-reply on."),
@@ -86,6 +87,7 @@ VAR_WORDS = {
     "PIXIN_LLM_SKIP_MINUTES": "how long a slow AI helper is skipped", "PIXIN_LLM_LONG_TIMEOUT": "how long a long job waits for an AI helper",
     "PIXELSDOJO_SITE_URL": "the public website address used to read creator codes (default https://www.pixelsdojo.xyz)",
     "PIXIN_MENTION_AUTO_REPLY": "on = Pixin may reply on X to a tag without waiting for your yes (default off: he asks you on Telegram first)",
+    "PIXIN_AUTO_APPROVE": "on = posts that passed the check queue by themselves and the morning Telegram is one short summary",
 }
 
 XPOST_TEXT = """## Posting to X by himself (optional, off by default)
