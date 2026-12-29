@@ -1379,6 +1379,7 @@ class Engine:
     def step_suggestions(self, day):
         """At most 3 suggested edits to existing pages (summaries first, then thin pages). Each is one plain line to the owner with the morning list; nothing changes until she approves on the site."""
         if not self.door:
+            log("suggestions: skipped (no wiki door)")
             return
         from . import suggest
         lines = suggest.run(self.door, self.store, log, day)
@@ -1429,7 +1430,11 @@ class Engine:
                 self.running_step = ""
 
     def send_list(self, day, late=False):
-        text = approvals.render_list(self.store, day, "(sent late: I was restarted)" if late else "")
+        if approvals.auto_approve_on():
+            approvals.auto_approve_checked(self, day)
+            text = approvals.render_daily_summary(self.store, day)
+        else:
+            text = approvals.render_list(self.store, day, "(sent late: I was restarted)" if late else "")
         try:
             from . import behaviour
             notes = behaviour.warning_lines()

@@ -147,6 +147,48 @@ def render_list(store, day, header_extra=""):
     return "\n".join(parts)
 
 
+def auto_approve_on(env=None):
+    env = os.environ if env is None else env
+    return (env.get("PIXIN_AUTO_APPROVE") or "").strip().lower() in ("on", "1", "true", "yes")
+
+
+def auto_approve_checked(runner, day):
+    """Hands-off: approve every fact-checked pending post and wiki draft. Questions stay for the owner. Never raises."""
+    ap = runner.approvals
+    for it in list(runner.store.items_for(day, "pending")):
+        if it.get("kind") == "question":
+            continue
+        if it.get("status") != "pending":
+            continue
+        try:
+            if it.get("number") is None:
+                runner.store.number_items(day)
+                it = runner.store.item(it["id"]) or it
+            n = it.get("number")
+            if not n:
+                continue
+            ap._approve(n, it)
+            (getattr(runner, "log", None) or ap.log)("hands-off: approved %s %s" % (it.get("kind"), n))
+        except Exception as err:
+            (getattr(runner, "log", None) or ap.log)("hands-off: could not approve item %s (%s)" % (it.get("id"), str(err)[:80]))
+
+
+def render_daily_summary(store, day):
+    """One short morning note when hands-off mode is on."""
+    items = store.items_for(day)
+    approved = [it for it in items if it.get("status") == "approved"]
+    dropped = [it for it in items if it.get("status") == "dropped"]
+    waiting = [it for it in items if it.get("status") == "pending"]
+    lines = ["Pixin %s" % words.weekday_date(day),
+             "Queued %d checked post%s." % (len(approved), "" if len(approved) == 1 else "s")]
+    if dropped:
+        lines.append("Skipped %d that did not pass the check." % len(dropped))
+    if waiting:
+        lines.append("%d still need you (a question or a wiki that could not be saved)." % len(waiting))
+    lines.append("X posts go out in the daytime when posting is on.")
+    return "\n".join(lines)
+
+
 class Approvals:
     def __init__(self, store, door=None, day_fn=None, log=None, facts_for=None, ready_path=None):
         self.store, self.door, self.log = store, door, log or (lambda m: None)

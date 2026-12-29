@@ -156,6 +156,7 @@ Variables (Railway, on the pixin service only; leave Hermes' `TELEGRAM_*` UNSET)
 - `PIXIN_TELEGRAM_BOT_TOKEN`, `PIXIN_TELEGRAM_CHAT_ID`: the approval bot.
 - `XFLUX_API_KEY`: X research (read-only; hard cap `XFLUX_DAILY_CAP`, default 25 calls per day, counted in the tracker and shown in the chain report).
 - Optional: `PIXIN_X_HANDLE` (default `pixelsdojo`), `PIXIN_OWNER_X_HANDLE` (default `lizzylizzysims`), `XFLUX_BASE_URL`, `XFLUX_PATH_USER|TIMELINE|SEARCH|TWEET`, `PIXIN_NEWS_FEED_URL`.
+- `PIXIN_AUTO_APPROVE=on`: fact-checked posts queue for X and the 04:30 Telegram is one short daily summary. Leave unset to keep the yes/no list. Posting still needs `X_POSTING=on` and one complete X login.
 
 Approved posts are collected in ONE WebUI file, **Ready to post** (workspace root, newest first, only the final text per box, threads split per tweet with a
 "Tweet 1/5" label; rejected items never appear). Telegram answers an approval with one line: "Ready to post: 2 items in the WebUI".

@@ -290,6 +290,62 @@ def strip_numbering(text):
     return re.sub(r"\b\d+\s*/\s*\d+\b", " ", t)
 
 
+ACCUSE_RE = re.compile(r"\b(not in (the )?facts|invent|unsupported|made up|changed|rounded|different|missing from)\b", re.I)
+
+
+def _norm_phrase(text):
+    return re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).strip()
+
+
+def _similar_phrase(a, b):
+    """True when two short phrases are the same words, allowing a one-letter slip (Spice / Spices)."""
+    if not a or not b:
+        return False
+    if a == b or a in b or b in a:
+        return True
+    if abs(len(a) - len(b)) > 2:
+        return False
+    # cheap edit distance for short tokens
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1] <= 1
+
+
+def keep_checker_problems(problems, draft, facts):
+    """Drop checker complaints that only name a word or title already in FACTS.
+    A real accusation (invented, changed number, price talk, exploit) is kept."""
+    have = _norm_phrase(facts)
+    kept = []
+    for raw in problems or []:
+        p = str(raw or "").strip()
+        if not p:
+            continue
+        term = _norm_phrase(p)
+        accusation = bool(ACCUSE_RE.search(p) or MONEY.search(p) or HYPE.search(p))
+        if term and term in have and not accusation:
+            continue
+        words = [w for w in term.split() if len(w) > 2]
+        if words and not accusation and all(w in have for w in words):
+            continue
+        if words and not accusation and len(words) <= 4:
+            window = have.split()
+            hit = False
+            n = len(words)
+            for i in range(0, max(1, len(window) - n + 1)):
+                chunk = " ".join(window[i:i + n])
+                if chunk and _similar_phrase(term, chunk):
+                    hit = True
+                    break
+            if hit:
+                continue
+        kept.append(p)
+    return kept
+
+
 def unsupported_facts(text, facts):
     """Numbers and @handles in the draft that are NOT in the facts (the deterministic half of the fact-check; names are judged by the checker model).
     Thread markers like 1/3 are ignored. -> list of plain sentences."""

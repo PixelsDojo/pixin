@@ -187,8 +187,9 @@ def describe(obj, limit=300):
     return ("; ".join(parts))[:limit]
 
 
-TIMELINE_GAP = 2.5          # seconds between timeline calls
-RETRY_CAP = 20              # the one Retry-After wait is never longer than this
+TIMELINE_GAP = 8.0          # seconds between timeline calls: polite, so a night of creators does not trip the limit
+RETRY_CAP = 45              # a Retry-After wait is never longer than this
+RATE_TRIES = 3              # a 429 is waited out this many times before the caller skips that creator
 
 
 def _retry_after(err, body):
@@ -255,19 +256,19 @@ class Xflux:
             raise XfluxError("xflux answered something that is not JSON for %s" % path, "parse")
 
     def _get(self, path, params=None):
-        """One GET. On HTTP 429: do not count it, wait once for Retry-After (at most 20 s) and try once more. A second 429 is raised as rate_limit."""
-        try:
-            return self._once(path, params)
-        except XfluxError as err:
-            if err.kind != "rate_limit":
-                raise
-            self.sleep(self._last_retry if getattr(self, "_last_retry", None) is not None else 2)
+        """One GET. On HTTP 429: do not count it, wait for Retry-After, and try again up to RATE_TRIES. Then raise rate_limit."""
+        last = None
+        for attempt in range(RATE_TRIES):
             try:
                 return self._once(path, params)
-            except XfluxError as again:
-                if again.kind == "rate_limit":
-                    raise XfluxError("xflux rate limit after one retry for %s" % path, "rate_limit", 429)
-                raise
+            except XfluxError as err:
+                if err.kind != "rate_limit":
+                    raise
+                last = err
+                if attempt + 1 >= RATE_TRIES:
+                    break
+                self.sleep(self._last_retry if getattr(self, "_last_retry", None) is not None else 2)
+        raise XfluxError("xflux rate limit after %d tries for %s" % (RATE_TRIES, path), "rate_limit", 429) from last
 
     def user(self, username):
         return self._get(os.environ.get("XFLUX_PATH_USER", "/users/{username}").format(username=urllib.parse.quote(username)))

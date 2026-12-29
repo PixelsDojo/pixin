@@ -42,9 +42,13 @@ def refresh(store, xf, handles, log=print, max_calls=None, reserve=None):
             tweets, used, _ = read_timeline(xf, store, h)
         except Exception as err:
             if getattr(err, "kind", "") == "rate_limit" or getattr(err, "status", None) == 429:
-                out["errors"].append("@%s: rate limit, stopped for tonight" % h)
-                log("creators: xflux rate limit on @%s; stopping. Tomorrow continues from here (the cursor is not moved past this creator)." % h)
-                break
+                out["errors"].append("@%s: rate limit, skipped" % h)
+                log("creators: xflux rate limit on @%s; skipping this creator and continuing with the rest." % h)
+                sleeper = getattr(xf, "sleep", None)
+                if sleeper:
+                    sleeper(12)
+                done += 1
+                continue
             out["calls"] += need
             out["errors"].append("@%s: %s" % (h, str(err)[:90]))
             done += 1

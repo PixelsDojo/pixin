@@ -10,9 +10,9 @@ Keep it under 60 lines, plain words. Update it in EVERY release commit, never as
 - Read docs/p3-spec.md and both READMEs before work. REPORT FIRST if anything is unclear.
 
 ## Live state
-- Live before this release: pixin d79eacd (PR #11 weekly AMA transcripts). Do not touch the companion, Content-HQ, or the site companion routes.
-- This release (manual release 24): weekly AMAs are detected by YouTube video ID, even when every week has the same title. The automatic check is Thursday 11:10 SAST, after the recording is published; the recap and approval list follow in that cycle. Manual ama fetch targets the latest channel video, ignores the 10-day lookback, and fails if it did nothing useful. Rerun with PIXIN_RUN_ONCE=ama_fetch:2.
-- Optional Railway variables: PIXELSDOJO_SITE_URL (default https://www.pixelsdojo.xyz), PIXIN_MENTION_AUTO_REPLY (default off). Do not push around 04:30 SAST.
+- Live before this release: pixin bacda51 (PR #13 weekly AMA by video ID). Do not touch the companion, Content-HQ, or the site companion routes.
+- This release (manual release 25): sourced game names stay in checked posts; the checker uses the remaining free provider when no second one is free; xflux spaces creator reads and skips a rate-limited creator; suggestions log every night and retry a busy model; AMA transcripts try free YouTube captions before Gemini. PIXIN_AUTO_APPROVE=on queues checked posts and sends one short 04:30 summary.
+- Optional Railway variables: PIXELSDOJO_SITE_URL (default https://www.pixelsdojo.xyz), PIXIN_MENTION_AUTO_REPLY (default off), PIXIN_AUTO_APPROVE (default off). Hands-off posting also needs X_POSTING=on and one complete X login. Do not push around 04:30 SAST.
 
 ## Open bugs
 - Watch the first night after the release-14 deploy: status should show the suggestions step done; /admin/suggestions lists what it made.

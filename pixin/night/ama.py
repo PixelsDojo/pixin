@@ -444,6 +444,19 @@ def transcribe_row(store, intake, row, log=print, transcribe_fn=None, day=None, 
         return False, "AMA %d is already %s" % (row["n"], row.get("status") or "closed")
     if once_a_night and day and tried_today(store, row["n"], day):
         return False, "AMA %d was already tried tonight" % row["n"]
+    if transcribe_fn is None:
+        from . import captions
+        text, how = captions.fetch(url)
+        if text:
+            if once_a_night and day:
+                mark_tried(store, row["n"], day)
+            ok, reply = save_transcript(intake, store.ama(row["n"]), text, via="captions")
+            if ok:
+                log("ama_watch: free captions saved for AMA %d (%s, %d characters)" % (row["n"], how, len(text)))
+                return True, reply
+            log("ama_watch: free captions for AMA %d were not saved (%s)" % (row["n"], reply))
+        else:
+            log("ama_watch: free captions for AMA %d were not available (%s)" % (row["n"], how))
     if not (transcribe_fn or gt.api_key()):
         log("ama_watch: no GEMINI_API_KEY, so AMA %d still waits for a pasted transcript" % row["n"])
         return False, "no GEMINI_API_KEY is set, so the transcript still has to be pasted"
