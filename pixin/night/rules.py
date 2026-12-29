@@ -10,7 +10,7 @@ RULES_CORE = """Rules (all apply):
 - Never explain how to use an exploit or bug. No botting tips. No bashing of other games, guilds or creators.
 - Never start a post with @. Put @pixels_online at the END of the first tweet. ONE link per post, only to pixelsdojo.xyz pages; in a thread the link goes only in the last tweet. For news the link is https://www.pixelsdojo.xyz/news , never Substack. Never write x.com (use twitter.com if a post link is needed).
 - Every number, name, date and @handle you write must appear with the SAME value in FACTS. A fact that is not in FACTS must not be in the post (not even a rounded or approximate version).
-- At most 2 hashtags. At most 3 emojis. Each tweet is at most 270 characters including the link; a longer post is written as a thread (tweets separated by a line with ---)."""
+- At most 2 hashtags. At most 3 emojis. Each tweet is at most 270 characters including the link."""
 
 AUDIENCE = {
     # topics Pixin picks himself (daily tips, the idea bank): mid to advanced players only
@@ -177,6 +177,17 @@ def thread_allowed(slot):
     return s.startswith(("ama", "article_thread", "community"))
 
 
+def slot_post_rule(slot, allow_thread=None):
+    """Locked length instruction for this slot. Appended after any behaviour-file override of voice or rules-core."""
+    if allow_thread is None:
+        allow_thread = thread_allowed(slot)
+    if allow_thread:
+        return ("LOCKED LENGTH: this post may be a thread if it needs more than one tweet. Separate tweets with a line containing ---. "
+                "Each tweet stays at most 280 characters.")
+    return ("LOCKED LENGTH: this post is ONE tweet only, at most 280 characters. Write one short tweet. "
+            "Do not write a thread. Do not use ---. A longer post cannot become a thread.")
+
+
 def normalize(text, platform="X", needs_tag=True, tags=(), allow_link=True, allow_thread=True):
     """The mechanical fixes, done in code (the model is not asked): a Substack link becomes the Pixels Dojo news page; ONE link per post, placed in the last
     tweet; a post over 280 characters becomes a thread when threads are allowed; the post never starts with @ and @pixels_online ends the FIRST tweet."""
@@ -211,14 +222,99 @@ def normalize(text, platform="X", needs_tag=True, tags=(), allow_link=True, allo
             out += _split_text(t, limit) if len(t) > limit else [t]
         else:
             out.append(t)
+    if not allow_thread and len(out) > 1:
+        out = [" ".join(out)]
     if needs_tag:
         out[0] = out[0].rstrip() + " " + tag_line
     if link:
         if tweet_len(out[-1] + " " + link) <= TWEET_MAX:
             out[-1] = out[-1].rstrip() + " " + link
-        else:
+        elif allow_thread:
             out.append(link)
-    return SEP.join(out) if len(out) > 1 else out[0]
+        else:
+            out[-1] = out[-1].rstrip() + " " + link
+    text = SEP.join(out) if len(out) > 1 else out[0]
+    return fit_single_tweet(text, tags=tags) if not allow_thread else text
+
+
+HASHTAG_RE = re.compile(r"(?<!\w)#\w+")
+
+
+def _drop_matches(text, matches, keep):
+    extra = matches[keep:]
+    out = text
+    for m in reversed(extra):
+        out = out[:m.start()] + out[m.end():]
+    return re.sub(r"[ \t]{2,}", " ", out).strip()
+
+
+def _trim_emojis(text, limit=MAX_EMOJI):
+    found = list(EMOJI.finditer(text or ""))
+    return text if len(found) <= limit else _drop_matches(text, found, limit)
+
+
+def _trim_hashtags(text, limit=MAX_HASHTAGS):
+    found = list(HASHTAG_RE.finditer(text or ""))
+    return text if len(found) <= limit else _drop_matches(text, found, limit)
+
+
+def _cut_tweet_body(text, limit):
+    """Cut `text` to at most `limit` characters at a sentence end, else at a word boundary."""
+    if limit <= 0:
+        return ""
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    ends = [m.end() for m in re.finditer(r"[.!?](?=\s|$)", cut)]
+    if ends and ends[-1] >= max(40, limit // 3):
+        return cut[:ends[-1]].strip()
+    sp = cut.rfind(" ")
+    return (cut[:sp] if sp > 0 else cut).rstrip(" ,;:-\u2013\u2014")
+
+
+def _trailing_tag_line(text, tags=()):
+    """The required ending of a single tweet: extra handles (giveaway winners, AMA hosts) and @pixels_online."""
+    wanted = [h if str(h).startswith("@") else "@" + str(h) for h in (tags or ()) if h]
+    if TAG.lower() not in {h.lower() for h in wanted}:
+        wanted.append(TAG)
+    blob = text or ""
+    m = re.search(r"((?:\s*@\w+)+)\s*$", blob)
+    if m:
+        found = re.findall(r"@\w+", m.group(1))
+        if found and found[-1].lower() == TAG.lower():
+            return " ".join(found), blob[:m.start()].rstrip()
+    present = [h for h in wanted if re.search(re.escape(h) + r"\b", blob, re.I)]
+    if present:
+        body = blob
+        for h in present:
+            body = re.sub(r"\s*" + re.escape(h) + r"\b", "", body, flags=re.I)
+        return " ".join(present), re.sub(r"[ \t]{2,}", " ", body).strip()
+    return "", blob
+
+
+def fit_single_tweet(text, limit=TWEET_MAX, tags=()):
+    """Mechanical fixes for a one-tweet post: extra emojis and hashtags come off, then a long tweet is trimmed at a sentence or word
+    boundary. The whole tag line (winner handles and @pixels_online) and an allowed link stay. The model is not asked."""
+    t = _trim_hashtags(_trim_emojis(text or ""))
+    t = re.sub(r"[ \t]{2,}", " ", t).strip()
+    if tweet_len(t) <= limit:
+        return t
+    urls = URL_RE.findall(t)
+    link = urls[-1].rstrip(".,)") if urls else ""
+    body = t
+    if link:
+        body = re.sub(re.escape(link) + r"[.,)]?", "", body).strip()
+    tag_line, body = _trailing_tag_line(body, tags)
+    suffix = ((" " + tag_line) if tag_line else "") + ((" " + link) if link else "")
+    room = limit - tweet_len(suffix.lstrip()) if suffix else limit
+    if suffix and body:
+        room -= 1
+    body = _cut_tweet_body(body, max(0, room))
+    fitted = (body + suffix).strip()
+    if tweet_len(fitted) > limit and body:
+        body = _cut_tweet_body(body, max(0, room - (tweet_len(fitted) - limit)))
+        fitted = (body + suffix).strip()
+    return fitted
 
 
 NUM_RE = re.compile(r"(?<![\w.])\d[\d,]*(?:\.\d+)?%?")

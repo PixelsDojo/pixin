@@ -487,7 +487,8 @@ class Approvals:
             if it["kind"] == "mention_reply":
                 out = mentions.edit_reply(it, instruction)
             else:
-                out = writer.edit(it["text"], instruction, self.facts_for(it) if self.facts_for else "", basic_terms=self.store.too_basic_terms())
+                out = writer.edit(it["text"], instruction, self.facts_for(it) if self.facts_for else "", basic_terms=self.store.too_basic_terms(),
+                                  platform=it.get("platform") or "X", slot=it.get("slot") or "", kind=it.get("kind") or "")
         except Exception as err:
             self.log("edit %d failed: %s" % (n, str(err)[:100]))
             return "I could not rewrite number %d just now. Nothing changed. Type the same edit again in a minute." % n

@@ -70,6 +70,20 @@ def role_chain(role, prompt_chars=0, spread=None):
     return lst
 
 
+def checker_order(prompt_chars=0):
+    """Checker models first, then any other available free provider. Gemini stays out. The writer is filtered later by `avoid`."""
+    order = list(role_chain("checker", prompt_chars))
+    seen = set(order)
+    extras = []
+    for src in (role_chain("writer", prompt_chars), [m for m in chain() if m[0] != "gemini"]):
+        for item in src:
+            if item[0] == "gemini" or item in seen:
+                continue
+            extras.append(item)
+            seen.add(item)
+    return order + extras
+
+
 def strip_think(text):
     return re.sub(r"<think>[\s\S]*?</think>", "", text or "", flags=re.I).strip()
 
@@ -126,7 +140,8 @@ def complete(system, user, avoid=None, max_tokens=700, temperature=0.4, sleep=ti
     A provider that TIMES OUT (a very long prompt can make a free model hang) is not asked again for SLOW_MINUTES: the others go first, and it is only tried
     again, as a last resort, when nothing else answered. A long prompt gets the shorter LONG_TIMEOUT."""
     log = log or (lambda m: None)
-    order = role_chain(role, len(system or "") + len(user or ""), spread)
+    prompt_chars = len(system or "") + len(user or "")
+    order = checker_order(prompt_chars) if role == "checker" else role_chain(role, prompt_chars, spread)
     pref = [m for m in order if m[0] != avoid] + ([] if strict else [m for m in order if m[0] == avoid])      # strict: NEVER the avoided provider (the fact-checker)
     if not pref:
         raise LLMUnavailable("no model chain yet (models.json has no selection)")

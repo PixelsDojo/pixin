@@ -176,7 +176,7 @@ class Intake:
             row = self.store.ama(m.group(1))
             if not row or not row.get("transcript_id"):
                 return "AMA %s has no transcript yet, so there is nothing to redo." % m.group(1)
-            self.store.exec("UPDATE transcripts SET used = 0 WHERE id = ?", (row["transcript_id"],))
+            self.store.exec("UPDATE transcripts SET used = 0, retries = 0 WHERE id = ?", (row["transcript_id"],))
             self.store.exec("DELETE FROM items WHERE slot = ? AND status IN ('pending', 'dropped')", ("ama_recap_%d" % row["n"],))
             return "OK, I will make the thread and the wiki draft again tonight at 02:30 for \"%s\"." % row["title"]
         m = re.match(r"^ama\s+add\s+(.+)$", text, re.I | re.S)

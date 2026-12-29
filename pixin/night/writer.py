@@ -30,9 +30,11 @@ def voice():
     return rules.baseline_voice()
 
 
-def system_prompt(platform="X", audience="advanced"):
+def system_prompt(platform="X", audience="advanced", slot=None, allow_thread=None):
     extra = lessons.prompt_block()
     base = voice() + "\n\n" + (rules.rules_fb() if platform == "Facebook" else rules.rules_for(audience))
+    if platform != "Facebook" and (slot or allow_thread is not None):
+        base += "\n\n" + rules.slot_post_rule(slot, allow_thread=allow_thread)
     return base + (("\n\n" + extra) if extra else "")
 
 
@@ -40,9 +42,15 @@ PUBLIC_ONLY = ("The post is public text only: never write internal labels, ids o
                "voice guide, facts, slot, \"we covered\"). ")
 
 
-def write_prompt(slot, instruction, facts, extra="", platform="X"):
-    tail = ("Reply with the post text only: short paragraphs separated by a blank line; the hashtags near the end." if platform == "Facebook"
-            else "Reply with the post text only. For a thread put each tweet on its own and separate tweets with a line containing ---.")
+def write_prompt(slot, instruction, facts, extra="", platform="X", allow_thread=None):
+    if allow_thread is None:
+        allow_thread = rules.thread_allowed(slot)
+    if platform == "Facebook":
+        tail = "Reply with the post text only: short paragraphs separated by a blank line; the hashtags near the end."
+    elif allow_thread:
+        tail = "Reply with the post text only. For a thread put each tweet on its own and separate tweets with a line containing ---."
+    else:
+        tail = "Reply with the post text only: one short tweet, at most 280 characters. Do not write a thread and do not use ---."
     return ("TASK: WRITE\nSLOT: %s (an internal name: never write it)\nWhat to write: %s\n\nFACTS (use only these):\n%s\n\n%s%s%s" % (slot, instruction, facts[:3500], extra, PUBLIC_ONLY, tail))
 
 
@@ -95,10 +103,10 @@ def make(slot, instruction, facts, needs_tag=True, platform="X", log=None, basic
         instruction = re.sub(r"\s*(The one link is \S+|End with the page address\.)", "", instruction) + " Do NOT write any link or URL."
     advanced = audience == "advanced" and not allow_basic                          # the "mid to advanced" rule is only for topics Pixin picks himself
     audience = audience if advanced or audience != "advanced" else "any"
-    system = system_prompt(platform, audience)
+    system = system_prompt(platform, audience, slot=slot, allow_thread=allow_thread)
     if not advanced:
         basic_terms = None                                                          # the too-basic list (Clayum ...) blocks Pixin's own picks only
-    res = llm.complete(system, write_prompt(slot, instruction, facts, platform=platform), max_tokens=900 if platform == "Facebook" else 500, log=log)
+    res = llm.complete(system, write_prompt(slot, instruction, facts, platform=platform, allow_thread=allow_thread), max_tokens=900 if platform == "Facebook" else 500, log=log)
     last = ""
     for attempt in range(MAX_REWRITES + 1):
         if rules.TOO_BASIC_REPLY.match(res["text"] or "") and advanced:
@@ -143,17 +151,44 @@ def make(slot, instruction, facts, needs_tag=True, platform="X", log=None, basic
         log("draft %d failed (%s)%s" % (attempt + 1, last[:160], "; rewriting" if attempt < MAX_REWRITES else "; dropped"))
         if attempt == MAX_REWRITES:
             break
-        fix = write_prompt(slot, instruction, facts, "FIX THESE PROBLEMS from your last draft: " + "; ".join(problems) + "\nWrite the post again using ONLY the facts. Your last draft was:\n" + text + "\n\n", platform)
+        fix = write_prompt(slot, instruction, facts, "FIX THESE PROBLEMS from your last draft: " + "; ".join(problems) + "\nWrite the post again using ONLY the facts. Your last draft was:\n" + text + "\n\n", platform, allow_thread=allow_thread)
         res = llm.complete(system, fix, max_tokens=900 if platform == "Facebook" else 500, log=log)
     raise Dropped(last)
 
 
-def edit(original, instruction, facts="", log=None, basic_terms=None):
-    """An edit asked by the owner ("shorter", "less formal"): one rewrite, then the code checks. -> {"text", "writer", "flags"}"""
+def _edit_is_facebook(original, platform=""):
+    if str(platform or "") == "Facebook":
+        return True
+    text = original or ""
+    tags = len(re.findall(r"(?<!\w)#\w+", text))
+    return "\n---\n" not in text and len(text) > rules.TWEET_MAX and tags >= 3 and "@pixels_online" not in text.lower()
+
+
+def _edit_is_thread(original, rewritten, slot="", kind=""):
+    blob = (original or "") + "\n" + (rewritten or "")
+    return ("\n---\n" in blob or rules.thread_allowed(slot) or str(kind or "") == "thread"
+            or (str(kind or "") == "wiki_article" and "\n---\n" in (original or "")))
+
+
+def edit(original, instruction, facts="", log=None, basic_terms=None, platform="X", slot="", kind=""):
+    """An edit asked by the owner ("shorter", "less formal"): one rewrite, then the code checks. -> {"text", "writer", "flags"}
+    Only a genuine single-tweet X post is trimmed to 280. Threads, wiki drafts that are threads, and Facebook posts keep their length."""
     prompt = "TASK: EDIT\nRewrite the draft below as the owner asks: %s\nKeep every fact and keep the rules. Reply with the post text only; separate tweets of a thread with a line containing ---.\n\nDRAFT:\n%s" % (instruction, original)
     if facts:
         prompt += "\n\nFACTS:\n" + facts[:2500]
-    res = llm.complete(system_prompt(audience="any"), prompt, max_tokens=500, log=log)               # she asked for this edit: no audience rule
-    text = rules.normalize(rules.clean(res["text"]), allow_thread=False)
-    flags = rules.rule_check(text, allow_thread=False) + (rules.unsupported_facts(text, facts) if facts else []) + rules.human_flags(text)
+    facebook = _edit_is_facebook(original, platform)
+    res = llm.complete(system_prompt(platform="Facebook" if facebook else "X", audience="any"), prompt,
+                       max_tokens=900 if facebook else 500, log=log)               # she asked for this edit: no audience rule
+    cleaned = rules.clean(res["text"])
+    if facebook:
+        link = ""
+        urls = rules.URL_RE.findall(original or "") or rules.URL_RE.findall(cleaned)
+        if urls:
+            link = urls[-1].rstrip(".,)")
+        text = rules.fb_normalize(cleaned, link)
+        flags = rules.fb_check(text, link) + (rules.unsupported_facts(text, facts) if facts else []) + rules.human_flags(text)
+        return {"text": text, "writer": "%s/%s" % (res["provider"], res["model"]), "flags": flags}
+    thread = _edit_is_thread(original, cleaned, slot=slot, kind=kind)
+    text = rules.normalize(cleaned, allow_thread=thread)
+    flags = rules.rule_check(text, allow_thread=thread) + (rules.unsupported_facts(text, facts) if facts else []) + rules.human_flags(text)
     return {"text": text, "writer": "%s/%s" % (res["provider"], res["model"]), "flags": flags}

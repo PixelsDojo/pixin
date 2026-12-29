@@ -99,7 +99,7 @@ class Store:
         with _lock:
             con = self._con()
             con.executescript(SCHEMA)
-            for col in ("ALTER TABLE articles ADD COLUMN rev INTEGER NOT NULL DEFAULT 0", "ALTER TABLE articles ADD COLUMN edited TEXT", "ALTER TABLE articles ADD COLUMN level TEXT", "ALTER TABLE articles ADD COLUMN videos TEXT", "ALTER TABLE amas ADD COLUMN date_source TEXT"):     # additive migrations
+            for col in ("ALTER TABLE articles ADD COLUMN rev INTEGER NOT NULL DEFAULT 0", "ALTER TABLE articles ADD COLUMN edited TEXT", "ALTER TABLE articles ADD COLUMN level TEXT", "ALTER TABLE articles ADD COLUMN videos TEXT", "ALTER TABLE amas ADD COLUMN date_source TEXT", "ALTER TABLE transcripts ADD COLUMN retries INTEGER NOT NULL DEFAULT 0"):     # additive migrations
                 try:
                     con.execute(col)
                 except sqlite3.OperationalError:
