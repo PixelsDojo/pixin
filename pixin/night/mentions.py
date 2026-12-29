@@ -149,13 +149,10 @@ def reply_prompt(mention, language):
 def clip_reply(text):
     t = rules.clean(text or "")
     t = re.sub(r"\s+", " ", t).strip()
+    t = rules.prepare_x_text(t, allow_thread=False)
     if rules.tweet_len(t) <= MAX_CHARS:
         return t
-    cut = t[:MAX_CHARS]
-    sp = cut.rfind(" ")
-    if sp >= MAX_CHARS // 2:
-        cut = cut[:sp]
-    return cut.rstrip(" ,;:")
+    return rules.fit_single_tweet(t, limit=MAX_CHARS)
 
 
 def draft_reply(mention, complete=None, language=None):

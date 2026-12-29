@@ -81,7 +81,8 @@ class PromptAndFit(unittest.TestCase):
         kept = rules.normalize(long, allow_thread=False, allow_link=False)
         self.assertNotIn("\n---\n", kept)
         self.assertLessEqual(rules.tweet_len(kept), 280)
-        self.assertTrue(kept.rstrip().endswith("@pixels_online"), kept)
+        self.assertIn("@pixels_online", kept)
+        self.assertTrue(kept.rstrip().endswith("use code: DOJO"), kept)
         self.assertEqual(rules.rule_check(kept, allow_thread=False), [])
         self.assertTrue(kept.split()[0] in long)
 
@@ -382,7 +383,8 @@ class EditAndTags(T.Env):
         self.assertLessEqual(rules.tweet_len(kept), 280, kept)
         for handle in spec["tags"] + ["@pixels_online"]:
             self.assertIn(handle, kept, kept)
-        self.assertTrue(kept.rstrip().endswith("@pixels_online"), kept)
+        self.assertIn("@pixels_online", kept)
+        self.assertTrue(kept.rstrip().endswith("use code: DOJO"), kept)
 
         writes = []
         orig = llm.complete

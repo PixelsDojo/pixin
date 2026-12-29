@@ -51,6 +51,10 @@ def write_prompt(slot, instruction, facts, extra="", platform="X", allow_thread=
         tail = "Reply with the post text only. For a thread put each tweet on its own and separate tweets with a line containing ---."
     else:
         tail = "Reply with the post text only: one short tweet, at most 280 characters. Do not write a thread and do not use ---."
+    if platform != "Facebook":
+        line = rules.x_code_line()
+        if line:
+            tail += " Leave room for the last line '%s' (code adds it; do not write it yourself)." % line
     return ("TASK: WRITE\nSLOT: %s (an internal name: never write it)\nWhat to write: %s\n\nFACTS (use only these):\n%s\n\n%s%s%s" % (slot, instruction, facts[:3500], extra, PUBLIC_ONLY, tail))
 
 
@@ -121,6 +125,10 @@ def make(slot, instruction, facts, needs_tag=True, platform="X", log=None, basic
                 problems.append("the thread must have %d to %d tweets (it has %d)" % (tweets[0], tweets[1], len(rules.split_thread(text))))
         wlabel, writer = "%s/%s" % (res["provider"], res["model"]), res["provider"]
         cf_numbers, cf_ai = check_facts(text) if check_facts else (facts, facts)              # what the checks may compare with: for a long source the WHOLE text for the numbers, the right parts for the checker model
+        if platform != "Facebook":
+            line = rules.x_code_line()
+            if line:
+                cf_ai = (cf_ai or "") + "\nEvery X post ends with this line: " + line
         problems = problems + rules.unsupported_facts(text, cf_numbers)
         for p in problems:
             m = re.match(r"the number ([\d.,%]+) is not in the facts", p)

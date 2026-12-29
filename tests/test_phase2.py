@@ -177,7 +177,8 @@ class CharLimit(unittest.TestCase):
         kept = rules.normalize(long, allow_thread=False)
         self.assertNotIn("\n---\n", kept)
         self.assertLessEqual(rules.tweet_len(kept), 280)
-        self.assertTrue(kept.rstrip().endswith("@pixels_online"), kept)
+        self.assertIn("@pixels_online", kept)
+        self.assertTrue(kept.rstrip().endswith("use code: DOJO"), kept)
         self.assertEqual(rules.rule_check(kept, allow_thread=False), [])
         short = "Land rentals are open for player housing. @pixels_online"
         ok = rules.normalize(short, allow_thread=False)

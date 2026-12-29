@@ -1,4 +1,5 @@
 """The voice, the content rules and the deterministic checks (code, not AI): applied to every draft before and after the AI checker."""
+import os
 import re
 
 BASELINE_VOICE = """You are Pixin, the bunny ninja of Pixels Dojo (pixelsdojo.xyz). Voice: knowledgeable and to the point, but friendly and helpful. Excited about Pixels, but no hype and no filler (never "Don't miss out!"). Common crypto and gaming abbreviations (gm, lfg, wagmi, idk, tldr) used lightly. Some emojis, not too many. Simple, translator-friendly words. Not wordy. Own broadcasts default to English. Spotlight a creator in another language in that language, with an English summary. Every X post stays under 280 characters; a short thread is only for a longer AMA recap."""
@@ -141,6 +142,89 @@ TAG = "@pixels_online"
 NEWS_URL = "https://www.pixelsdojo.xyz/news"
 SUBSTACK_RE = re.compile(r"https?://(?:[\w-]+\.)?substack\.com\S*", re.I)
 SOFT_MAX = 270                       # the length the writer aims for; X's real limit is TWEET_MAX
+DEFAULT_X_CODE_LINE = "use code: DOJO"
+X_CODE_LINE_ENV = "PIXIN_X_CODE_LINE"
+
+
+def x_code_line(env=None):
+    """The last line of every X post. Default 'use code: DOJO'. PIXIN_X_CODE_LINE changes it; an empty value turns it off."""
+    env = os.environ if env is None else env
+    if X_CODE_LINE_ENV in env:
+        return (env.get(X_CODE_LINE_ENV) or "").strip()
+    return DEFAULT_X_CODE_LINE
+
+
+def x_code_room(env=None):
+    """Characters reserved for a newline plus the code line. 0 when the line is off."""
+    line = x_code_line(env)
+    return (len(line) + 1) if line else 0
+
+
+def _code_line_rx(line):
+    parts = [re.escape(p) for p in str(line or "").split() if p]
+    if not parts:
+        return None
+    return re.compile(r"(?i)(?:(?<=\s)|(?<=^))" + r"\s+".join(parts) + r"(?=\s|$)")
+
+
+def _trailing_code_line(text, line=None):
+    """If `text` ends with the configured code line, return (line, body without it)."""
+    line = x_code_line() if line is None else line
+    blob = text or ""
+    if not line:
+        return "", blob
+    if blob.strip().lower() == line.lower():
+        return line, ""
+    rx = re.compile(r"(?is)(?:\s*\n\s*|\s+)" + r"\s+".join(re.escape(p) for p in line.split()) + r"\s*$")
+    m = rx.search(blob)
+    if m:
+        return line, blob[:m.start()].rstrip()
+    return "", blob
+
+
+def strip_x_code_line(text, line=None):
+    """Remove every copy of the code line from one tweet, so it can be put back once at the end."""
+    line = x_code_line() if line is None else line
+    rx = _code_line_rx(line)
+    if not rx or not text:
+        return text or ""
+    out = rx.sub(" ", text)
+    out = re.sub(r"[ \t]*\n[ \t]*", "\n", out)
+    out = re.sub(r"\n{3,}", "\n\n", out)
+    out = re.sub(r"[ \t]{2,}", " ", out)
+    return out.strip()
+
+
+def without_x_code_line(text, line=None):
+    tweets = split_thread(text or "")
+    cleaned = [strip_x_code_line(t, line) for t in tweets]
+    return SEP.join(t for t in cleaned if t) if len(cleaned) > 1 else (cleaned[0] if cleaned else "")
+
+
+def with_x_code_line(text, env=None):
+    """Put the code line once, on the last tweet. A copy the model already wrote is moved there, not duplicated."""
+    line = x_code_line(env)
+    body = without_x_code_line(text, line)
+    if not line:
+        return body
+    tweets = split_thread(body) if body else [""]
+    last = tweets[-1].rstrip()
+    tweets[-1] = (last + "\n" + line) if last else line
+    return SEP.join(tweets) if len(tweets) > 1 else tweets[0]
+
+
+def prepare_x_text(text, tags=(), allow_thread=True, env=None):
+    """Add the X code line and keep every tweet within 280 (URLs count as 23). Threads get the line on the last tweet only.
+    Used at posting time: approved wording stays, unless the code line would push a tweet over the limit."""
+    text = with_x_code_line(text, env=env)
+    tweets = split_thread(text)
+    if not tweets:
+        return text
+    if (not allow_thread or len(tweets) == 1) and tweet_len(tweets[0]) > TWEET_MAX:
+        return fit_single_tweet(tweets[0], tags=tags)
+    if len(tweets) > 1 and tweet_len(tweets[-1]) > TWEET_MAX:
+        tweets[-1] = fit_single_tweet(tweets[-1], tags=())
+    return SEP.join(tweets) if len(tweets) > 1 else tweets[0]
 
 
 def _split_text(text, limit):
@@ -181,11 +265,13 @@ def slot_post_rule(slot, allow_thread=None):
     """Locked length instruction for this slot. Appended after any behaviour-file override of voice or rules-core."""
     if allow_thread is None:
         allow_thread = thread_allowed(slot)
+    line = x_code_line()
+    code = (" The last tweet ends with the line '%s' (code adds it)." % line) if line else ""
     if allow_thread:
         return ("LOCKED LENGTH: this post may be a thread if it needs more than one tweet. Separate tweets with a line containing ---. "
-                "Each tweet stays at most 280 characters.")
+                "Each tweet stays at most 280 characters." + code)
     return ("LOCKED LENGTH: this post is ONE tweet only, at most 280 characters. Write one short tweet. "
-            "Do not write a thread. Do not use ---. A longer post cannot become a thread.")
+            "Do not write a thread. Do not use ---. A longer post cannot become a thread." + code)
 
 
 def normalize(text, platform="X", needs_tag=True, tags=(), allow_link=True, allow_thread=True):
@@ -193,6 +279,7 @@ def normalize(text, platform="X", needs_tag=True, tags=(), allow_link=True, allo
     tweet; a post over 280 characters becomes a thread when threads are allowed; the post never starts with @ and @pixels_online ends the FIRST tweet."""
     if platform != "X":
         return text
+    text = without_x_code_line(text)                                         # put back once at the end, even if the model already wrote it
     tweets = split_thread(text)
     tweets = [SUBSTACK_RE.sub(NEWS_URL, t) for t in tweets]
     link = ""
@@ -215,9 +302,10 @@ def normalize(text, platform="X", needs_tag=True, tags=(), allow_link=True, allo
         return text
     tag_line = " ".join([h for h in tags if needs_tag] + [TAG]) if needs_tag else ""
     tag_room = (len(tag_line) + 1) if needs_tag else 0
+    code_room = x_code_room()
     out = []
     for i, t in enumerate(body):
-        limit = SOFT_MAX - (tag_room if i == 0 else 0) - ((URL_COST + 1) if (link and i == len(body) - 1) else 0)
+        limit = SOFT_MAX - (tag_room if i == 0 else 0) - ((URL_COST + 1) if (link and i == len(body) - 1) else 0) - (code_room if i == len(body) - 1 else 0)
         if allow_thread:
             out += _split_text(t, limit) if len(t) > limit else [t]
         else:
@@ -227,14 +315,23 @@ def normalize(text, platform="X", needs_tag=True, tags=(), allow_link=True, allo
     if needs_tag:
         out[0] = out[0].rstrip() + " " + tag_line
     if link:
-        if tweet_len(out[-1] + " " + link) <= TWEET_MAX:
-            out[-1] = out[-1].rstrip() + " " + link
+        last_with_link = out[-1].rstrip() + " " + link
+        if tweet_len(last_with_link) + (code_room if code_room else 0) <= TWEET_MAX:
+            out[-1] = last_with_link
         elif allow_thread:
             out.append(link)
         else:
-            out[-1] = out[-1].rstrip() + " " + link
+            out[-1] = last_with_link
     text = SEP.join(out) if len(out) > 1 else out[0]
-    return fit_single_tweet(text, tags=tags) if not allow_thread else text
+    text = with_x_code_line(text)
+    if not allow_thread:
+        return fit_single_tweet(text, tags=tags)
+    tweets = split_thread(text)
+    if len(tweets) == 1:
+        return fit_single_tweet(tweets[0], tags=tags) if tweet_len(tweets[0]) > TWEET_MAX else tweets[0]
+    if tweet_len(tweets[-1]) > TWEET_MAX:
+        tweets[-1] = fit_single_tweet(tweets[-1], tags=())
+    return SEP.join(tweets)
 
 
 HASHTAG_RE = re.compile(r"(?<!\w)#\w+")
@@ -294,11 +391,13 @@ def _trailing_tag_line(text, tags=()):
 
 def fit_single_tweet(text, limit=TWEET_MAX, tags=()):
     """Mechanical fixes for a one-tweet post: extra emojis and hashtags come off, then a long tweet is trimmed at a sentence or word
-    boundary. The whole tag line (winner handles and @pixels_online) and an allowed link stay. The model is not asked."""
+    boundary. The whole tag line (winner handles and @pixels_online), an allowed link, and the X code line stay. The model is not asked."""
     t = _trim_hashtags(_trim_emojis(text or ""))
     t = re.sub(r"[ \t]{2,}", " ", t).strip()
     if tweet_len(t) <= limit:
         return t
+    code_line, t = _trailing_code_line(t)
+    inner_limit = limit - ((1 + len(code_line)) if code_line else 0)
     urls = URL_RE.findall(t)
     link = urls[-1].rstrip(".,)") if urls else ""
     body = t
@@ -306,14 +405,19 @@ def fit_single_tweet(text, limit=TWEET_MAX, tags=()):
         body = re.sub(re.escape(link) + r"[.,)]?", "", body).strip()
     tag_line, body = _trailing_tag_line(body, tags)
     suffix = ((" " + tag_line) if tag_line else "") + ((" " + link) if link else "")
-    room = limit - tweet_len(suffix.lstrip()) if suffix else limit
+    room = inner_limit - tweet_len(suffix.lstrip()) if suffix else inner_limit
     if suffix and body:
         room -= 1
     body = _cut_tweet_body(body, max(0, room))
     fitted = (body + suffix).strip()
-    if tweet_len(fitted) > limit and body:
-        body = _cut_tweet_body(body, max(0, room - (tweet_len(fitted) - limit)))
+    if tweet_len(fitted) > inner_limit and body:
+        body = _cut_tweet_body(body, max(0, room - (tweet_len(fitted) - inner_limit)))
         fitted = (body + suffix).strip()
+    if code_line:
+        fitted = (fitted + "\n" + code_line) if fitted else code_line
+        if tweet_len(fitted) > limit and body:
+            body = _cut_tweet_body(body, max(0, room - (tweet_len(fitted) - limit)))
+            fitted = ((body + suffix).strip() + "\n" + code_line) if (body + suffix).strip() else code_line
     return fitted
 
 
@@ -451,7 +555,12 @@ def rule_check(text, platform="X", needs_tag=True, basic_terms=None, allow_threa
     first = tweets[0]
     if len(URL_RE.findall(text)) > 1:
         problems.append("more than one link (one link per post)")
-    if needs_tag and not re.search(r"@pixels_online[\s.!?)]*$", re.sub(r"\s*https?://\S+\s*$", "", first) if len(tweets) == 1 else first, re.I):
+    first_for_tag = first
+    if len(tweets) == 1:
+        _, first_for_tag = _trailing_code_line(first)
+        first_for_tag = re.sub(r"\s*https?://\S+\s*$", "", first_for_tag)
+        _, first_for_tag = _trailing_code_line(first_for_tag)
+    if needs_tag and not re.search(r"@pixels_online[\s.!?)]*$", first_for_tag if len(tweets) == 1 else first, re.I):
         problems.append("@pixels_online must end the first tweet")
     if re.search(r"\bx\.com\b", text, re.I) and not any("x.com" in p for p in problems):
         problems.append("the text mentions x.com (use twitter.com)")

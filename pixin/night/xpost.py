@@ -375,7 +375,7 @@ def due_item(store, now_utc, now_sast):
 
 def post_one(store, it, poster, now_utc, say, log, today):
     """Posts (or continues) one item. -> 'posted' | 'retry' | 'failed'. Never raises."""
-    tweets = rules.split_thread(it["text"])
+    tweets = rules.split_thread(rules.prepare_x_text(it["text"]))
     st = _state(store, it["id"])
     ids = list(st.get("ids") or [])
     try:
